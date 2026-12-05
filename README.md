@@ -87,7 +87,7 @@ Baixe o instalador para o seu sistema na [página da última versão](https://gi
 | **1º** | **BigLinux, Arch Linux, Manjaro, CachyOS** | [`gcp-video-editor-bin-1.1.0-1-x86_64.pkg.tar.zst`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/gcp-video-editor-bin-1.1.0-1-x86_64.pkg.tar.zst) | **2 cliques** no arquivo (abre no gerenciador de pacotes do BigLinux/Pamac/Octopi) e confirme. |
 | **2º** | **Debian, Ubuntu, Linux Mint, Pop!_OS** | [`gcp-video-editor_1.1.0_amd64.deb`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/gcp-video-editor_1.1.0_amd64.deb) | Dê dois cliques e escolha **Instalar**. |
 | **3º** | **Fedora, openSUSE, RHEL** | [`gcp-video-editor-1.1.0-1.x86_64.rpm`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/gcp-video-editor-1.1.0-1.x86_64.rpm) | Dê dois cliques e escolha **Instalar**. |
-| **4º** | **Qualquer distribuição Linux (Universal)** | [`GCP-Video-Editor-1.1.0-Linux-x64.tar.gz`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/GCP-Video-Editor-1.1.0-Linux-x64.tar.gz) | Extraia e execute `./install-linux.sh` (instala app, ícones e menu "Abrir com"). |
+| **4º** | **Qualquer distribuição Linux (Universal)** | [`gcp-video-editor-1.1.0-linux-x86_64.tar.gz`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/gcp-video-editor-1.1.0-linux-x86_64.tar.gz) | Extraia e execute `./install-linux.sh` (instala app, ícones e menu "Abrir com"). |
 | **5º** | **📱 Android (Celulares e Tablets)** | [`GCP-Video-Editor-1.1.0-Android.apk`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/GCP-Video-Editor-1.1.0-Android.apk) | APK **assinado** universal (`arm64` + `armv7` + `x86_64`). Baixe, toque e confirme **Instalar**. |
 | **6º** | **Windows 10 / 11 (x64)** | [`GCP-Video-Editor-1.1.0-Windows-x64-Setup.exe`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/GCP-Video-Editor-1.1.0-Windows-x64-Setup.exe) | Dê dois cliques para instalar com integração ao menu "Abrir com". |
 | **7º** | **macOS Apple Silicon (M1–M4)** | [`GCP-Video-Editor-1.1.0-macOS-arm64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/GCP-Video-Editor-1.1.0-macOS-arm64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
@@ -114,8 +114,8 @@ sudo apt install ./gcp-video-editor_*_amd64.deb
 sudo dnf install ./gcp-video-editor-*.x86_64.rpm
 
 # Universal (.tar.gz)
-tar -xzf GCP-Video-Editor-*-Linux-x64.tar.gz
-cd GCP-Video-Editor-*-Linux-x64 && ./install-linux.sh
+tar -xzf gcp-video-editor-*-linux-x86_64.tar.gz
+cd gcp-video-editor-*-linux-x86_64 && ./install-linux.sh
 ```
 
 </details>
