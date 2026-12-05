@@ -45,6 +45,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
   const addDrawingStroke = useEditorStore((s) => s.addDrawingStroke);
   const undoLastDrawingStroke = useEditorStore((s) => s.undoLastDrawingStroke);
   const updateClipTransform = useEditorStore((s) => s.updateClipTransform);
+  const updateClipMask = useEditorStore((s) => s.updateClipMask);
   const getTotalDuration = useEditorStore((s) => s.getTotalDuration);
 
   const drawBrush = useUiStore((s) => s.drawBrush);
@@ -55,6 +56,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
   const activeStrokeRef = useRef<DrawingStroke | null>(null);
   const draggingOverlayRef = useRef<{
     clipId: string;
+    mode: 'overlay' | 'mask';
     startClientX: number;
     startClientY: number;
     origX: number;
@@ -104,7 +106,10 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
     }
   }, [project.assets]);
 
-  // Real-time playback clock & audio synchronization
+  // Offscreen hold cache so Android MediaCodec never flashes a black frame while seeking at a cut boundary
+  const lastFrameCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+
+  // Real-time playback clock & audio synchronization (prevents split-clip play/pause fighting on Android!)
   useEffect(() => {
     if (!playing) {
       for (const el of mediaMapRef.current.values()) {
@@ -118,7 +123,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
     const totalDur = getTotalDuration();
 
     const tick = (now: number) => {
-      const dt = Math.min(0.1, (now - lastTs) / 1000);
+      const dt = Math.min(0.08, (now - lastTs) / 1000);
       lastTs = now;
       const state = useEditorStore.getState();
       const nextTime = state.playhead + dt;
@@ -129,49 +134,59 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
       }
       state.setPlayhead(nextTime);
 
-      // Sync active video & audio elements + Web Audio DSP
+      // Deduplicate by assetId FIRST: if a video was split into 2 clips sharing 1 assetId,
+      // only the currently active clip controls the <video> element — inactive sibling clips NEVER pause it!
       const soloActive = state.project.tracks.some((tr) => tr.solo);
+      const activeByAsset = new Map<
+        string,
+        { clip: (typeof state.project.clips)[number]; trackVol: number; audible: boolean }
+      >();
+
       for (const clip of state.project.clips) {
         if (!clip.assetId) continue;
-        const el = mediaMapRef.current.get(clip.assetId);
-        if (!(el instanceof HTMLMediaElement)) continue;
+        if (nextTime < clip.start || nextTime > clip.start + clip.duration) continue;
         const track = state.project.tracks.find((tr) => tr.id === clip.trackId);
-        const audible =
-          track &&
-          !track.muted &&
-          (!soloActive || track.solo) &&
-          !clip.audio.muted &&
-          nextTime >= clip.start &&
-          nextTime <= clip.start + clip.duration;
-        const visible = nextTime >= clip.start && nextTime <= clip.start + clip.duration;
+        if (track?.hidden && clip.kind === 'video') continue;
+        const audible = Boolean(
+          track && !track.muted && (!soloActive || track.solo) && !clip.audio.muted,
+        );
+        activeByAsset.set(clip.assetId, { clip, trackVol: track?.volume ?? 1, audible });
+      }
 
-        if (visible) {
-          const targetMediaTime = clip.frozen
-            ? clip.trimStart
-            : Math.max(0, clip.trimStart + (nextTime - clip.start) * clip.speed);
-          if (Math.abs(el.currentTime - targetMediaTime) > 0.25) {
-            try {
-              el.currentTime = targetMediaTime;
-            } catch {
-              /* ignore seek error before metadata */
-            }
+      for (const [assetId, el] of mediaMapRef.current.entries()) {
+        if (!(el instanceof HTMLMediaElement)) continue;
+        const active = activeByAsset.get(assetId);
+        if (!active) {
+          if (!el.paused) el.pause();
+          continue;
+        }
+        const { clip, trackVol, audible } = active;
+        const targetMediaTime = clip.frozen
+          ? clip.trimStart
+          : Math.max(0, clip.trimStart + (nextTime - clip.start) * (clip.speed || 1));
+
+        // Generous drift tolerance (0.45s) prevents Android MediaCodec seek-flashing across seamless split cuts!
+        if (!el.seeking && Math.abs(el.currentTime - targetMediaTime) > 0.45) {
+          try {
+            el.currentTime = targetMediaTime;
+          } catch {
+            /* ignore seek before metadata */
           }
-          el.playbackRate = Math.max(0.25, Math.min(4, clip.speed || 1));
-          el.muted = !audible;
-          el.volume = audible ? Math.max(0, Math.min(1, clip.audio.volume * (track?.volume ?? 1))) : 0;
-          if (audible) {
-            try {
-              audioEngine.attachMediaElement(clip.id, el, clip.audio);
-              audioEngine.updateClipDsp(clip.id, clip.audio, track?.volume ?? 1);
-            } catch {
-              /* fallback to native volume */
-            }
+        }
+        const rate = Math.max(0.25, Math.min(4, clip.speed || 1));
+        if (Math.abs(el.playbackRate - rate) > 0.02) el.playbackRate = rate;
+        el.muted = !audible;
+        el.volume = audible ? Math.max(0, Math.min(1, clip.audio.volume * trackVol)) : 0;
+        if (audible) {
+          try {
+            audioEngine.attachMediaElement(clip.id, el, clip.audio);
+            audioEngine.updateClipDsp(clip.id, clip.audio, trackVol);
+          } catch {
+            /* fallback to native volume */
           }
-          if (el.paused && !clip.frozen) {
-            void el.play().catch(() => {});
-          }
-        } else if (!el.paused) {
-          el.pause();
+        }
+        if (el.paused && !clip.frozen) {
+          void el.play().catch(() => {});
         }
       }
 
@@ -182,11 +197,36 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
     return () => cancelAnimationFrame(raf);
   }, [playing, getTotalDuration]);
 
-  const getVisualMap = (): Map<string, HTMLVideoElement | HTMLImageElement> => {
-    const visual = new Map<string, HTMLVideoElement | HTMLImageElement>();
+  const getVisualMap = (): Map<string, HTMLVideoElement | HTMLImageElement | HTMLCanvasElement> => {
+    const visual = new Map<string, HTMLVideoElement | HTMLImageElement | HTMLCanvasElement>();
     for (const [k, v] of mediaMapRef.current.entries()) {
-      if (v instanceof HTMLVideoElement || v instanceof HTMLImageElement) {
+      if (v instanceof HTMLImageElement) {
         visual.set(k, v);
+      } else if (v instanceof HTMLVideoElement) {
+        if (v.readyState >= 2 && v.videoWidth > 0 && !v.seeking) {
+          // Snapshot current decoded frame into hold buffer so seeking/splitting never flashes black
+          let hold = lastFrameCacheRef.current.get(k);
+          if (!hold) {
+            hold = document.createElement('canvas');
+            lastFrameCacheRef.current.set(k, hold);
+          }
+          if (hold.width !== v.videoWidth || hold.height !== v.videoHeight) {
+            hold.width = v.videoWidth;
+            hold.height = v.videoHeight;
+          }
+          const hctx = hold.getContext('2d');
+          if (hctx) {
+            try {
+              hctx.drawImage(v, 0, 0);
+            } catch {
+              /* ignore */
+            }
+          }
+          visual.set(k, v);
+        } else {
+          const hold = lastFrameCacheRef.current.get(k);
+          visual.set(k, hold ?? v);
+        }
       }
     }
     return visual;
@@ -204,17 +244,19 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
       canvas.height = h;
     }
 
-    // When scrubbed while paused, seek video elements so exact frame is visible
+    // When scrubbed while paused, seek ONLY the single active clip per assetId cleanly (no seek loops!)
     if (!playing) {
+      const sought = new Set<string>();
       for (const clip of project.clips) {
-        if (clip.kind !== 'video' || !clip.assetId) continue;
+        if (clip.kind !== 'video' || !clip.assetId || sought.has(clip.assetId)) continue;
         if (playhead >= clip.start && playhead <= clip.start + clip.duration) {
+          sought.add(clip.assetId);
           const el = mediaMapRef.current.get(clip.assetId);
-          if (el instanceof HTMLVideoElement) {
+          if (el instanceof HTMLVideoElement && !el.seeking && el.readyState >= 1) {
             const target = clip.frozen
               ? clip.trimStart
               : Math.max(0, clip.trimStart + (playhead - clip.start) * clip.speed);
-            if (Math.abs(el.currentTime - target) > 0.08 && el.readyState >= 1) {
+            if (Math.abs(el.currentTime - target) > 0.14) {
               try {
                 el.currentTime = target;
               } catch {
@@ -257,17 +299,28 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
       return;
     }
 
-    // Direct canvas drag for selected overlay clip (text, subtitle, sticker, icon, shape)
+    // Direct canvas drag for selected overlay clip OR active mask (auto-keyframes live!)
     if (selectedClipId) {
       const clip = project.clips.find((c) => c.id === selectedClipId);
       if (clip && ['text', 'subtitle', 'sticker', 'icon', 'shape'].includes(clip.kind)) {
         e.currentTarget.setPointerCapture(e.pointerId);
         draggingOverlayRef.current = {
           clipId: clip.id,
+          mode: 'overlay',
           startClientX: e.clientX,
           startClientY: e.clientY,
           origX: clip.transform.x,
           origY: clip.transform.y,
+        };
+      } else if (clip && clip.mask.shape !== 'none') {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        draggingOverlayRef.current = {
+          clipId: clip.id,
+          mode: 'mask',
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          origX: clip.mask.x,
+          origY: clip.mask.y,
         };
       }
     }
@@ -292,10 +345,17 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
       const rect = canvasRef.current.getBoundingClientRect();
       const dxPct = ((e.clientX - draggingOverlayRef.current.startClientX) / rect.width) * 100;
       const dyPct = ((e.clientY - draggingOverlayRef.current.startClientY) / rect.height) * 100;
-      updateClipTransform(draggingOverlayRef.current.clipId, {
-        x: Math.round(Math.max(-90, Math.min(90, draggingOverlayRef.current.origX + dxPct))),
-        y: Math.round(Math.max(-90, Math.min(90, draggingOverlayRef.current.origY + dyPct))),
-      });
+      if (draggingOverlayRef.current.mode === 'mask') {
+        updateClipMask(draggingOverlayRef.current.clipId, {
+          x: Math.round(Math.max(0, Math.min(100, draggingOverlayRef.current.origX + dxPct))),
+          y: Math.round(Math.max(0, Math.min(100, draggingOverlayRef.current.origY + dyPct))),
+        });
+      } else {
+        updateClipTransform(draggingOverlayRef.current.clipId, {
+          x: Math.round(Math.max(-90, Math.min(90, draggingOverlayRef.current.origX + dxPct))),
+          y: Math.round(Math.max(-90, Math.min(90, draggingOverlayRef.current.origY + dyPct))),
+        });
+      }
     }
   };
 

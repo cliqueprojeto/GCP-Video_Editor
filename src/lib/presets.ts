@@ -6,6 +6,7 @@ import type {
   IconStyleConfig,
   Lang,
   MaskConfig,
+  MaskEasing,
   MaskShape,
   ProjectData,
   ShapeKind,
@@ -659,7 +660,7 @@ export const VFX_PRESETS: VfxPreset[] = [
 ];
 
 // ============================================================================
-// Masks (10)
+// Masks (14: 10 Classic + 4 Focus Highlight Masks)
 // ============================================================================
 
 export interface MaskPreset {
@@ -667,6 +668,7 @@ export interface MaskPreset {
   name: Record<Lang, string>;
   svgPath: string;
   clipPath: string;
+  isFocus?: boolean;
 }
 
 export const MASK_PRESETS: MaskPreset[] = [
@@ -729,6 +731,149 @@ export const MASK_PRESETS: MaskPreset[] = [
     name: { pt: 'Faixa Cinema (2.39:1)', en: 'Filmstrip', es: 'Franja Cine' },
     svgPath: 'M 4 22 H 96 V 78 H 4 Z',
     clipPath: 'inset(18% 0 18% 0)',
+  },
+  {
+    id: 'focus-spotlight',
+    name: { pt: 'Foco Holofote', en: 'Spotlight Focus', es: 'Foco Reflector' },
+    svgPath: 'M 50 18 A 32 32 0 1 0 50 82 A 32 32 0 1 0 50 18 Z',
+    clipPath: 'circle(34% at 50% 50%)',
+    isFocus: true,
+  },
+  {
+    id: 'focus-pill',
+    name: { pt: 'Foco Pílula', en: 'Focus Pill', es: 'Foco Píldora' },
+    svgPath: 'M 30 30 H 70 A 20 20 0 0 1 70 70 H 30 A 20 20 0 0 1 30 30 Z',
+    clipPath: 'inset(26% 12% 26% 12% round 999px)',
+    isFocus: true,
+  },
+  {
+    id: 'focus-frame',
+    name: { pt: 'Moldura de Foco', en: 'Focus Frame', es: 'Marco de Enfoque' },
+    svgPath: 'M 22 20 H 78 Q 86 20 86 28 V 72 Q 86 80 78 80 H 22 Q 14 80 14 72 V 28 Q 14 20 22 20 Z',
+    clipPath: 'inset(18% 14% 18% 14% round 12%)',
+    isFocus: true,
+  },
+  {
+    id: 'focus-loupe',
+    name: { pt: 'Lupa de Destaque', en: 'Magnifier Loupe', es: 'Lupa de Enfoque' },
+    svgPath: 'M 44 16 A 26 26 0 1 0 44 68 A 26 26 0 1 0 44 16 Z M 63 61 L 84 82',
+    clipPath: 'circle(30% at 44% 42%)',
+    isFocus: true,
+  },
+];
+
+// ============================================================================
+// Mask Motion Keyframe Presets (6 smart 1-click animations)
+// ============================================================================
+
+export interface MaskMotionPreset {
+  id: string;
+  name: Record<Lang, string>;
+  description: Record<Lang, string>;
+  accentColor: string;
+  keyframes: Array<{
+    tPct: number; // 0..1 of clip duration
+    x: number;
+    y: number;
+    scale: number;
+    rotation: number;
+    feather: number;
+    easing: MaskEasing;
+  }>;
+}
+
+export const MASK_MOTION_PRESETS: MaskMotionPreset[] = [
+  {
+    id: 'pan-lr',
+    name: { pt: 'Seguir Esq → Dir', en: 'Pan Left → Right', es: 'Seguir Izq → Der' },
+    description: {
+      pt: 'Desloca o foco suavemente da esquerda para a direita.',
+      en: 'Smoothly pans the mask from left to right.',
+      es: 'Desplaza el foco suavemente de izquierda a derecha.',
+    },
+    accentColor: '#38bdf8',
+    keyframes: [
+      { tPct: 0, x: 20, y: 50, scale: 65, rotation: 0, feather: 14, easing: 'ease-in-out' },
+      { tPct: 1, x: 80, y: 50, scale: 65, rotation: 0, feather: 14, easing: 'ease-in-out' },
+    ],
+  },
+  {
+    id: 'pan-rl',
+    name: { pt: 'Seguir Dir → Esq', en: 'Pan Right → Left', es: 'Seguir Der → Izq' },
+    description: {
+      pt: 'Desloca o foco suavemente da direita para a esquerda.',
+      en: 'Smoothly pans the mask from right to left.',
+      es: 'Desplaza el foco suavemente de derecha a izquierda.',
+    },
+    accentColor: '#818cf8',
+    keyframes: [
+      { tPct: 0, x: 80, y: 50, scale: 65, rotation: 0, feather: 14, easing: 'ease-in-out' },
+      { tPct: 1, x: 20, y: 50, scale: 65, rotation: 0, feather: 14, easing: 'ease-in-out' },
+    ],
+  },
+  {
+    id: 'focus-zoom',
+    name: { pt: 'Zoom de Foco', en: 'Focus Zoom In', es: 'Zoom de Enfoque' },
+    description: {
+      pt: 'Fecha o holofote até destacar o elemento central.',
+      en: 'Closes the spotlight onto the center subject.',
+      es: 'Cierra el foco para destacar el elemento central.',
+    },
+    accentColor: '#f59e0b',
+    keyframes: [
+      { tPct: 0, x: 50, y: 50, scale: 145, rotation: 0, feather: 24, easing: 'ease-out' },
+      { tPct: 0.45, x: 50, y: 50, scale: 52, rotation: 0, feather: 10, easing: 'ease-in-out' },
+      { tPct: 1, x: 50, y: 50, scale: 58, rotation: 0, feather: 10, easing: 'ease-out' },
+    ],
+  },
+  {
+    id: 'diagonal-sweep',
+    name: { pt: 'Varredura Diagonal', en: 'Diagonal Sweep', es: 'Barrido Diagonal' },
+    description: {
+      pt: 'Percorre a tela em diagonal do topo esquerdo ao rodapé direito.',
+      en: 'Sweeps diagonally from top-left to bottom-right.',
+      es: 'Recorre la pantalla en diagonal de arriba-izq a abajo-der.',
+    },
+    accentColor: '#10b981',
+    keyframes: [
+      { tPct: 0, x: 22, y: 24, scale: 62, rotation: -8, feather: 14, easing: 'ease-in-out' },
+      { tPct: 0.5, x: 50, y: 50, scale: 72, rotation: 0, feather: 12, easing: 'ease-in-out' },
+      { tPct: 1, x: 78, y: 76, scale: 62, rotation: 8, feather: 14, easing: 'ease-in-out' },
+    ],
+  },
+  {
+    id: 'pulse-highlight',
+    name: { pt: 'Pulso de Destaque', en: 'Highlight Pulse', es: 'Pulso de Destaque' },
+    description: {
+      pt: 'Pulsa o anel de destaque para chamar atenção imediata.',
+      en: 'Pulses the highlight ring for immediate attention.',
+      es: 'Pulsa el anillo de enfoque para llamar la atención.',
+    },
+    accentColor: '#f43f5e',
+    keyframes: [
+      { tPct: 0, x: 50, y: 50, scale: 54, rotation: 0, feather: 10, easing: 'spring' },
+      { tPct: 0.25, x: 50, y: 50, scale: 72, rotation: 0, feather: 16, easing: 'spring' },
+      { tPct: 0.5, x: 50, y: 50, scale: 54, rotation: 0, feather: 10, easing: 'spring' },
+      { tPct: 0.75, x: 50, y: 50, scale: 72, rotation: 0, feather: 16, easing: 'spring' },
+      { tPct: 1, x: 50, y: 50, scale: 58, rotation: 0, feather: 10, easing: 'ease-out' },
+    ],
+  },
+  {
+    id: 'orbit-focus',
+    name: { pt: 'Órbita de Foco', en: 'Focus Orbit', es: 'Órbita de Enfoque' },
+    description: {
+      pt: 'Percorre 4 pontos em órbita suave ao redor do quadro.',
+      en: 'Orbits smoothly across 4 focal points around the frame.',
+      es: 'Recorre 4 puntos en órbita suave alrededor del cuadro.',
+    },
+    accentColor: '#a855f7',
+    keyframes: [
+      { tPct: 0, x: 50, y: 26, scale: 58, rotation: 0, feather: 12, easing: 'ease-in-out' },
+      { tPct: 0.25, x: 74, y: 50, scale: 58, rotation: 6, feather: 12, easing: 'ease-in-out' },
+      { tPct: 0.5, x: 50, y: 74, scale: 58, rotation: 0, feather: 12, easing: 'ease-in-out' },
+      { tPct: 0.75, x: 26, y: 50, scale: 58, rotation: -6, feather: 12, easing: 'ease-in-out' },
+      { tPct: 1, x: 50, y: 26, scale: 58, rotation: 0, feather: 12, easing: 'ease-in-out' },
+    ],
   },
 ];
 
@@ -1391,10 +1536,19 @@ export const SUBTITLE_STYLES: SubtitleStylePreset[] = [
 ];
 
 // ============================================================================
-// Offline Procedural Sound Effects / SFX (16)
+// Offline Procedural Sound Effects & Soundscapes / SFX (46)
 // ============================================================================
 
-export type SfxCategory = 'transition' | 'ui' | 'cinematic' | 'alert' | 'retro';
+export type SfxCategory =
+  | 'transition'
+  | 'ui'
+  | 'cartoon'
+  | 'horror'
+  | 'sports'
+  | 'nature'
+  | 'cinematic'
+  | 'alert'
+  | 'retro';
 
 export interface SfxPreset {
   id: string;
@@ -1406,6 +1560,7 @@ export interface SfxPreset {
 }
 
 export const SFX_PRESETS: SfxPreset[] = [
+  // Original 16 studio SFX (aligned 1-to-1 with audioEngine SFX_IDS)
   {
     id: 'whoosh',
     name: { pt: 'Whoosh Rápido', en: 'Whoosh', es: 'Whoosh Rápido' },
@@ -1418,7 +1573,7 @@ export const SFX_PRESETS: SfxPreset[] = [
     id: 'swoosh',
     name: { pt: 'Swoosh Suave', en: 'Swoosh', es: 'Swoosh Suave' },
     category: 'transition',
-    duration: 0.5,
+    duration: 0.45,
     icon: 'MoveRight',
     waveform: [0.08, 0.22, 0.42, 0.78, 0.92, 0.84, 0.6, 0.38, 0.22, 0.14, 0.1, 0.08, 0.06, 0.05, 0.04, 0.04],
   },
@@ -1434,20 +1589,20 @@ export const SFX_PRESETS: SfxPreset[] = [
     id: 'click',
     name: { pt: 'Clique UI', en: 'UI Click', es: 'Clic UI' },
     category: 'ui',
-    duration: 0.1,
+    duration: 0.09,
     icon: 'MousePointerClick',
     waveform: [0.95, 0.75, 0.35, 0.14, 0.06, 0.04, 0.03, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02],
   },
   {
-    id: 'camera-shutter',
+    id: 'shutter',
     name: { pt: 'Obturador de Câmera', en: 'Camera Shutter', es: 'Obturador de Cámara' },
     category: 'ui',
-    duration: 0.26,
+    duration: 0.24,
     icon: 'Camera',
     waveform: [0.85, 0.92, 0.32, 0.15, 0.78, 0.95, 0.42, 0.18, 0.1, 0.06, 0.04, 0.03, 0.03, 0.02, 0.02, 0.02],
   },
   {
-    id: 'bell-ding',
+    id: 'ding',
     name: { pt: 'Sino Ding', en: 'Bell Ding', es: 'Campana Ding' },
     category: 'alert',
     duration: 1.1,
@@ -1455,15 +1610,15 @@ export const SFX_PRESETS: SfxPreset[] = [
     waveform: [1.0, 0.88, 0.76, 0.64, 0.56, 0.48, 0.42, 0.36, 0.3, 0.25, 0.2, 0.16, 0.13, 0.1, 0.08, 0.06],
   },
   {
-    id: 'cinematic-boom',
+    id: 'boom',
     name: { pt: 'Impacto Cinema', en: 'Cinematic Boom', es: 'Impacto Cine' },
     category: 'cinematic',
-    duration: 1.6,
+    duration: 1.4,
     icon: 'Flame',
     waveform: [0.95, 1.0, 0.92, 0.84, 0.76, 0.68, 0.6, 0.52, 0.44, 0.38, 0.32, 0.26, 0.21, 0.16, 0.12, 0.08],
   },
   {
-    id: 'riser-tension',
+    id: 'riser',
     name: { pt: 'Riser de Tensão', en: 'Riser Tension', es: 'Subida de Tensión' },
     category: 'cinematic',
     duration: 1.8,
@@ -1471,42 +1626,42 @@ export const SFX_PRESETS: SfxPreset[] = [
     waveform: [0.06, 0.09, 0.12, 0.16, 0.22, 0.28, 0.36, 0.44, 0.54, 0.64, 0.74, 0.84, 0.92, 0.98, 1.0, 0.2],
   },
   {
-    id: 'glitch-zap',
+    id: 'glitch',
     name: { pt: 'Glitch Zap', en: 'Glitch Zap', es: 'Glitch Zap' },
     category: 'retro',
-    duration: 0.42,
+    duration: 0.48,
     icon: 'Zap',
     waveform: [0.9, 0.25, 0.98, 0.4, 0.85, 0.18, 0.92, 0.65, 0.28, 0.78, 0.35, 0.2, 0.14, 0.08, 0.05, 0.03],
   },
   {
-    id: 'success-fanfare',
+    id: 'fanfare',
     name: { pt: 'Fanfarra Sucesso', en: 'Success Fanfare', es: 'Fanfarria Éxito' },
     category: 'alert',
-    duration: 1.2,
+    duration: 1.45,
     icon: 'Trophy',
     waveform: [0.55, 0.72, 0.42, 0.78, 0.86, 0.5, 0.92, 1.0, 0.85, 0.72, 0.6, 0.48, 0.38, 0.28, 0.18, 0.1],
   },
   {
-    id: 'notification',
+    id: 'notify',
     name: { pt: 'Notificação Moderna', en: 'Notification', es: 'Notificación' },
     category: 'alert',
-    duration: 0.55,
+    duration: 0.65,
     icon: 'MessageCircle',
     waveform: [0.7, 0.85, 0.52, 0.3, 0.88, 0.95, 0.7, 0.52, 0.38, 0.26, 0.18, 0.12, 0.08, 0.06, 0.04, 0.03],
   },
   {
-    id: 'typewriter-key',
+    id: 'typewriter',
     name: { pt: 'Tecla Máquina', en: 'Typewriter Key', es: 'Tecla Máquina' },
     category: 'retro',
-    duration: 0.14,
+    duration: 0.55,
     icon: 'Keyboard',
     waveform: [0.92, 0.65, 0.82, 0.28, 0.12, 0.06, 0.04, 0.03, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02],
   },
   {
-    id: 'vinyl-scratch',
+    id: 'vinyl',
     name: { pt: 'Scratch de Vinil', en: 'Vinyl Scratch', es: 'Scratch de Vinilo' },
     category: 'retro',
-    duration: 0.55,
+    duration: 0.75,
     icon: 'Disc3',
     waveform: [0.3, 0.78, 0.95, 0.62, 0.34, 0.86, 1.0, 0.74, 0.46, 0.82, 0.58, 0.34, 0.22, 0.14, 0.08, 0.05],
   },
@@ -1514,25 +1669,275 @@ export const SFX_PRESETS: SfxPreset[] = [
     id: 'bass-drop',
     name: { pt: 'Bass Drop', en: 'Bass Drop', es: 'Caída de Graves' },
     category: 'cinematic',
-    duration: 1.4,
+    duration: 1.55,
     icon: 'AudioWaveform',
     waveform: [1.0, 0.96, 0.92, 0.88, 0.82, 0.76, 0.7, 0.64, 0.56, 0.48, 0.4, 0.32, 0.24, 0.18, 0.12, 0.08],
   },
   {
-    id: 'laser-sweep',
+    id: 'laser',
     name: { pt: 'Raio Laser', en: 'Laser Sweep', es: 'Barrido Láser' },
     category: 'transition',
-    duration: 0.48,
-    icon: 'Sparkles',
+    duration: 0.45,
+    icon: 'Zap',
     waveform: [0.92, 0.98, 0.86, 0.78, 0.7, 0.62, 0.54, 0.46, 0.38, 0.3, 0.22, 0.16, 0.11, 0.08, 0.05, 0.03],
   },
   {
-    id: 'chime-sparkle',
-    name: { pt: 'Brilho Mágico', en: 'Chime Sparkle', es: 'Destello Mágico' },
+    id: 'sparkle',
+    name: { pt: 'Brilho Mágico', en: 'Magic Chime', es: 'Destello Mágico' },
     category: 'alert',
-    duration: 1.0,
-    icon: 'Sparkle',
+    duration: 1.15,
+    icon: 'Wand2',
     waveform: [0.42, 0.78, 0.64, 0.92, 0.74, 0.86, 0.68, 0.76, 0.58, 0.48, 0.4, 0.32, 0.25, 0.18, 0.12, 0.08],
+  },
+
+  // UI & Mouse (3)
+  {
+    id: 'mouse-click',
+    name: { pt: 'Clique de Mouse', en: 'Mouse Click', es: 'Clic de Ratón' },
+    category: 'ui',
+    duration: 0.12,
+    icon: 'MousePointerClick',
+    waveform: [0.98, 0.64, 0.28, 0.12, 0.06, 0.04, 0.03, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02],
+  },
+  {
+    id: 'double-click',
+    name: { pt: 'Duplo Clique', en: 'Double Click', es: 'Doble Clic' },
+    category: 'ui',
+    duration: 0.28,
+    icon: 'MousePointerClick',
+    waveform: [0.96, 0.58, 0.22, 0.08, 0.06, 0.94, 0.62, 0.26, 0.12, 0.06, 0.04, 0.03, 0.02, 0.02, 0.02, 0.02],
+  },
+  {
+    id: 'keyboard-type',
+    name: { pt: 'Digitação Teclado', en: 'Keyboard Typing', es: 'Tecleo de Teclado' },
+    category: 'ui',
+    duration: 0.55,
+    icon: 'Keyboard',
+    waveform: [0.88, 0.24, 0.76, 0.92, 0.18, 0.84, 0.32, 0.95, 0.26, 0.78, 0.9, 0.2, 0.82, 0.34, 0.68, 0.14],
+  },
+
+  // Cartoon & Comedy (8)
+  {
+    id: 'cartoon-boing',
+    name: { pt: 'Mola Boing', en: 'Cartoon Boing', es: 'Resorte Boing' },
+    category: 'cartoon',
+    duration: 0.75,
+    icon: 'Smile',
+    waveform: [0.92, 0.64, 0.98, 0.56, 0.88, 0.48, 0.78, 0.42, 0.66, 0.36, 0.54, 0.28, 0.4, 0.22, 0.26, 0.12],
+  },
+  {
+    id: 'slide-whistle-up',
+    name: { pt: 'Apito Subindo', en: 'Slide Whistle Up', es: 'Silbato Subiendo' },
+    category: 'cartoon',
+    duration: 0.65,
+    icon: 'TrendingUp',
+    waveform: [0.22, 0.36, 0.48, 0.58, 0.66, 0.74, 0.8, 0.86, 0.92, 0.96, 1.0, 0.92, 0.74, 0.5, 0.28, 0.12],
+  },
+  {
+    id: 'slide-whistle-down',
+    name: { pt: 'Apito Descendo', en: 'Slide Whistle Down', es: 'Silbato Bajando' },
+    category: 'cartoon',
+    duration: 0.7,
+    icon: 'TrendingDown',
+    waveform: [0.95, 0.98, 0.92, 0.86, 0.8, 0.74, 0.68, 0.62, 0.56, 0.48, 0.42, 0.36, 0.28, 0.2, 0.14, 0.08],
+  },
+  {
+    id: 'cartoon-slip',
+    name: { pt: 'Escorregão Cômico', en: 'Cartoon Slip', es: 'Resbalón Cómico' },
+    category: 'cartoon',
+    duration: 0.85,
+    icon: 'Activity',
+    waveform: [0.3, 0.68, 0.96, 0.82, 0.54, 0.88, 1.0, 0.76, 0.48, 0.34, 0.24, 0.18, 0.14, 0.1, 0.07, 0.05],
+  },
+  {
+    id: 'cartoon-honk',
+    name: { pt: 'Buzina Palhaço', en: 'Clown Honk', es: 'Bocina Payaso' },
+    category: 'cartoon',
+    duration: 0.45,
+    icon: 'Megaphone',
+    waveform: [0.86, 0.96, 0.88, 0.32, 0.18, 0.92, 1.0, 0.9, 0.76, 0.56, 0.36, 0.22, 0.14, 0.08, 0.05, 0.04],
+  },
+  {
+    id: 'cartoon-bonk',
+    name: { pt: 'Pancada Bonk', en: 'Cartoon Bonk', es: 'Golpe Bonk' },
+    category: 'cartoon',
+    duration: 0.35,
+    icon: 'Hammer',
+    waveform: [1.0, 0.88, 0.68, 0.48, 0.34, 0.24, 0.18, 0.12, 0.08, 0.06, 0.04, 0.03, 0.03, 0.02, 0.02, 0.02],
+  },
+  {
+    id: 'bubble-pop',
+    name: { pt: 'Bolha Estourando', en: 'Bubble Pop', es: 'Burbuja Pop' },
+    category: 'cartoon',
+    duration: 0.2,
+    icon: 'CircleDot',
+    waveform: [0.18, 0.62, 1.0, 0.78, 0.36, 0.14, 0.08, 0.05, 0.04, 0.03, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02],
+  },
+  {
+    id: 'cartoon-zing',
+    name: { pt: 'Zing Cômico', en: 'Cartoon Zing', es: 'Zing Cómico' },
+    category: 'cartoon',
+    duration: 0.5,
+    icon: 'Zap',
+    waveform: [0.4, 0.88, 1.0, 0.9, 0.72, 0.84, 0.68, 0.54, 0.42, 0.32, 0.24, 0.18, 0.12, 0.08, 0.06, 0.04],
+  },
+
+  // Horror & Suspense (7)
+  {
+    id: 'horror-drone',
+    name: { pt: 'Drone Sombrio', en: 'Horror Drone', es: 'Drone Siniestro' },
+    category: 'horror',
+    duration: 3.2,
+    icon: 'Ghost',
+    waveform: [0.24, 0.42, 0.58, 0.72, 0.8, 0.86, 0.82, 0.9, 0.88, 0.84, 0.78, 0.72, 0.62, 0.48, 0.32, 0.16],
+  },
+  {
+    id: 'heartbeat-tension',
+    name: { pt: 'Batimento Tenso', en: 'Tension Heartbeat', es: 'Latido de Tensión' },
+    category: 'horror',
+    duration: 2.0,
+    icon: 'HeartPulse',
+    waveform: [0.92, 0.22, 0.76, 0.14, 0.08, 0.96, 0.26, 0.82, 0.14, 0.08, 1.0, 0.28, 0.88, 0.18, 0.1, 0.06],
+  },
+  {
+    id: 'creepy-sting',
+    name: { pt: 'Sting Arrepiante', en: 'Creepy Sting', es: 'Sting Escalofriante' },
+    category: 'horror',
+    duration: 1.4,
+    icon: 'AlertTriangle',
+    waveform: [0.98, 0.94, 0.86, 0.9, 0.78, 0.72, 0.66, 0.58, 0.5, 0.44, 0.36, 0.28, 0.22, 0.16, 0.1, 0.06],
+  },
+  {
+    id: 'ghost-wind',
+    name: { pt: 'Vento Fantasma', en: 'Ghost Wind', es: 'Viento Fantasma' },
+    category: 'horror',
+    duration: 3.0,
+    icon: 'Wind',
+    waveform: [0.16, 0.3, 0.48, 0.68, 0.82, 0.7, 0.54, 0.78, 0.92, 0.76, 0.58, 0.44, 0.34, 0.24, 0.16, 0.08],
+  },
+  {
+    id: 'suspense-hit',
+    name: { pt: 'Impacto Suspense', en: 'Suspense Hit', es: 'Golpe Suspense' },
+    category: 'horror',
+    duration: 1.6,
+    icon: 'Flame',
+    waveform: [1.0, 0.94, 0.84, 0.72, 0.64, 0.56, 0.48, 0.42, 0.36, 0.3, 0.24, 0.18, 0.14, 0.1, 0.07, 0.05],
+  },
+  {
+    id: 'clock-tick',
+    name: { pt: 'Relógio Tique-Taque', en: 'Clock Ticking', es: 'Reloj Tic-Tac' },
+    category: 'horror',
+    duration: 1.8,
+    icon: 'Clock',
+    waveform: [0.85, 0.08, 0.05, 0.05, 0.72, 0.08, 0.05, 0.05, 0.88, 0.08, 0.05, 0.05, 0.74, 0.08, 0.05, 0.05],
+  },
+  {
+    id: 'jumpscare-slam',
+    name: { pt: 'Susto Jumpscare', en: 'Jumpscare Slam', es: 'Susto Jumpscare' },
+    category: 'horror',
+    duration: 1.1,
+    icon: 'Skull',
+    waveform: [1.0, 0.98, 0.96, 0.88, 0.82, 0.74, 0.64, 0.52, 0.42, 0.32, 0.24, 0.18, 0.12, 0.08, 0.05, 0.04],
+  },
+
+  // Sports & Action (6)
+  {
+    id: 'referee-whistle',
+    name: { pt: 'Apito de Juiz', en: 'Referee Whistle', es: 'Silbato de Árbitro' },
+    category: 'sports',
+    duration: 0.9,
+    icon: 'Volume2',
+    waveform: [0.84, 0.96, 0.88, 0.98, 0.9, 0.96, 0.86, 0.94, 0.88, 0.84, 0.78, 0.66, 0.48, 0.3, 0.16, 0.08],
+  },
+  {
+    id: 'crowd-cheer',
+    name: { pt: 'Torcida Vibrando', en: 'Crowd Cheer', es: 'Ovación Estadio' },
+    category: 'sports',
+    duration: 2.8,
+    icon: 'Users',
+    waveform: [0.22, 0.44, 0.68, 0.86, 0.94, 0.98, 0.92, 0.96, 0.9, 0.84, 0.78, 0.68, 0.56, 0.42, 0.28, 0.14],
+  },
+  {
+    id: 'boxing-bell',
+    name: { pt: 'Gongo de Boxe', en: 'Boxing Bell', es: 'Campana de Boxeo' },
+    category: 'sports',
+    duration: 1.5,
+    icon: 'Bell',
+    waveform: [1.0, 0.86, 0.72, 0.96, 0.8, 0.66, 0.92, 0.76, 0.62, 0.5, 0.4, 0.32, 0.24, 0.18, 0.12, 0.08],
+  },
+  {
+    id: 'countdown-beep',
+    name: { pt: 'Contagem Regressiva', en: 'Countdown Beep', es: 'Cuenta Regresiva' },
+    category: 'sports',
+    duration: 1.8,
+    icon: 'Timer',
+    waveform: [0.84, 0.68, 0.08, 0.05, 0.84, 0.68, 0.08, 0.05, 0.84, 0.68, 0.08, 0.05, 1.0, 0.92, 0.74, 0.36],
+  },
+  {
+    id: 'victory-horn',
+    name: { pt: 'Corneta da Vitória', en: 'Victory Horn', es: 'Trompeta Victoria' },
+    category: 'sports',
+    duration: 1.4,
+    icon: 'Trophy',
+    waveform: [0.58, 0.84, 0.94, 0.88, 0.72, 0.92, 1.0, 0.94, 0.88, 0.8, 0.7, 0.58, 0.44, 0.32, 0.2, 0.1],
+  },
+  {
+    id: 'power-up',
+    name: { pt: 'Power-Up Energia', en: 'Power-Up', es: 'Power-Up Energía' },
+    category: 'sports',
+    duration: 0.8,
+    icon: 'Rocket',
+    waveform: [0.42, 0.58, 0.48, 0.68, 0.58, 0.78, 0.72, 0.88, 0.84, 0.96, 1.0, 0.86, 0.66, 0.44, 0.26, 0.12],
+  },
+
+  // Nature & Soundscapes (6)
+  {
+    id: 'ocean-waves',
+    name: { pt: 'Ondas do Mar', en: 'Ocean Waves', es: 'Olas del Mar' },
+    category: 'nature',
+    duration: 4.0,
+    icon: 'Waves',
+    waveform: [0.24, 0.36, 0.52, 0.72, 0.88, 0.94, 0.82, 0.64, 0.48, 0.38, 0.54, 0.74, 0.86, 0.72, 0.46, 0.24],
+  },
+  {
+    id: 'rain-thunder',
+    name: { pt: 'Chuva e Trovão', en: 'Rain & Thunder', es: 'Lluvia y Trueno' },
+    category: 'nature',
+    duration: 4.0,
+    icon: 'CloudLightning',
+    waveform: [0.38, 0.42, 0.4, 0.98, 0.92, 0.78, 0.64, 0.52, 0.44, 0.42, 0.46, 0.4, 0.38, 0.36, 0.32, 0.24],
+  },
+  {
+    id: 'forest-birds',
+    name: { pt: 'Pássaros na Floresta', en: 'Forest Birds', es: 'Pájaros en Bosque' },
+    category: 'nature',
+    duration: 3.5,
+    icon: 'Trees',
+    waveform: [0.2, 0.64, 0.26, 0.18, 0.78, 0.52, 0.2, 0.7, 0.32, 0.22, 0.84, 0.48, 0.24, 0.66, 0.28, 0.16],
+  },
+  {
+    id: 'campfire-crackle',
+    name: { pt: 'Fogueira Crepitando', en: 'Campfire Crackle', es: 'Fogata Crepitando' },
+    category: 'nature',
+    duration: 3.5,
+    icon: 'Flame',
+    waveform: [0.32, 0.74, 0.36, 0.48, 0.86, 0.38, 0.62, 0.34, 0.82, 0.42, 0.54, 0.9, 0.36, 0.68, 0.4, 0.28],
+  },
+  {
+    id: 'night-crickets',
+    name: { pt: 'Grilos na Noite', en: 'Night Crickets', es: 'Grillos Nocturnos' },
+    category: 'nature',
+    duration: 3.5,
+    icon: 'Moon',
+    waveform: [0.56, 0.62, 0.18, 0.58, 0.64, 0.2, 0.54, 0.6, 0.16, 0.62, 0.66, 0.2, 0.56, 0.6, 0.18, 0.48],
+  },
+  {
+    id: 'space-ambience',
+    name: { pt: 'Ambiente Espacial', en: 'Space Ambience', es: 'Ambiente Espacial' },
+    category: 'nature',
+    duration: 4.0,
+    icon: 'Orbit',
+    waveform: [0.26, 0.4, 0.54, 0.66, 0.74, 0.78, 0.74, 0.8, 0.84, 0.78, 0.72, 0.66, 0.58, 0.46, 0.34, 0.2],
   },
 ];
 
@@ -1615,7 +2020,7 @@ export const CURATED_ICONS: CuratedIconEntry[] = [
   { name: 'Play', category: 'cinema', tags: ['start', 'media', 'button'] },
   { name: 'Pause', category: 'cinema', tags: ['stop', 'media'] },
   { name: 'Scissors', category: 'cinema', tags: ['cut', 'split', 'trim'] },
-  { name: 'Sparkles', category: 'cinema', tags: ['vfx', 'magic', 'effect'] },
+  { name: 'Flashlight', category: 'cinema', tags: ['spotlight', 'light', 'vfx'] },
   { name: 'Wand2', category: 'cinema', tags: ['ai', 'magic', 'edit'] },
   { name: 'Layers', category: 'cinema', tags: ['tracks', 'overlay', 'stack'] },
   { name: 'Sliders', category: 'cinema', tags: ['grade', 'adjust', 'mix'] },
@@ -1753,12 +2158,13 @@ export const CURATED_ICONS: CuratedIconEntry[] = [
 ];
 
 // ============================================================================
-// Vector Shapes (10)
+// Vector Shapes & Tutorial Interactive Overlays (17)
 // ============================================================================
 
 export interface ShapePreset {
   id: ShapeKind;
   name: Record<Lang, string>;
+  category?: 'tutorial' | 'geometric';
   defaultConfig: ShapeStyleConfig;
   svgPreview: string;
 }
@@ -1767,6 +2173,7 @@ export const SHAPE_PRESETS: ShapePreset[] = [
   {
     id: 'arrow',
     name: { pt: 'Seta Reta', en: 'Straight Arrow', es: 'Flecha Recta' },
+    category: 'geometric',
     defaultConfig: {
       shape: 'arrow',
       strokeColor: '#facc15',
@@ -1782,6 +2189,7 @@ export const SHAPE_PRESETS: ShapePreset[] = [
   {
     id: 'curved-arrow',
     name: { pt: 'Seta Curva', en: 'Curved Arrow', es: 'Flecha Curva' },
+    category: 'geometric',
     defaultConfig: {
       shape: 'curved-arrow',
       strokeColor: '#f43f5e',
@@ -1797,6 +2205,7 @@ export const SHAPE_PRESETS: ShapePreset[] = [
   {
     id: 'rect',
     name: { pt: 'Retângulo', en: 'Rectangle', es: 'Rectángulo' },
+    category: 'geometric',
     defaultConfig: {
       shape: 'rect',
       strokeColor: '#3b82f6',
@@ -1812,6 +2221,7 @@ export const SHAPE_PRESETS: ShapePreset[] = [
   {
     id: 'rounded-box',
     name: { pt: 'Caixa Arredondada', en: 'Rounded Box', es: 'Caja Redondeada' },
+    category: 'geometric',
     defaultConfig: {
       shape: 'rounded-box',
       strokeColor: '#10b981',
@@ -1827,6 +2237,7 @@ export const SHAPE_PRESETS: ShapePreset[] = [
   {
     id: 'circle',
     name: { pt: 'Círculo Destaque', en: 'Circle', es: 'Círculo' },
+    category: 'geometric',
     defaultConfig: {
       shape: 'circle',
       strokeColor: '#ef4444',
@@ -1842,6 +2253,7 @@ export const SHAPE_PRESETS: ShapePreset[] = [
   {
     id: 'star',
     name: { pt: 'Estrela', en: 'Star', es: 'Estrella' },
+    category: 'geometric',
     defaultConfig: {
       shape: 'star',
       strokeColor: '#fbbf24',
@@ -1857,6 +2269,7 @@ export const SHAPE_PRESETS: ShapePreset[] = [
   {
     id: 'speech-bubble',
     name: { pt: 'Balão de Fala', en: 'Speech Bubble', es: 'Globo de Diálogo' },
+    category: 'geometric',
     defaultConfig: {
       shape: 'speech-bubble',
       strokeColor: '#ffffff',
@@ -1872,6 +2285,7 @@ export const SHAPE_PRESETS: ShapePreset[] = [
   {
     id: 'highlight-frame',
     name: { pt: 'Moldura de Foco', en: 'Highlight Frame', es: 'Marco de Enfoque' },
+    category: 'geometric',
     defaultConfig: {
       shape: 'highlight-frame',
       strokeColor: '#22d3ee',
@@ -1887,6 +2301,7 @@ export const SHAPE_PRESETS: ShapePreset[] = [
   {
     id: 'blur-censor',
     name: { pt: 'Tarja Censura / Blur', en: 'Blur Censor', es: 'Censura / Desenfoque' },
+    category: 'geometric',
     defaultConfig: {
       shape: 'blur-censor',
       strokeColor: '#94a3b8',
@@ -1902,6 +2317,7 @@ export const SHAPE_PRESETS: ShapePreset[] = [
   {
     id: 'progress-bar',
     name: { pt: 'Barra de Progresso', en: 'Progress Bar', es: 'Barra de Progreso' },
+    category: 'geometric',
     defaultConfig: {
       shape: 'progress-bar',
       strokeColor: '#6366f1',
@@ -1914,6 +2330,151 @@ export const SHAPE_PRESETS: ShapePreset[] = [
     },
     svgPreview: 'M 8 44 H 92 V 56 H 8 Z',
   },
+
+  // 7 Interactive Tutorial Overlays (Mouse, Clicks, Button & Keycaps)
+  {
+    id: 'mouse-pointer',
+    name: { pt: 'Cursor Seta', en: 'Mouse Pointer', es: 'Cursor Flecha' },
+    category: 'tutorial',
+    defaultConfig: {
+      shape: 'mouse-pointer',
+      strokeColor: '#0f172a',
+      fillColor: '#ffffff',
+      strokeWidth: 3,
+      opacity: 1,
+      widthPct: 8,
+      heightPct: 12,
+      animation: 'pop',
+      clickRipple: false,
+    },
+    svgPreview: 'M 24 12 L 24 78 L 41 61 L 54 84 L 64 78 L 51 55 L 74 55 Z',
+  },
+  {
+    id: 'mouse-hand',
+    name: { pt: 'Mãozinha Pointer', en: 'Hand Pointer', es: 'Mano Puntero' },
+    category: 'tutorial',
+    defaultConfig: {
+      shape: 'mouse-hand',
+      strokeColor: '#0f172a',
+      fillColor: '#ffffff',
+      strokeWidth: 3,
+      opacity: 1,
+      widthPct: 9,
+      heightPct: 12,
+      animation: 'pop',
+      clickRipple: true,
+    },
+    svgPreview: 'M 44 16 C 44 12 52 12 52 16 V 44 H 58 C 62 44 64 47 64 51 H 68 C 72 51 74 54 74 58 V 68 C 74 80 65 86 53 86 H 44 C 34 86 28 80 24 70 L 18 58 C 16 53 22 49 27 52 L 36 58 V 16 C 36 12 44 12 44 16 Z',
+  },
+  {
+    id: 'mouse-click-left',
+    name: { pt: 'Clique Esquerdo', en: 'Left Click', es: 'Clic Izquierdo' },
+    category: 'tutorial',
+    defaultConfig: {
+      shape: 'mouse-click-left',
+      strokeColor: '#38bdf8',
+      fillColor: '#ffffff',
+      strokeWidth: 3,
+      opacity: 1,
+      widthPct: 11,
+      heightPct: 14,
+      animation: 'bounce',
+      clickRipple: true,
+    },
+    svgPreview: 'M 38 24 L 38 78 L 51 65 L 61 84 L 70 79 L 60 60 L 79 60 Z M 22 28 A 18 18 0 0 1 50 12',
+  },
+  {
+    id: 'mouse-click-right',
+    name: { pt: 'Clique Direito', en: 'Right Click', es: 'Clic Derecho' },
+    category: 'tutorial',
+    defaultConfig: {
+      shape: 'mouse-click-right',
+      strokeColor: '#f59e0b',
+      fillColor: '#ffffff',
+      strokeWidth: 3,
+      opacity: 1,
+      widthPct: 11,
+      heightPct: 14,
+      animation: 'bounce',
+      clickRipple: true,
+    },
+    svgPreview: 'M 32 24 C 32 14 68 14 68 24 V 68 C 68 82 32 82 32 68 Z M 50 16 V 44 M 32 44 H 68 M 74 20 A 14 14 0 0 1 82 38',
+  },
+  {
+    id: 'mouse-double-click',
+    name: { pt: 'Duplo Clique', en: 'Double Click', es: 'Doble Clic' },
+    category: 'tutorial',
+    defaultConfig: {
+      shape: 'mouse-double-click',
+      strokeColor: '#f43f5e',
+      fillColor: '#ffffff',
+      strokeWidth: 3,
+      opacity: 1,
+      widthPct: 12,
+      heightPct: 15,
+      animation: 'bounce',
+      clickRipple: true,
+    },
+    svgPreview: 'M 42 30 L 42 80 L 54 68 L 63 85 L 71 80 L 62 63 L 79 63 Z M 24 32 A 18 18 0 1 1 58 24',
+  },
+  {
+    id: 'button-click',
+    name: { pt: 'Botão Animado', en: 'Animated Button', es: 'Botón Animado' },
+    category: 'tutorial',
+    defaultConfig: {
+      shape: 'button-click',
+      strokeColor: '#38bdf8',
+      fillColor: '#2563eb',
+      strokeWidth: 3,
+      opacity: 1,
+      widthPct: 24,
+      heightPct: 10,
+      animation: 'pop',
+      label: 'Exportar',
+      clickRipple: true,
+    },
+    svgPreview: 'M 10 26 H 76 Q 84 26 84 34 V 58 Q 84 66 76 66 H 10 Q 2 66 2 58 V 34 Q 2 26 10 26 Z M 66 52 L 66 86 L 75 77 L 82 89 L 88 86 L 81 74 L 93 74 Z',
+  },
+  {
+    id: 'keycap-combo',
+    name: { pt: 'Teclas de Atalho', en: 'Keycap Combo', es: 'Atajo de Teclado' },
+    category: 'tutorial',
+    defaultConfig: {
+      shape: 'keycap-combo',
+      strokeColor: '#38bdf8',
+      fillColor: '#1e293b',
+      strokeWidth: 2,
+      opacity: 1,
+      widthPct: 30,
+      heightPct: 12,
+      animation: 'pop',
+      label: 'Ctrl+C',
+      keycapTheme: 'dark-mech',
+      clickRipple: false,
+    },
+    svgPreview: 'M 8 28 H 42 Q 48 28 48 34 V 66 Q 48 72 42 72 H 8 Q 2 72 2 66 V 34 Q 2 28 8 28 Z M 58 28 H 92 Q 98 28 98 34 V 66 Q 98 72 92 72 H 58 Q 52 72 52 66 V 34 Q 52 28 58 28 Z',
+  },
+];
+
+export interface KeycapComboPreset {
+  id: string;
+  combo: string;
+  label: Record<Lang, string>;
+}
+
+export const KEYCAP_COMBO_PRESETS: KeycapComboPreset[] = [
+  { id: 'ctrl-c', combo: 'Ctrl+C', label: { pt: 'Copiar', en: 'Copy', es: 'Copiar' } },
+  { id: 'ctrl-v', combo: 'Ctrl+V', label: { pt: 'Colar', en: 'Paste', es: 'Pegar' } },
+  { id: 'ctrl-z', combo: 'Ctrl+Z', label: { pt: 'Desfazer', en: 'Undo', es: 'Deshacer' } },
+  { id: 'ctrl-s', combo: 'Ctrl+S', label: { pt: 'Salvar', en: 'Save', es: 'Guardar' } },
+  { id: 'ctrl-shift-s', combo: 'Ctrl+Shift+S', label: { pt: 'Salvar Como', en: 'Save As', es: 'Guardar Como' } },
+  { id: 'alt-tab', combo: 'Alt+Tab', label: { pt: 'Alternar Janela', en: 'Switch Window', es: 'Cambiar Ventana' } },
+  { id: 'win-shift-s', combo: 'Win+Shift+S', label: { pt: 'Captura de Tela', en: 'Screenshot', es: 'Captura Pantalla' } },
+  { id: 'cmd-k', combo: '⌘+K', label: { pt: 'Comando Rápido', en: 'Quick Command', es: 'Comando Rápido' } },
+  { id: 'space', combo: 'Espaço', label: { pt: 'Play / Pausar', en: 'Play / Pause', es: 'Reproducir' } },
+  { id: 'enter', combo: 'Enter', label: { pt: 'Confirmar', en: 'Confirm', es: 'Confirmar' } },
+  { id: 'esc', combo: 'Esc', label: { pt: 'Cancelar / Sair', en: 'Cancel / Exit', es: 'Cancelar / Salir' } },
+  { id: 'f5', combo: 'F5', label: { pt: 'Atualizar', en: 'Refresh', es: 'Actualizar' } },
 ];
 
 // ============================================================================
@@ -2160,7 +2721,7 @@ export const EXPORT_PRESETS: ExportPreset[] = [
     id: 'animated-gif',
     name: 'Animated GIF',
     category: 'web',
-    icon: 'Sparkles',
+    icon: 'Film',
     width: 640,
     height: 360,
     fps: 15,
@@ -2272,6 +2833,11 @@ export function defaultMask(): MaskConfig {
     rotation: 0,
     feather: 0,
     invert: false,
+    autoKeyframe: true,
+    keyframes: [],
+    dimOutside: 68,
+    ringColor: '#fbbf24',
+    ringWidth: 4,
   };
 }
 
@@ -2341,7 +2907,7 @@ export function defaultTextStyle(text = 'Novo Texto'): TextStyleConfig {
   };
 }
 
-export function defaultIconStyle(iconName = 'Sparkles'): IconStyleConfig {
+export function defaultIconStyle(iconName = 'Layers'): IconStyleConfig {
   return {
     iconName,
     strokeColor: '#ffffff',
@@ -2450,3 +3016,238 @@ export function createDefaultProject(
     outPoint: null,
   };
 }
+
+// ============================================================================
+// Smart Pan & Zoom Presets (11 templates + manual control)
+// ============================================================================
+
+export interface PanZoomPresetItem {
+  id: string;
+  name: Record<Lang, string>;
+  badge: string;
+}
+
+export const PAN_ZOOM_PRESETS: PanZoomPresetItem[] = [
+  { id: 'none', name: { pt: 'Desligado', en: 'Off', es: 'Desactivado' }, badge: '1.0×' },
+  { id: 'zoom-in-center', name: { pt: 'Zoom In Suave', en: 'Smooth Zoom In', es: 'Zoom In Suave' }, badge: '1→1.35×' },
+  { id: 'zoom-out-center', name: { pt: 'Zoom Out Revelação', en: 'Reveal Zoom Out', es: 'Zoom Out' }, badge: '1.38→1×' },
+  { id: 'punch-in-fast', name: { pt: 'Zoom Punch Dinâmico', en: 'Dynamic Punch-In', es: 'Zoom Punch' }, badge: 'Spring' },
+  { id: 'pan-left-right', name: { pt: 'Pan Esq → Dir', en: 'Pan Left → Right', es: 'Pan Izq → Der' }, badge: '→' },
+  { id: 'pan-right-left', name: { pt: 'Pan Dir → Esq', en: 'Pan Right → Left', es: 'Pan Der → Izq' }, badge: '←' },
+  { id: 'pan-up-reveal', name: { pt: 'Subida Cinema', en: 'Cinema Pan Up', es: 'Subida Cine' }, badge: '↑' },
+  { id: 'pan-down-reveal', name: { pt: 'Descida Cinema', en: 'Cinema Pan Down', es: 'Bajada Cine' }, badge: '↓' },
+  { id: 'zoom-top-left', name: { pt: 'Foco Topo Esq.', en: 'Focus Top-Left', es: 'Foco Sup. Izq.' }, badge: '↖' },
+  { id: 'zoom-top-right', name: { pt: 'Foco Topo Dir.', en: 'Focus Top-Right', es: 'Foco Sup. Der.' }, badge: '↗' },
+  { id: 'zoom-bottom-center', name: { pt: 'Foco Base', en: 'Focus Bottom', es: 'Foco Base' }, badge: '↓+' },
+];
+
+// ============================================================================
+// Voice FX Presets (Megafone, Rádio, Caverna, Telefone, Robô, Estádio, etc.)
+// ============================================================================
+
+export interface VoiceFxPreset {
+  id: string;
+  name: Record<Lang, string>;
+  dsp: Partial<AudioDspConfig>;
+}
+
+export const VOICE_FX_PRESETS: VoiceFxPreset[] = [
+  {
+    id: 'normal',
+    name: { pt: 'Voz Natural', en: 'Natural Voice', es: 'Voz Natural' },
+    dsp: {
+      highPassHz: 0,
+      lowPassHz: 20000,
+      eqPreset: 'flat',
+      eqBands: [0, 0, 0, 0, 0],
+      reverbPreset: 'none',
+      reverbMix: 0,
+      echoMix: 0,
+      pitch: 0,
+      compressor: false,
+      voiceIsolation: false,
+    },
+  },
+  {
+    id: 'megaphone',
+    name: { pt: 'Megafone', en: 'Megaphone', es: 'Megáfono' },
+    dsp: {
+      highPassHz: 400,
+      lowPassHz: 2800,
+      eqPreset: 'radio',
+      eqBands: [-12, -4, 9, 10, -10],
+      reverbPreset: 'plate',
+      reverbMix: 16,
+      reverbDecay: 0.7,
+      echoMix: 14,
+      echoDelayMs: 95,
+      compressor: true,
+      compressorThreshold: -26,
+      compressorRatio: 10,
+      pitch: 0,
+    },
+  },
+  {
+    id: 'vintage-radio',
+    name: { pt: 'Rádio Antigo', en: 'Vintage Radio', es: 'Radio Antigua' },
+    dsp: {
+      highPassHz: 340,
+      lowPassHz: 3200,
+      eqPreset: 'radio',
+      eqBands: [-10, -2, 7, 5, -12],
+      reverbPreset: 'room',
+      reverbMix: 12,
+      reverbDecay: 0.5,
+      echoMix: 0,
+      compressor: true,
+      compressorThreshold: -24,
+      compressorRatio: 8,
+      pitch: 0,
+    },
+  },
+  {
+    id: 'cave',
+    name: { pt: 'Caverna', en: 'Cave Echo', es: 'Cueva' },
+    dsp: {
+      highPassHz: 90,
+      lowPassHz: 9500,
+      eqPreset: 'cinema',
+      eqBands: [4, 2, -2, -1, -4],
+      reverbPreset: 'cathedral',
+      reverbMix: 68,
+      reverbDecay: 4.2,
+      echoMix: 46,
+      echoDelayMs: 360,
+      compressor: true,
+      compressorThreshold: -20,
+      compressorRatio: 4,
+      pitch: -1,
+    },
+  },
+  {
+    id: 'telephone',
+    name: { pt: 'Telefone', en: 'Telephone', es: 'Teléfono' },
+    dsp: {
+      highPassHz: 380,
+      lowPassHz: 2600,
+      eqPreset: 'radio',
+      eqBands: [-12, -8, 8, 6, -12],
+      reverbPreset: 'none',
+      reverbMix: 0,
+      echoMix: 0,
+      compressor: true,
+      compressorThreshold: -24,
+      compressorRatio: 9,
+      pitch: 0,
+    },
+  },
+  {
+    id: 'robot-cyber',
+    name: { pt: 'Robô / Cyber', en: 'Robot / Cyber', es: 'Robot / Cyber' },
+    dsp: {
+      highPassHz: 180,
+      lowPassHz: 8000,
+      eqPreset: 'bright',
+      eqBands: [-4, 6, -4, 9, 6],
+      reverbPreset: 'plate',
+      reverbMix: 28,
+      reverbDecay: 0.6,
+      echoMix: 54,
+      echoDelayMs: 62,
+      compressor: true,
+      compressorThreshold: -24,
+      compressorRatio: 10,
+      pitch: -3,
+    },
+  },
+  {
+    id: 'stadium',
+    name: { pt: 'Estádio / Arena', en: 'Stadium PA', es: 'Estadio / Arena' },
+    dsp: {
+      highPassHz: 220,
+      lowPassHz: 6500,
+      eqPreset: 'voice',
+      eqBands: [-6, -2, 6, 7, -4],
+      reverbPreset: 'hall',
+      reverbMix: 52,
+      reverbDecay: 3.1,
+      echoMix: 34,
+      echoDelayMs: 240,
+      compressor: true,
+      compressorThreshold: -22,
+      compressorRatio: 6,
+      pitch: 0,
+    },
+  },
+  {
+    id: 'podcast-pro',
+    name: { pt: 'Estúdio Podcast', en: 'Podcast Studio', es: 'Estudio Podcast' },
+    dsp: {
+      highPassHz: 85,
+      lowPassHz: 18000,
+      noiseReduction: 32,
+      voiceIsolation: true,
+      eqPreset: 'podcast',
+      eqBands: [3, 2, -1, 4, 2],
+      reverbPreset: 'studio',
+      reverbMix: 8,
+      reverbDecay: 0.6,
+      echoMix: 0,
+      compressor: true,
+      compressorThreshold: -18,
+      compressorRatio: 4,
+      normalizeLufs: true,
+      pitch: 0,
+    },
+  },
+  {
+    id: 'deep-voice',
+    name: { pt: 'Voz Grave Épica', en: 'Deep Trailer Voice', es: 'Voz Grave Épica' },
+    dsp: {
+      highPassHz: 45,
+      lowPassHz: 14000,
+      eqPreset: 'bass',
+      eqBands: [7, 4, -2, 2, 0],
+      reverbPreset: 'hall',
+      reverbMix: 22,
+      reverbDecay: 1.8,
+      echoMix: 0,
+      compressor: true,
+      compressorThreshold: -20,
+      compressorRatio: 5,
+      pitch: -5,
+    },
+  },
+  {
+    id: 'chipmunk',
+    name: { pt: 'Voz Aguda / Cartoon', en: 'High Cartoon Voice', es: 'Voz Aguda / Cartoon' },
+    dsp: {
+      highPassHz: 160,
+      lowPassHz: 18000,
+      eqPreset: 'bright',
+      eqBands: [-5, -2, 3, 6, 5],
+      reverbPreset: 'none',
+      reverbMix: 0,
+      echoMix: 0,
+      compressor: true,
+      pitch: 6,
+    },
+  },
+  {
+    id: 'underwater',
+    name: { pt: 'Subaquático', en: 'Underwater', es: 'Subacuático' },
+    dsp: {
+      highPassHz: 40,
+      lowPassHz: 1100,
+      eqPreset: 'flat',
+      eqBands: [6, 5, -6, -12, -12],
+      reverbPreset: 'hall',
+      reverbMix: 48,
+      reverbDecay: 2.6,
+      echoMix: 20,
+      echoDelayMs: 180,
+      compressor: false,
+      pitch: -2,
+    },
+  },
+];

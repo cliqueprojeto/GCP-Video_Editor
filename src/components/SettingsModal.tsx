@@ -56,7 +56,7 @@ import { Logo } from './Logo';
 
 const DEV_URL = 'https://www.gestaoculturalpro.com.br';
 const GITHUB_URL = 'https://github.com/cliqueprojeto/GCP-Video_Editor';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 
 type SettingsTabId =
   | 'general'
@@ -292,11 +292,16 @@ export const SettingsModal: React.FC = () => {
     new Set(['auto', ...hardwareDetected.gpuEncoders, 'libx264', 'libx265']),
   );
 
+  const isMobile = useUiStore((s) => s.isMobile);
+
   return (
     <div className="modal-backdrop" onClick={close}>
       <div
         className="modal-card wide"
-        style={{ maxWidth: 920, height: 'min(86vh, 720px)' }}
+        style={{
+          maxWidth: 920,
+          height: isMobile ? 'calc(100dvh - 20px - var(--safe-t) - var(--safe-b))' : 'min(86vh, 720px)',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
@@ -312,21 +317,26 @@ export const SettingsModal: React.FC = () => {
           style={{
             flex: 1,
             minHeight: 0,
-            display: 'grid',
-            gridTemplateColumns: '205px 1fr',
+            display: isMobile ? 'flex' : 'grid',
+            flexDirection: isMobile ? 'column' : undefined,
+            gridTemplateColumns: isMobile ? undefined : '205px 1fr',
             overflow: 'hidden',
           }}
         >
-          {/* Sidebar Navigation */}
+          {/* Sidebar Navigation (horizontal scrollable pill bar on Android/mobile) */}
           <nav
             style={{
               background: 'var(--bg-elev)',
-              borderRight: '1px solid var(--border)',
-              padding: 10,
+              borderRight: isMobile ? 'none' : '1px solid var(--border)',
+              borderBottom: isMobile ? '1px solid var(--border)' : 'none',
+              padding: isMobile ? '8px 10px' : 10,
               display: 'flex',
-              flexDirection: 'column',
-              gap: 4,
-              overflowY: 'auto',
+              flexDirection: isMobile ? 'row' : 'column',
+              gap: isMobile ? 6 : 4,
+              overflowX: isMobile ? 'auto' : 'hidden',
+              overflowY: isMobile ? 'hidden' : 'auto',
+              flexShrink: 0,
+              WebkitOverflowScrolling: 'touch',
             }}
           >
             {sidebarItems.map((item) => {
@@ -342,12 +352,14 @@ export const SettingsModal: React.FC = () => {
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 9,
-                    padding: '9px 11px',
+                    gap: 7,
+                    padding: isMobile ? '7px 11px' : '9px 11px',
                     borderRadius: 9,
-                    fontSize: 12.5,
+                    fontSize: isMobile ? 11.5 : 12.5,
                     fontWeight: active ? 700 : 600,
                     textAlign: 'left',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
                     color: active ? 'var(--accent)' : 'var(--text-muted)',
                     background: active
                       ? 'color-mix(in srgb, var(--accent) 15%, var(--panel))'

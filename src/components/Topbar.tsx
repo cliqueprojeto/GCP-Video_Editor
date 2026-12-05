@@ -52,9 +52,9 @@ export const Topbar: React.FC = () => {
 
   return (
     <header className="topbar">
-      <div className="topbar-left">
+      <div className="topbar-left" style={{ minWidth: 0, flexShrink: 1 }}>
         <div className="brand-pill">
-          <Logo size={32} />
+          <Logo size={28} />
           <div className="brand-meta">
             <span className="brand-title">GCP-Video Editor</span>
             <span className="brand-sub">Gestão Cultural Pro</span>
@@ -69,40 +69,42 @@ export const Topbar: React.FC = () => {
           title={t('topbar.projectName')}
         />
 
-        <div className="hide-sm" style={{ display: 'flex', gap: 4 }}>
-          <button
-            className="icon-btn"
-            title={t('topbar.newProject')}
-            onClick={() => {
-              newProject(project.aspectRatio);
-              toast(t('toast.newProject'), 'ok');
-            }}
-          >
-            <Plus size={15} />
-          </button>
-          <button
-            className="icon-btn"
-            title={t('topbar.openProject')}
-            onClick={async () => {
-              const ok = await openProjectFile();
-              if (ok) toast(t('toast.projectLoaded'), 'ok');
-            }}
-          >
-            <FolderOpen size={15} />
-          </button>
-          <button
-            className="icon-btn"
-            title={t('topbar.saveProject')}
-            onClick={async () => {
-              const ok = await saveProjectFile();
-              if (ok) toast(t('toast.projectSaved'), 'ok');
-            }}
-          >
-            <Save size={15} />
-          </button>
-        </div>
+        {settings.mode === 'pro' && (
+          <div className="hide-sm" style={{ display: 'flex', gap: 4 }}>
+            <button
+              className="icon-btn"
+              title={t('topbar.newProject')}
+              onClick={() => {
+                newProject(project.aspectRatio);
+                toast(t('toast.newProject'), 'ok');
+              }}
+            >
+              <Plus size={15} />
+            </button>
+            <button
+              className="icon-btn"
+              title={t('topbar.openProject')}
+              onClick={async () => {
+                const ok = await openProjectFile();
+                if (ok) toast(t('toast.projectLoaded'), 'ok');
+              }}
+            >
+              <FolderOpen size={15} />
+            </button>
+            <button
+              className="icon-btn"
+              title={t('topbar.saveProject')}
+              onClick={async () => {
+                const ok = await saveProjectFile();
+                if (ok) toast(t('toast.projectSaved'), 'ok');
+              }}
+            >
+              <Save size={15} />
+            </button>
+          </div>
+        )}
 
-        <div style={{ display: 'flex', gap: 4 }}>
+        <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
           <button
             className="icon-btn"
             disabled={pastLen === 0}
@@ -126,44 +128,52 @@ export const Topbar: React.FC = () => {
         <div className="segmented" role="tablist" aria-label={t('topbar.workspaceMode')}>
           <button
             className={settings.mode === 'simple' ? 'active' : ''}
-            onClick={() => setMode('simple')}
+            onClick={() => {
+              setMode('simple');
+              toast('Modo Simples (estilo iMovie): controles essenciais e limpos.', 'info');
+            }}
             title={t('topbar.simpleHint')}
           >
             <Wand2 size={12} /> {t('topbar.simpleMode')}
           </button>
           <button
             className={settings.mode === 'pro' ? 'active' : ''}
-            onClick={() => setMode('pro')}
+            onClick={() => {
+              setMode('pro');
+              toast('Modo Pro: todas as pistas, keyframes, máscaras e rack DSP.', 'info');
+            }}
             title={t('topbar.proHint')}
           >
             <Layers size={12} /> {t('topbar.proMode')}
           </button>
         </div>
 
-        <button
-          className="gpu-chip"
-          onClick={() => {
-            setSettingsTab('hardware');
-            openModal('settings', true);
-          }}
-          title={t('hardware.gpuTitle')}
-        >
-          <Cpu size={12} />
-          {settings.hardware.gpuAcceleration
-            ? hardwareDetected.gpuEncoders[0]?.toUpperCase() || 'GPU ON'
-            : 'CPU'}
-        </button>
+        {settings.mode === 'pro' && (
+          <button
+            className="gpu-chip"
+            onClick={() => {
+              setSettingsTab('hardware');
+              openModal('settings', true);
+            }}
+            title={t('hardware.gpuTitle')}
+          >
+            <Cpu size={12} />
+            {settings.hardware.gpuAcceleration
+              ? hardwareDetected.gpuEncoders[0]?.toUpperCase() || 'GPU ON'
+              : 'CPU'}
+          </button>
+        )}
       </div>
 
-      <div className="topbar-right">
-        <button className="btn sm ai-glow" onClick={() => openModal('ai', true)}>
+      <div className="topbar-right" style={{ flexShrink: 0 }}>
+        <button className="btn sm ai-glow" onClick={() => openModal('ai', true)} title={t('topbar.aiStudio')}>
           <BrainCircuit size={14} color="var(--gold)" />
           <span className="hide-sm">{t('topbar.aiStudio')}</span>
         </button>
 
-        <button className="btn sm primary" onClick={() => openModal('export', true)}>
+        <button className="btn sm primary" onClick={() => openModal('export', true)} title={t('topbar.export')}>
           <Download size={14} />
-          <span>{t('topbar.export')}</span>
+          <span className="hide-xs">{t('topbar.export')}</span>
         </button>
 
         <div className="segmented lang-pill hide-sm" aria-label={t('settings.language')}>

@@ -4,14 +4,19 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ChevronLeft,
+  ChevronRight,
   Copy,
+  Crosshair,
   Film,
   FlipHorizontal2,
   FlipVertical2,
+  Focus,
   Gauge,
   Layers,
   Move,
   Palette,
+  Plus,
   RotateCcw,
   Scissors,
   Clapperboard,
@@ -28,7 +33,9 @@ import type {
   BlendMode,
   ColorGrade,
   IconStyleConfig,
+  KeycapTheme,
   Lang,
+  MaskEasing,
   TextAnimationType,
   TimelineClip,
   TransitionType,
@@ -37,10 +44,13 @@ import type {
 import {
   ASPECT_RATIOS,
   EQ_PRESETS,
+  MASK_MOTION_PRESETS,
   MASK_PRESETS,
+  PAN_ZOOM_PRESETS,
   SHAPE_PRESETS,
   TRANSITION_PRESETS,
   VFX_PRESETS,
+  VOICE_FX_PRESETS,
   defaultAudioDsp,
   defaultColorGrade,
   defaultMask,
@@ -59,7 +69,7 @@ type LucideIconComponent = LucideIcons.LucideIcon;
 
 function getLucideIcon(name: string): LucideIconComponent {
   const map = LucideIcons as unknown as Record<string, LucideIconComponent | undefined>;
-  return map[name] ?? LucideIcons.Sparkles;
+  return map[name] ?? LucideIcons.Layers;
 }
 
 const FONT_FAMILIES = [
@@ -96,6 +106,59 @@ const TEXT_ANIMS: TextAnimationType[] = [
   'spin',
   'karaoke',
 ];
+
+const MASK_EASINGS: Array<{ value: MaskEasing; label: Record<Lang, string> }> = [
+  { value: 'ease-in-out', label: { pt: 'Suave (Ease In-Out)', en: 'Smooth (Ease In-Out)', es: 'Suave (Ease In-Out)' } },
+  { value: 'linear', label: { pt: 'Linear (Constante)', en: 'Linear (Constant)', es: 'Lineal (Constante)' } },
+  { value: 'ease-out', label: { pt: 'Desacelerar (Ease Out)', en: 'Decelerate (Ease Out)', es: 'Desacelerar (Ease Out)' } },
+  { value: 'spring', label: { pt: 'Elástico (Spring)', en: 'Spring Bounce', es: 'Elástico (Spring)' } },
+];
+
+const FOCUS_RING_SWATCHES = ['#fbbf24', '#38bdf8', '#f43f5e', '#10b981', '#a855f7', '#ffffff'];
+
+const KEYCAP_THEMES: Array<{
+  id: KeycapTheme;
+  label: Record<Lang, string>;
+}> = [
+  { id: 'dark-mech', label: { pt: 'Mecânico Dark', en: 'Dark Mech', es: 'Mecánico Dark' } },
+  { id: 'apple-light', label: { pt: 'Apple Light', en: 'Apple Light', es: 'Apple Light' } },
+  { id: 'glass', label: { pt: 'Vidro Glass', en: 'Frosted Glass', es: 'Cristal Glass' } },
+  { id: 'neon-cyber', label: { pt: 'Neon Cyber', en: 'Neon Cyber', es: 'Neón Cyber' } },
+];
+
+function getInspectorKeycapStyle(theme: KeycapTheme): React.CSSProperties {
+  switch (theme) {
+    case 'apple-light':
+      return {
+        background: 'linear-gradient(180deg, #ffffff 0%, #e2e8f0 100%)',
+        color: '#0f172a',
+        border: '1px solid #cbd5e1',
+        boxShadow: '0 3px 0 #94a3b8, 0 5px 10px rgba(0,0,0,0.35)',
+      };
+    case 'glass':
+      return {
+        background: 'linear-gradient(180deg, rgba(255,255,255,0.24) 0%, rgba(148,163,184,0.14) 100%)',
+        color: '#f8fafc',
+        border: '1px solid rgba(255,255,255,0.42)',
+        boxShadow: '0 3px 0 rgba(15,23,42,0.55), 0 6px 12px rgba(0,0,0,0.35)',
+      };
+    case 'neon-cyber':
+      return {
+        background: 'linear-gradient(180deg, #172554 0%, #090d1f 100%)',
+        color: '#67e8f9',
+        border: '1px solid #22d3ee',
+        boxShadow: '0 3px 0 #0e7490, 0 0 12px rgba(34,211,238,0.45)',
+      };
+    case 'dark-mech':
+    default:
+      return {
+        background: 'linear-gradient(180deg, #334155 0%, #1e293b 55%, #0f172a 100%)',
+        color: '#f8fafc',
+        border: '1px solid #475569',
+        boxShadow: '0 3px 0 #020617, 0 5px 10px rgba(0,0,0,0.5)',
+      };
+  }
+}
 
 const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2, 4];
 
@@ -146,6 +209,35 @@ const LOCAL_STRINGS: Record<string, Record<Lang, string>> = {
   kindIcon: { pt: 'Ícone', en: 'Icon', es: 'Ícono' },
   kindShape: { pt: 'Forma', en: 'Shape', es: 'Forma' },
   kindDrawing: { pt: 'Desenho', en: 'Drawing', es: 'Dibujo' },
+  focusMasksTitle: { pt: 'Máscaras de Foco & Destaque', en: 'Focus & Spotlight Masks', es: 'Máscaras de Enfoque' },
+  focusBadge: { pt: 'FOCO', en: 'FOCUS', es: 'FOCO' },
+  classicMasksTitle: { pt: 'Máscaras Clássicas', en: 'Classic Masks', es: 'Máscaras Clásicas' },
+  focusSettingsTitle: { pt: 'Destaque de Foco', en: 'Focus Highlight Controls', es: 'Controles de Enfoque' },
+  dimOutside: { pt: 'Escurecer Fundo', en: 'Dim Outside', es: 'Oscurecer Fondo' },
+  ringColor: { pt: 'Cor do Anel', en: 'Ring Color', es: 'Color del Anillo' },
+  ringWidth: { pt: 'Espessura do Anel', en: 'Ring Width', es: 'Grosor del Anillo' },
+  kfBoxTitle: { pt: 'Animação por Keyframes', en: 'Keyframe Animation', es: 'Animación por Keyframes' },
+  autoKfLabel: { pt: 'Auto-Keyframe Dinâmico', en: 'Dynamic Auto-Keyframe', es: 'Auto-Keyframe Dinámico' },
+  autoKfHint: {
+    pt: 'Mova a agulha na timeline e arraste a máscara no vídeo ou nos controles — os keyframes são criados sozinhos!',
+    en: 'Move the timeline playhead and drag the mask on the video or sliders — keyframes are created automatically!',
+    es: 'Mueve el cabezal en la línea de tiempo y arrastra la máscara en el video o controles — ¡los keyframes se crean solos!',
+  },
+  kfAdd: { pt: '+ Keyframe', en: '+ Keyframe', es: '+ Keyframe' },
+  kfRemove: { pt: 'Remover', en: 'Remove', es: 'Quitar' },
+  kfClear: { pt: 'Limpar', en: 'Clear', es: 'Limpiar' },
+  kfEasing: { pt: 'Curva / Easing', en: 'Easing Curve', es: 'Curva / Easing' },
+  kfPresetsTitle: {
+    pt: 'Movimentos Inteligentes (1-Clique)',
+    en: 'Smart Motion Presets (1-Click)',
+    es: 'Movimientos Inteligentes (1-Clic)',
+  },
+  kfAddedToast: { pt: 'Keyframe salvo!', en: 'Keyframe saved!', es: '¡Keyframe guardado!' },
+  kfClearedToast: { pt: 'Keyframes limpos.', en: 'Keyframes cleared.', es: 'Keyframes eliminados.' },
+  shapeLabelField: { pt: 'Texto / Atalho', en: 'Text / Shortcut', es: 'Texto / Atajo' },
+  keycapThemeField: { pt: 'Tema das Teclas', en: 'Keycap Theme', es: 'Tema de Teclas' },
+  clickRippleToggle: { pt: 'Onda de Clique', en: 'Click Ripple Wave', es: 'Onda de Clic' },
+  appliedTo: { pt: 'Aplicado em', en: 'Applied to', es: 'Aplicado en' },
 };
 
 interface SliderRowProps {
@@ -254,11 +346,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
 
   const project = useEditorStore((s) => s.project);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
+  const playhead = useEditorStore((s) => s.playhead);
+  const setPlayhead = useEditorStore((s) => s.setPlayhead);
   const setAspectRatio = useEditorStore((s) => s.setAspectRatio);
   const updateClip = useEditorStore((s) => s.updateClip);
   const updateClipTransform = useEditorStore((s) => s.updateClipTransform);
+  const updateClipPanZoom = useEditorStore((s) => s.updateClipPanZoom);
+  const applyPanZoomPreset = useEditorStore((s) => s.applyPanZoomPreset);
   const updateClipColor = useEditorStore((s) => s.updateClipColor);
   const updateClipMask = useEditorStore((s) => s.updateClipMask);
+  const upsertMaskKeyframe = useEditorStore((s) => s.upsertMaskKeyframe);
+  const deleteMaskKeyframe = useEditorStore((s) => s.deleteMaskKeyframe);
+  const clearMaskKeyframes = useEditorStore((s) => s.clearMaskKeyframes);
+  const applyMaskMotionPreset = useEditorStore((s) => s.applyMaskMotionPreset);
   const updateClipVfx = useEditorStore((s) => s.updateClipVfx);
   const updateClipTransition = useEditorStore((s) => s.updateClipTransition);
   const updateClipAudio = useEditorStore((s) => s.updateClipAudio);
@@ -271,6 +371,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
   const detachAudio = useEditorStore((s) => s.detachAudio);
   const reverseClip = useEditorStore((s) => s.reverseClip);
   const getTotalDuration = useEditorStore((s) => s.getTotalDuration);
+  const workspaceMode = useEditorStore((s) => s.settings.mode);
+  const setMode = useEditorStore((s) => s.setMode);
 
   const clip: TimelineClip | undefined = useMemo(
     () => project.clips.find((c) => c.id === selectedClipId),
@@ -479,6 +581,166 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
     updateClip(clip.id, { speed: clamped, duration: newDuration }, false);
   };
 
+  if (workspaceMode === 'simple') {
+    return (
+      <aside className="inspector-panel" style={compact ? { height: '100%' } : undefined}>
+        <div className="panel-header" style={{ gap: 6 }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--gold)', textTransform: 'uppercase' }}>
+              Modo Simples · Ajustes Rápidos
+            </div>
+            <div style={{ fontWeight: 700, fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {clip.name}
+            </div>
+          </div>
+          <button
+            className="icon-btn"
+            style={{ width: 28, height: 28, color: '#fda4af' }}
+            title={t('timeline.delete')}
+            onClick={() => {
+              deleteClip(clip.id);
+              toast(t('toast.clipDeleted'), 'info');
+            }}
+          >
+            <Trash2 size={13} />
+          </button>
+        </div>
+
+        <div className="inspector-body">
+          {clip.textStyle && (
+            <div className="prop-group">
+              <div className="prop-group-title">Texto</div>
+              <textarea
+                className="textarea"
+                rows={2}
+                value={clip.textStyle.text}
+                onChange={(e) => updateClipText(clip.id, { text: e.target.value })}
+              />
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <input
+                  type="color"
+                  value={clip.textStyle.color}
+                  onChange={(e) => updateClipText(clip.id, { color: e.target.value })}
+                  style={{ width: 32, height: 28, border: 'none', background: 'transparent' }}
+                />
+                <div style={{ flex: 1 }}>
+                  <SliderRow
+                    label="Tamanho"
+                    value={clip.textStyle.fontSize}
+                    display={`${clip.textStyle.fontSize}px`}
+                    min={16}
+                    max={120}
+                    step={1}
+                    defaultValue={48}
+                    onChange={(fontSize) => updateClipText(clip.id, { fontSize })}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {isVisual && (
+            <div className="prop-group">
+              <div className="prop-group-title">Enquadramento & Pan/Zoom</div>
+              <SliderRow
+                label="Zoom / Escala"
+                value={clip.transform.scale}
+                display={`${Math.round(clip.transform.scale * 100)}%`}
+                min={0.25}
+                max={3}
+                step={0.02}
+                defaultValue={1}
+                onChange={(scale) => updateClipTransform(clip.id, { scale })}
+              />
+              <SliderRow
+                label="Rotação"
+                value={clip.transform.rotation}
+                display={`${Math.round(clip.transform.rotation)}°`}
+                min={-180}
+                max={180}
+                step={1}
+                defaultValue={0}
+                onChange={(rotation) => updateClipTransform(clip.id, { rotation })}
+              />
+              {(clip.kind === 'video' || clip.kind === 'image') && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5, marginTop: 2 }}>
+                  {PAN_ZOOM_PRESETS.slice(0, 6).map((pz) => (
+                    <button
+                      key={pz.id}
+                      type="button"
+                      className={`btn sm ${(clip.panZoom?.presetId ?? 'none') === pz.id ? 'primary' : ''}`}
+                      style={{ fontSize: 10.5, padding: '5px 6px' }}
+                      onClick={() => applyPanZoomPreset(clip.id, pz.id)}
+                    >
+                      {pz.name[lang] ?? pz.name.pt}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {hasAudio && (
+            <div className="prop-group">
+              <div className="prop-group-title">Áudio & Voz</div>
+              <SliderRow
+                label="Volume"
+                value={clip.audio.volume}
+                display={`${Math.round(clip.audio.volume * 100)}%`}
+                min={0}
+                max={2}
+                step={0.05}
+                defaultValue={1}
+                onChange={(volume) => updateClipAudio(clip.id, { volume, muted: false })}
+              />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                {VOICE_FX_PRESETS.slice(0, 4).map((vfx) => (
+                  <button
+                    key={vfx.id}
+                    type="button"
+                    className="btn sm"
+                    style={{ fontSize: 10.5 }}
+                    onClick={() => {
+                      updateClipAudio(clip.id, vfx.dsp);
+                      toast(`Voz: ${vfx.name[lang] ?? vfx.name.pt}`, 'ok');
+                    }}
+                  >
+                    {vfx.name[lang] ?? vfx.name.pt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="prop-group">
+            <div className="prop-group-title">Velocidade</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
+              {[0.5, 1, 1.5, 2].map((sp) => (
+                <button
+                  key={sp}
+                  type="button"
+                  className={`btn sm ${Math.abs(clip.speed - sp) < 0.05 ? 'primary' : ''}`}
+                  onClick={() => handleSpeedChange(sp)}
+                >
+                  {sp}×
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="btn sm block"
+            style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+            onClick={() => setMode('pro')}
+          >
+            Abrir Modo Pro (Máscaras, Keyframes, EQ & Cor)
+          </button>
+        </div>
+      </aside>
+    );
+  }
+
   return (
     <aside className="inspector-panel" style={compact ? { height: '100%' } : undefined}>
       {/* Clip Header */}
@@ -659,6 +921,123 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
               </div>
             </div>
 
+            {/* Smart Pan & Zoom Studio */}
+            {(clip.kind === 'video' || clip.kind === 'image') && (
+              <div className="prop-group">
+                <div className="prop-group-title">
+                  <span>Pan & Zoom Inteligente</span>
+                  <span style={{ fontSize: 10, color: clip.panZoom?.enabled ? 'var(--gold)' : 'var(--text-muted)' }}>
+                    {clip.panZoom?.enabled ? 'ATIVO' : 'OFF'}
+                  </span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 5 }}>
+                  {PAN_ZOOM_PRESETS.map((pz) => {
+                    const active = (clip.panZoom?.presetId ?? 'none') === pz.id;
+                    return (
+                      <button
+                        key={pz.id}
+                        type="button"
+                        className={`btn sm ${active ? 'primary' : ''}`}
+                        style={{ justifyContent: 'space-between', fontSize: 10.5, padding: '5px 7px' }}
+                        onClick={() => {
+                          applyPanZoomPreset(clip.id, pz.id);
+                          toast(`Pan/Zoom: ${pz.name[lang] ?? pz.name.pt}`, 'ok');
+                        }}
+                      >
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {pz.name[lang] ?? pz.name.pt}
+                        </span>
+                        <span style={{ opacity: 0.75, fontSize: 9.5 }}>{pz.badge}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {clip.panZoom?.enabled && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                      <SliderRow
+                        label="Escala Início"
+                        value={clip.panZoom.startScale}
+                        display={`${Math.round(clip.panZoom.startScale * 100)}%`}
+                        min={0.5}
+                        max={2.5}
+                        step={0.02}
+                        defaultValue={1}
+                        onChange={(startScale) => updateClipPanZoom(clip.id, { startScale, presetId: 'custom' })}
+                      />
+                      <SliderRow
+                        label="Escala Fim"
+                        value={clip.panZoom.endScale}
+                        display={`${Math.round(clip.panZoom.endScale * 100)}%`}
+                        min={0.5}
+                        max={2.5}
+                        step={0.02}
+                        defaultValue={1.3}
+                        onChange={(endScale) => updateClipPanZoom(clip.id, { endScale, presetId: 'custom' })}
+                      />
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                      <SliderRow
+                        label="Pan X Início"
+                        value={clip.panZoom.startX}
+                        display={`${Math.round(clip.panZoom.startX)}%`}
+                        min={-45}
+                        max={45}
+                        step={1}
+                        defaultValue={0}
+                        onChange={(startX) => updateClipPanZoom(clip.id, { startX, presetId: 'custom' })}
+                      />
+                      <SliderRow
+                        label="Pan X Fim"
+                        value={clip.panZoom.endX}
+                        display={`${Math.round(clip.panZoom.endX)}%`}
+                        min={-45}
+                        max={45}
+                        step={1}
+                        defaultValue={0}
+                        onChange={(endX) => updateClipPanZoom(clip.id, { endX, presetId: 'custom' })}
+                      />
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                      <SliderRow
+                        label="Pan Y Início"
+                        value={clip.panZoom.startY}
+                        display={`${Math.round(clip.panZoom.startY)}%`}
+                        min={-45}
+                        max={45}
+                        step={1}
+                        defaultValue={0}
+                        onChange={(startY) => updateClipPanZoom(clip.id, { startY, presetId: 'custom' })}
+                      />
+                      <SliderRow
+                        label="Pan Y Fim"
+                        value={clip.panZoom.endY}
+                        display={`${Math.round(clip.panZoom.endY)}%`}
+                        min={-45}
+                        max={45}
+                        step={1}
+                        defaultValue={0}
+                        onChange={(endY) => updateClipPanZoom(clip.id, { endY, presetId: 'custom' })}
+                      />
+                    </div>
+                    <select
+                      className="select"
+                      style={{ padding: '5px 8px', fontSize: 11 }}
+                      value={clip.panZoom.easing}
+                      onChange={(e) =>
+                        updateClipPanZoom(clip.id, { easing: e.target.value as MaskEasing })
+                      }
+                    >
+                      <option value="ease-in-out">Curva: Suave (Ease In-Out)</option>
+                      <option value="linear">Curva: Constante (Linear)</option>
+                      <option value="ease-out">Curva: Desacelerar (Ease Out)</option>
+                      <option value="spring">Curva: Elástica Dinâmica (Spring)</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Timing Box */}
             <div className="prop-group">
               <div className="prop-group-title">{t('inspector.timing')}</div>
@@ -738,132 +1117,564 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
         )}
 
         {/* ===================== MASK ===================== */}
-        {effectiveTab === 'mask' && isVisual && (
-          <>
-            <div className="prop-group">
-              <div className="prop-group-title">
-                <span>{t('masks.shape')}</span>
-                <button
-                  className="link-btn"
-                  style={{ fontSize: 10.5, color: 'var(--accent)' }}
-                  onClick={() => updateClipMask(clip.id, defaultMask())}
+        {effectiveTab === 'mask' && isVisual && (() => {
+          const focusMasks = MASK_PRESETS.filter((m) => m.isFocus);
+          const classicMasks = MASK_PRESETS.filter((m) => !m.isFocus);
+          const isFocusMask = clip.mask.shape.startsWith('focus-');
+          const keyframes = [...(clip.mask.keyframes ?? [])].sort((a, b) => a.time - b.time);
+          const safeDur = Math.max(0.05, clip.duration);
+          const localTime = Math.max(0, Math.min(safeDur, playhead - clip.start));
+          const playheadPct = (localTime / safeDur) * 100;
+          const nearKf = keyframes.find((kf) => Math.abs(kf.time - localTime) <= 0.12);
+          const prevKf = [...keyframes].reverse().find((kf) => kf.time < localTime - 0.04);
+          const nextKf = keyframes.find((kf) => kf.time > localTime + 0.04);
+          const activeEasing: MaskEasing =
+            nearKf?.easing ?? keyframes[keyframes.length - 1]?.easing ?? 'ease-in-out';
+
+          const renderMaskCard = (m: (typeof MASK_PRESETS)[number]) => {
+            const active = clip.mask.shape === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                className={`fx-card ${active ? 'active' : ''}`}
+                onClick={() =>
+                  updateClipMask(clip.id, {
+                    shape: m.id,
+                    ...(m.isFocus
+                      ? {
+                          dimOutside: clip.mask.dimOutside ?? 68,
+                          ringColor: clip.mask.ringColor ?? '#fbbf24',
+                          ringWidth: clip.mask.ringWidth ?? 4,
+                        }
+                      : {}),
+                  })
+                }
+              >
+                <div
+                  className="fx-thumb"
+                  style={{
+                    aspectRatio: '16 / 9',
+                    background: '#080c17',
+                    display: 'grid',
+                    placeItems: 'center',
+                    position: 'relative',
+                  }}
                 >
-                  <RotateCcw size={11} /> {t('common.reset')}
-                </button>
+                  {m.isFocus && (
+                    <div
+                      className="mini-scene"
+                      style={{
+                        opacity: 0.25,
+                        filter: 'brightness(0.45)',
+                      }}
+                    />
+                  )}
+                  <div
+                    className="mini-scene"
+                    style={{
+                      clipPath: m.clipPath === 'none' ? undefined : m.clipPath,
+                      transition: 'clip-path 0.2s ease',
+                    }}
+                  />
+                  <svg
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                    style={{
+                      position: 'relative',
+                      zIndex: 3,
+                      width: '100%',
+                      height: '100%',
+                      pointerEvents: 'none',
+                    }}
+                  >
+                    <path
+                      d={m.svgPath}
+                      fill="none"
+                      stroke={active ? '#f5b942' : m.isFocus ? '#fbbf24' : 'rgba(255,255,255,0.55)'}
+                      strokeWidth={active ? 3.2 : m.isFocus ? 2.4 : 1.8}
+                      strokeDasharray={m.id === 'none' ? '4 4' : undefined}
+                    />
+                  </svg>
+                  {m.isFocus && (
+                    <span
+                      style={{
+                        position: 'absolute',
+                        top: 4,
+                        right: 4,
+                        zIndex: 4,
+                        padding: '1px 5px',
+                        borderRadius: 4,
+                        fontSize: 8.5,
+                        fontWeight: 900,
+                        letterSpacing: 0.4,
+                        background: 'rgba(251, 191, 36, 0.24)',
+                        border: '1px solid rgba(251, 191, 36, 0.65)',
+                        color: '#fde047',
+                      }}
+                    >
+                      {tl('focusBadge')}
+                    </span>
+                  )}
+                </div>
+                <div className="fx-label">
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {m.name[lang]}
+                  </span>
+                </div>
+              </button>
+            );
+          };
+
+          return (
+            <>
+              {/* 4 Featured Focus & Highlight Masks */}
+              <div
+                className="prop-group"
+                style={{
+                  borderColor: isFocusMask ? 'rgba(251, 191, 36, 0.48)' : undefined,
+                  background: isFocusMask
+                    ? 'color-mix(in srgb, #f59e0b 6%, var(--panel))'
+                    : undefined,
+                }}
+              >
+                <div className="prop-group-title">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--gold)' }}>
+                    <Focus size={12} />
+                    {tl('focusMasksTitle')}
+                  </span>
+                  <button
+                    type="button"
+                    className="link-btn"
+                    style={{ fontSize: 10.5, color: 'var(--accent)' }}
+                    onClick={() => updateClipMask(clip.id, defaultMask())}
+                  >
+                    <RotateCcw size={11} /> {t('common.reset')}
+                  </button>
+                </div>
+
+                <div className="card-grid-2">
+                  {focusMasks.map(renderMaskCard)}
+                </div>
               </div>
 
-              <div className="card-grid-2">
-                {MASK_PRESETS.map((m) => {
-                  const active = clip.mask.shape === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      className={`fx-card ${active ? 'active' : ''}`}
-                      onClick={() => updateClipMask(clip.id, { shape: m.id })}
+              {/* 10 Classic Masks */}
+              <div className="prop-group">
+                <div className="prop-group-title">
+                  <span>{tl('classicMasksTitle')}</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>{classicMasks.length}</span>
+                </div>
+                <div className="card-grid-2">
+                  {classicMasks.map(renderMaskCard)}
+                </div>
+              </div>
+
+              {clip.mask.shape !== 'none' && (
+                <>
+                  {/* Dedicated Focus Highlight Sliders (for focus-* masks) */}
+                  {isFocusMask && (
+                    <div
+                      className="prop-group"
+                      style={{
+                        borderColor: 'rgba(251, 191, 36, 0.42)',
+                        background: 'color-mix(in srgb, #fbbf24 7%, var(--panel))',
+                      }}
                     >
-                      <div
-                        className="fx-thumb"
-                        style={{
-                          aspectRatio: '16 / 9',
-                          background: '#080c17',
-                          display: 'grid',
-                          placeItems: 'center',
-                        }}
-                      >
-                        <div
-                          className="mini-scene"
-                          style={{
-                            clipPath: m.clipPath === 'none' ? undefined : m.clipPath,
-                            transition: 'clip-path 0.2s ease',
-                          }}
-                        />
-                        <svg
-                          viewBox="0 0 100 100"
-                          preserveAspectRatio="none"
-                          style={{
-                            position: 'relative',
-                            zIndex: 3,
-                            width: '100%',
-                            height: '100%',
-                            pointerEvents: 'none',
-                          }}
-                        >
-                          <path
-                            d={m.svgPath}
-                            fill="none"
-                            stroke={active ? '#f5b942' : 'rgba(255,255,255,0.55)'}
-                            strokeWidth={active ? 3 : 1.8}
-                            strokeDasharray={m.id === 'none' ? '4 4' : undefined}
-                          />
-                        </svg>
-                      </div>
-                      <div className="fx-label">
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {m.name[lang]}
+                      <div className="prop-group-title">
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--gold)' }}>
+                          <Crosshair size={12} />
+                          {tl('focusSettingsTitle')}
                         </span>
                       </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
 
-            {clip.mask.shape !== 'none' && (
-              <div className="prop-group">
-                <SliderRow
-                  label={t('masks.posX')}
-                  value={clip.mask.x}
-                  display={`${clip.mask.x}%`}
-                  min={0}
-                  max={100}
-                  defaultValue={50}
-                  onChange={(x) => updateClipMask(clip.id, { x })}
-                />
-                <SliderRow
-                  label={t('masks.posY')}
-                  value={clip.mask.y}
-                  display={`${clip.mask.y}%`}
-                  min={0}
-                  max={100}
-                  defaultValue={50}
-                  onChange={(y) => updateClipMask(clip.id, { y })}
-                />
-                <SliderRow
-                  label={t('masks.scale')}
-                  value={clip.mask.scale}
-                  display={`${clip.mask.scale}%`}
-                  min={10}
-                  max={200}
-                  defaultValue={100}
-                  onChange={(scale) => updateClipMask(clip.id, { scale })}
-                />
-                <SliderRow
-                  label={t('masks.rotation')}
-                  value={clip.mask.rotation}
-                  display={`${clip.mask.rotation}°`}
-                  min={-180}
-                  max={180}
-                  defaultValue={0}
-                  onChange={(rotation) => updateClipMask(clip.id, { rotation })}
-                />
-                <SliderRow
-                  label={t('masks.feather')}
-                  value={clip.mask.feather}
-                  display={`${clip.mask.feather}%`}
-                  min={0}
-                  max={100}
-                  defaultValue={0}
-                  onChange={(feather) => updateClipMask(clip.id, { feather })}
-                />
-                <ToggleRow
-                  label={t('masks.invert')}
-                  checked={clip.mask.invert}
-                  onChange={(invert) => updateClipMask(clip.id, { invert })}
-                />
-              </div>
-            )}
-          </>
-        )}
+                      <SliderRow
+                        label={tl('dimOutside')}
+                        value={clip.mask.dimOutside ?? 68}
+                        display={`${clip.mask.dimOutside ?? 68}%`}
+                        min={0}
+                        max={95}
+                        defaultValue={68}
+                        onChange={(dimOutside) => updateClipMask(clip.id, { dimOutside })}
+                      />
+
+                      <div className="field" style={{ marginBottom: 0 }}>
+                        <label>{tl('ringColor')}</label>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                          {FOCUS_RING_SWATCHES.map((sw) => {
+                            const active = (clip.mask.ringColor ?? '#fbbf24').toLowerCase() === sw.toLowerCase();
+                            return (
+                              <button
+                                key={sw}
+                                type="button"
+                                onClick={() => updateClipMask(clip.id, { ringColor: sw })}
+                                style={{
+                                  width: 20,
+                                  height: 20,
+                                  borderRadius: '50%',
+                                  background: sw,
+                                  border: active ? '2px solid var(--accent)' : '1px solid var(--border-strong)',
+                                  boxShadow: active ? `0 0 8px ${sw}` : undefined,
+                                }}
+                              />
+                            );
+                          })}
+                          <input
+                            type="color"
+                            value={clip.mask.ringColor ?? '#fbbf24'}
+                            onChange={(e) => updateClipMask(clip.id, { ringColor: e.target.value })}
+                            style={{
+                              width: 28,
+                              height: 22,
+                              borderRadius: 6,
+                              border: '1px solid var(--border)',
+                              background: 'transparent',
+                              cursor: 'pointer',
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      <SliderRow
+                        label={tl('ringWidth')}
+                        value={clip.mask.ringWidth ?? 4}
+                        display={`${clip.mask.ringWidth ?? 4}px`}
+                        min={0}
+                        max={12}
+                        defaultValue={4}
+                        onChange={(ringWidth) => updateClipMask(clip.id, { ringWidth })}
+                      />
+                    </div>
+                  )}
+
+                  {/* Mask Geometry Sliders */}
+                  <div className="prop-group">
+                    <SliderRow
+                      label={t('masks.posX')}
+                      value={clip.mask.x}
+                      display={`${clip.mask.x}%`}
+                      min={0}
+                      max={100}
+                      defaultValue={50}
+                      onChange={(x) => updateClipMask(clip.id, { x })}
+                    />
+                    <SliderRow
+                      label={t('masks.posY')}
+                      value={clip.mask.y}
+                      display={`${clip.mask.y}%`}
+                      min={0}
+                      max={100}
+                      defaultValue={50}
+                      onChange={(y) => updateClipMask(clip.id, { y })}
+                    />
+                    <SliderRow
+                      label={t('masks.scale')}
+                      value={clip.mask.scale}
+                      display={`${clip.mask.scale}%`}
+                      min={10}
+                      max={200}
+                      defaultValue={100}
+                      onChange={(scale) => updateClipMask(clip.id, { scale })}
+                    />
+                    <SliderRow
+                      label={t('masks.rotation')}
+                      value={clip.mask.rotation}
+                      display={`${clip.mask.rotation}°`}
+                      min={-180}
+                      max={180}
+                      defaultValue={0}
+                      onChange={(rotation) => updateClipMask(clip.id, { rotation })}
+                    />
+                    <SliderRow
+                      label={t('masks.feather')}
+                      value={clip.mask.feather}
+                      display={`${clip.mask.feather}%`}
+                      min={0}
+                      max={100}
+                      defaultValue={0}
+                      onChange={(feather) => updateClipMask(clip.id, { feather })}
+                    />
+                    <ToggleRow
+                      label={t('masks.invert')}
+                      checked={clip.mask.invert}
+                      onChange={(invert) => updateClipMask(clip.id, { invert })}
+                    />
+                  </div>
+
+                  {/* Dynamic Keyframe Animation Studio Box */}
+                  <div
+                    className="prop-group"
+                    style={{
+                      borderColor: keyframes.length > 0 ? 'rgba(245, 185, 66, 0.45)' : undefined,
+                    }}
+                  >
+                    <div className="prop-group-title">
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        <span style={{ color: '#fbbf24', fontSize: 12 }}>◆</span>
+                        {tl('kfBoxTitle')}
+                      </span>
+                      <span
+                        style={{
+                          padding: '1px 6px',
+                          borderRadius: 99,
+                          fontSize: 9.5,
+                          fontWeight: 800,
+                          fontFamily: 'JetBrains Mono, monospace',
+                          background: keyframes.length > 0 ? 'rgba(251,191,36,0.2)' : 'var(--panel-2)',
+                          color: keyframes.length > 0 ? '#fde047' : 'var(--text-muted)',
+                        }}
+                      >
+                        {keyframes.length} KF
+                      </span>
+                    </div>
+
+                    <ToggleRow
+                      label={tl('autoKfLabel')}
+                      checked={clip.mask.autoKeyframe ?? true}
+                      onChange={(autoKeyframe) => updateClipMask(clip.id, { autoKeyframe })}
+                    />
+                    <p style={{ margin: 0, fontSize: 10.5, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                      {tl('autoKfHint')}
+                    </p>
+
+                    {/* Interactive Keyframe Mini-Timeline */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          fontSize: 9.5,
+                          fontFamily: 'JetBrains Mono, monospace',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        <span>0.00s</span>
+                        <span style={{ color: 'var(--accent)', fontWeight: 700 }}>
+                          {localTime.toFixed(2)}s
+                        </span>
+                        <span>{safeDur.toFixed(2)}s</span>
+                      </div>
+
+                      <div
+                        role="slider"
+                        aria-label="Mask Keyframe Mini-Timeline"
+                        aria-valuemin={0}
+                        aria-valuemax={Number(safeDur.toFixed(2))}
+                        aria-valuenow={Number(localTime.toFixed(2))}
+                        tabIndex={0}
+                        onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                          setPlayhead(clip.start + pct * safeDur);
+                        }}
+                        style={{
+                          position: 'relative',
+                          height: 30,
+                          borderRadius: 8,
+                          background: '#080c17',
+                          border: '1px solid var(--border)',
+                          cursor: 'pointer',
+                          overflow: 'visible',
+                        }}
+                      >
+                        {/* Center horizontal guide rail */}
+                        <div
+                          style={{
+                            position: 'absolute',
+                            left: 8,
+                            right: 8,
+                            top: '50%',
+                            height: 2,
+                            transform: 'translateY(-50%)',
+                            borderRadius: 99,
+                            background: 'rgba(148,163,184,0.28)',
+                          }}
+                        />
+
+                        {/* Active Playhead Indicator Line */}
+                        <div
+                          style={{
+                            position: 'absolute',
+                            top: 2,
+                            bottom: 2,
+                            left: `calc(${playheadPct}% - 1px)`,
+                            width: 2,
+                            background: 'var(--accent)',
+                            boxShadow: '0 0 8px var(--accent)',
+                            pointerEvents: 'none',
+                            zIndex: 2,
+                          }}
+                        />
+
+                        {/* Golden Diamond Keyframe Markers */}
+                        {keyframes.map((kf) => {
+                          const pct = Math.max(0, Math.min(100, (kf.time / safeDur) * 100));
+                          const isNear = nearKf?.id === kf.id;
+                          return (
+                            <button
+                              key={kf.id}
+                              type="button"
+                              title={`◆ ${kf.time.toFixed(2)}s (${kf.easing})`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPlayhead(clip.start + kf.time);
+                              }}
+                              style={{
+                                position: 'absolute',
+                                top: '50%',
+                                left: `${pct}%`,
+                                transform: 'translate(-50%, -50%)',
+                                width: 16,
+                                height: 16,
+                                padding: 0,
+                                border: 'none',
+                                background: 'transparent',
+                                color: isNear ? '#fef08a' : '#f59e0b',
+                                fontSize: isNear ? 14 : 12,
+                                lineHeight: 1,
+                                textShadow: isNear
+                                  ? '0 0 10px rgba(254, 240, 138, 0.95)'
+                                  : '0 0 6px rgba(245, 158, 11, 0.7)',
+                                cursor: 'pointer',
+                                zIndex: 3,
+                                display: 'grid',
+                                placeItems: 'center',
+                              }}
+                            >
+                              ◆
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Keyframe Action Row */}
+                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        className="btn sm primary"
+                        style={{ flex: '1 1 auto', fontSize: 10.5 }}
+                        onClick={() => {
+                          upsertMaskKeyframe(clip.id);
+                          toast(tl('kfAddedToast'), 'ok');
+                        }}
+                      >
+                        <Plus size={11} /> Keyframe
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ width: 26, height: 26, opacity: prevKf ? 1 : 0.4 }}
+                        disabled={!prevKf}
+                        title="◀"
+                        onClick={() => {
+                          if (prevKf) setPlayhead(clip.start + prevKf.time);
+                        }}
+                      >
+                        <ChevronLeft size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ width: 26, height: 26, opacity: nextKf ? 1 : 0.4 }}
+                        disabled={!nextKf}
+                        title="▶"
+                        onClick={() => {
+                          if (nextKf) setPlayhead(clip.start + nextKf.time);
+                        }}
+                      >
+                        <ChevronRight size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        style={{ fontSize: 10.5, opacity: nearKf ? 1 : 0.45 }}
+                        disabled={!nearKf}
+                        onClick={() => {
+                          if (nearKf) deleteMaskKeyframe(clip.id, nearKf.id);
+                        }}
+                      >
+                        {tl('kfRemove')}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm danger"
+                        style={{ fontSize: 10.5, opacity: keyframes.length > 0 ? 1 : 0.45 }}
+                        disabled={keyframes.length === 0}
+                        onClick={() => {
+                          clearMaskKeyframes(clip.id);
+                          toast(tl('kfClearedToast'), 'info');
+                        }}
+                      >
+                        {tl('kfClear')}
+                      </button>
+                    </div>
+
+                    {/* Easing Selector */}
+                    <div className="field" style={{ marginBottom: 0 }}>
+                      <label>{tl('kfEasing')}</label>
+                      <select
+                        className="select"
+                        style={{ padding: '6px 8px', fontSize: 11.5 }}
+                        value={activeEasing}
+                        onChange={(e) => {
+                          const easing = e.target.value as MaskEasing;
+                          upsertMaskKeyframe(clip.id, nearKf ? nearKf.time : localTime, { easing });
+                        }}
+                      >
+                        {MASK_EASINGS.map((es) => (
+                          <option key={es.value} value={es.value}>
+                            {es.label[lang]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* 1-Click Smart Motion Presets */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 2 }}>
+                      <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text-muted)' }}>
+                        {tl('kfPresetsTitle')}
+                      </div>
+                      <div className="card-grid-2">
+                        {MASK_MOTION_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            className="btn sm"
+                            style={{
+                              justifyContent: 'flex-start',
+                              gap: 6,
+                              padding: '6px 8px',
+                              fontSize: 10.5,
+                              overflow: 'hidden',
+                            }}
+                            title={preset.description[lang]}
+                            onClick={() => {
+                              applyMaskMotionPreset(clip.id, preset.id);
+                              toast(`${preset.name[lang]} · ${tl('appliedTo')} ${clip.name}`, 'ok');
+                            }}
+                          >
+                            <span
+                              style={{
+                                width: 7,
+                                height: 7,
+                                borderRadius: '50%',
+                                background: preset.accentColor,
+                                flexShrink: 0,
+                              }}
+                            />
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {preset.name[lang]}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+            </>
+          );
+        })()}
 
         {/* ===================== VFX & TRANSITIONS ===================== */}
         {effectiveTab === 'vfx' && isVisual && (
@@ -1368,6 +2179,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
             {clip.kind === 'shape' && clip.shapeStyle && (() => {
               const sh = clip.shapeStyle;
               const shapePreset = SHAPE_PRESETS.find((p) => p.id === sh.shape);
+              const isKeycap = sh.shape === 'keycap-combo';
+              const isButton = sh.shape === 'button-click';
+              const isMouse = sh.shape.startsWith('mouse-');
+              const activeKeycapTheme: KeycapTheme = sh.keycapTheme ?? 'dark-mech';
+              const keycapTokens = (sh.label || 'Ctrl+C')
+                .split('+')
+                .map((p) => p.trim())
+                .filter(Boolean);
+
               return (
                 <div className="prop-group">
                   <div className="prop-group-title">
@@ -1375,28 +2195,146 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                     <span style={{ color: 'var(--accent)' }}>{shapePreset?.name[lang] ?? sh.shape}</span>
                   </div>
 
-                  {shapePreset && (
+                  {/* Live Shape Preview */}
+                  {isKeycap ? (
                     <div
                       style={{
-                        height: 76,
+                        minHeight: 72,
+                        padding: '10px 8px',
+                        borderRadius: 10,
+                        background: '#080c17',
+                        border: '1px solid var(--border)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexWrap: 'wrap',
+                        gap: 5,
+                        opacity: sh.opacity,
+                      }}
+                    >
+                      {(keycapTokens.length ? keycapTokens : ['Ctrl', 'C']).map((tok, idx) => (
+                        <React.Fragment key={`${tok}-${idx}`}>
+                          {idx > 0 && (
+                            <span style={{ fontSize: 11, fontWeight: 800, color: 'var(--text-muted)' }}>+</span>
+                          )}
+                          <span
+                            style={{
+                              ...getInspectorKeycapStyle(activeKeycapTheme),
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              minWidth: 28,
+                              height: 28,
+                              padding: '0 8px',
+                              borderRadius: 6,
+                              fontFamily: 'JetBrains Mono, monospace',
+                              fontSize: 11,
+                              fontWeight: 800,
+                            }}
+                          >
+                            {tok}
+                          </span>
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  ) : isButton ? (
+                    <div
+                      style={{
+                        height: 72,
                         borderRadius: 10,
                         background: '#080c17',
                         border: '1px solid var(--border)',
                         display: 'grid',
                         placeItems: 'center',
+                        opacity: sh.opacity,
                       }}
                     >
-                      <svg viewBox="0 0 100 100" width="76" height="60" style={{ opacity: sh.opacity }}>
-                        <path
-                          d={shapePreset.svgPreview}
-                          fill={sh.fillColor}
-                          stroke={sh.strokeColor}
-                          strokeWidth={sh.strokeWidth}
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
+                      <span
+                        style={{
+                          padding: '6px 16px',
+                          borderRadius: 8,
+                          background: sh.fillColor === 'transparent' ? '#2563eb' : sh.fillColor,
+                          border: `${Math.min(3, sh.strokeWidth)}px solid ${sh.strokeColor}`,
+                          color: '#ffffff',
+                          fontWeight: 800,
+                          fontSize: 12,
+                        }}
+                      >
+                        {sh.label || 'Exportar'}
+                      </span>
                     </div>
+                  ) : (
+                    shapePreset && (
+                      <div
+                        style={{
+                          height: 76,
+                          borderRadius: 10,
+                          background: '#080c17',
+                          border: '1px solid var(--border)',
+                          display: 'grid',
+                          placeItems: 'center',
+                        }}
+                      >
+                        <svg viewBox="0 0 100 100" width="76" height="60" style={{ opacity: sh.opacity }}>
+                          <path
+                            d={shapePreset.svgPreview}
+                            fill={sh.fillColor}
+                            stroke={sh.strokeColor}
+                            strokeWidth={sh.strokeWidth}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </div>
+                    )
+                  )}
+
+                  {/* Editable Label / Shortcut for keycap-combo and button-click */}
+                  {(isKeycap || isButton) && (
+                    <div className="field" style={{ marginBottom: 0 }}>
+                      <label>{tl('shapeLabelField')}</label>
+                      <input
+                        className="input"
+                        style={{
+                          padding: '6px 8px',
+                          fontSize: 12,
+                          fontFamily: isKeycap ? 'JetBrains Mono, monospace' : undefined,
+                          fontWeight: isKeycap ? 700 : 600,
+                        }}
+                        value={sh.label ?? (isKeycap ? 'Ctrl+C' : 'Exportar')}
+                        onChange={(e) => updateClipShape(clip.id, { label: e.target.value })}
+                        placeholder={isKeycap ? 'Ctrl+Shift+S' : 'Exportar'}
+                      />
+                    </div>
+                  )}
+
+                  {/* Keycap Theme Selector for keycap-combo */}
+                  {isKeycap && (
+                    <div className="field" style={{ marginBottom: 0 }}>
+                      <label>{tl('keycapThemeField')}</label>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                        {KEYCAP_THEMES.map((tm) => (
+                          <button
+                            key={tm.id}
+                            type="button"
+                            className={`btn sm ${activeKeycapTheme === tm.id ? 'primary' : ''}`}
+                            style={{ justifyContent: 'center', fontSize: 10.5 }}
+                            onClick={() => updateClipShape(clip.id, { keycapTheme: tm.id })}
+                          >
+                            {tm.label[lang]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Click Ripple Toggle for mouse-* and button-click */}
+                  {(isMouse || isButton) && (
+                    <ToggleRow
+                      label={tl('clickRippleToggle')}
+                      checked={sh.clickRipple ?? true}
+                      onChange={(clickRipple) => updateClipShape(clip.id, { clickRipple })}
+                    />
                   )}
 
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
@@ -1498,6 +2436,30 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
         {/* ===================== PRO AUDIO DSP RACK ===================== */}
         {effectiveTab === 'audio' && hasAudio && (
           <>
+            {/* Efeitos de Voz em 1 Clique (Megafone, Rádio, Caverna, etc.) */}
+            <div className="prop-group">
+              <div className="prop-group-title">
+                <span>Efeitos de Voz (1 Clique)</span>
+                <span style={{ fontSize: 10, color: 'var(--gold)' }}>Megafone · Rádio · Caverna</span>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 5 }}>
+                {VOICE_FX_PRESETS.map((vfx) => (
+                  <button
+                    key={vfx.id}
+                    type="button"
+                    className="btn sm"
+                    style={{ justifyContent: 'flex-start', fontSize: 11, padding: '5px 8px' }}
+                    onClick={() => {
+                      updateClipAudio(clip.id, vfx.dsp);
+                      toast(`Efeito de voz: ${vfx.name[lang] ?? vfx.name.pt}`, 'ok');
+                    }}
+                  >
+                    {vfx.name[lang] ?? vfx.name.pt}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Master & Envelope */}
             <div className="prop-group">
               <div className="prop-group-title">

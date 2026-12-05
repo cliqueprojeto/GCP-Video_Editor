@@ -15,59 +15,33 @@ export const Logo: React.FC<LogoProps> = ({ size = 34, className = '' }) => (
     aria-label="GCP-Video Editor"
   >
     <defs>
-      <linearGradient id="logo-bg" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stopColor="#124e52" />
-        <stop offset="0.52" stopColor="#0d3b46" />
-        <stop offset="1" stopColor="#092634" />
+      <linearGradient id="logo-carbon" x1="0.1" y1="0" x2="0.9" y2="1">
+        <stop offset="0" stopColor="#272e3a" />
+        <stop offset="0.48" stopColor="#151921" />
+        <stop offset="1" stopColor="#0b0e13" />
       </linearGradient>
-      <linearGradient id="logo-gold" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stopColor="#ffd166" />
-        <stop offset="1" stopColor="#e89d24" />
+      <linearGradient id="logo-cinema" x1="0" y1="0" x2="0.95" y2="1">
+        <stop offset="0" stopColor="#1d4ed8" />
+        <stop offset="0.52" stopColor="#0f766e" />
+        <stop offset="1" stopColor="#d97706" />
+      </linearGradient>
+      <linearGradient id="logo-crimson" x1="0.1" y1="0" x2="0.9" y2="1">
+        <stop offset="0" stopColor="#fb3b52" />
+        <stop offset="0.55" stopColor="#e11d48" />
+        <stop offset="1" stopColor="#9f1239" />
       </linearGradient>
     </defs>
-    <rect x="40" y="40" width="944" height="944" rx="212" fill="url(#logo-bg)" />
-    <rect
-      x="44"
-      y="44"
-      width="936"
-      height="936"
-      rx="208"
-      fill="none"
-      stroke="#ffffff"
-      strokeOpacity="0.1"
-      strokeWidth="8"
-    />
-    <rect x="190" y="210" width="540" height="520" rx="64" fill="#fbf6ea" />
-    <path d="M190 274 Q190 210 254 210 H666 Q730 210 730 274 V324 H190 Z" fill="#0f474d" />
-    <g fill="#fbf6ea" opacity="0.9">
-      <polygon points="248,210 302,210 264,324 210,324" />
-      <polygon points="354,210 408,210 370,324 316,324" />
-      <polygon points="460,210 514,210 476,324 422,324" />
-      <polygon points="566,210 620,210 582,324 528,324" />
-    </g>
-    <rect x="234" y="362" width="452" height="218" rx="28" fill="#135259" />
-    <path d="M234 540 L340 446 L422 512 L506 432 L686 560 V580 H234 Z" fill="#2cc2b3" opacity="0.38" />
-    <circle cx="320" cy="422" r="24" fill="#ffd166" />
-    <rect x="234" y="610" width="184" height="34" rx="12" fill="#0f474d" />
-    <rect x="434" y="610" width="142" height="34" rx="12" fill="#2cc2b3" />
-    <rect x="234" y="658" width="268" height="24" rx="10" fill="#0f474d" opacity="0.3" />
-    <rect x="421" y="594" width="10" height="96" rx="5" fill="#e89d24" />
-    <rect
-      x="556"
-      y="556"
-      width="308"
-      height="308"
-      rx="82"
-      fill="url(#logo-gold)"
-      stroke="#0d3b46"
-      strokeWidth="22"
-    />
-    <path
-      d="M664 636 L786 710 L664 784 Z"
-      fill="#0d3b46"
-      stroke="#0d3b46"
-      strokeWidth="18"
-      strokeLinejoin="round"
-    />
+    <rect x="40" y="40" width="944" height="944" rx="216" fill="url(#logo-carbon)" />
+    <rect x="46" y="46" width="932" height="932" rx="210" fill="none" stroke="#ffffff" strokeOpacity="0.20" strokeWidth="10" />
+    <rect x="148" y="172" width="664" height="584" rx="72" fill="#1c222d" stroke="#ffffff" strokeOpacity="0.14" strokeWidth="8" />
+    <rect x="224" y="218" width="542" height="312" rx="40" fill="url(#logo-cinema)" />
+    <circle cx="352" cy="316" r="36" fill="#fef08a" />
+    <path d="M224 466 L362 356 L470 434 L594 330 L766 462 V490 Q766 530 726 530 H264 Q224 530 224 490 Z" fill="#090d16" opacity="0.86" />
+    <rect x="224" y="566" width="234" height="54" rx="18" fill="#0ea5e9" />
+    <rect x="476" y="566" width="224" height="54" rx="18" fill="#f59e0b" />
+    <rect x="224" y="638" width="388" height="44" rx="15" fill="#ffffff" opacity="0.12" />
+    <rect x="462" y="544" width="12" height="156" rx="6" fill="#fde68a" />
+    <rect x="564" y="564" width="320" height="320" rx="92" fill="url(#logo-crimson)" stroke="#ffffff" strokeOpacity="0.30" strokeWidth="10" />
+    <path d="M684 646 L802 724 L684 802 Z" fill="#ffffff" stroke="#ffffff" strokeWidth="20" strokeLinejoin="round" />
   </svg>
 );

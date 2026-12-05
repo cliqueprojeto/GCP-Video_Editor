@@ -1,34 +1,33 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- Ícone adaptativo Android (full-bleed sem bordas) -->
+  <!-- Ícone adaptativo Android full-bleed (grafite carbono + prisma Play vermelho-cinema) -->
   <defs>
-    <linearGradient id="gcpv-bg-a" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#124e52"/>
-      <stop offset="0.52" stop-color="#0d3b46"/>
-      <stop offset="1" stop-color="#092634"/>
+    <linearGradient id="bg-carbon-a" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#272e3a"/>
+      <stop offset="0.48" stop-color="#151921"/>
+      <stop offset="1" stop-color="#0b0e13"/>
     </linearGradient>
-    <linearGradient id="gcpv-gold-a" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#ffd166"/>
-      <stop offset="1" stop-color="#e89d24"/>
+    <linearGradient id="cinema-frame-a" x1="0" y1="0" x2="0.95" y2="1">
+      <stop offset="0" stop-color="#1d4ed8"/>
+      <stop offset="0.52" stop-color="#0f766e"/>
+      <stop offset="1" stop-color="#d97706"/>
+    </linearGradient>
+    <linearGradient id="crimson-play-a" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#fb3b52"/>
+      <stop offset="0.55" stop-color="#e11d48"/>
+      <stop offset="1" stop-color="#9f1239"/>
     </linearGradient>
   </defs>
-  <rect x="0" y="0" width="1024" height="1024" fill="url(#gcpv-bg-a)"/>
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#bg-carbon-a)"/>
   <g transform="translate(512 512) scale(0.68) translate(-512 -512)">
-    <rect x="190" y="210" width="540" height="520" rx="64" fill="#fbf6ea"/>
-    <path d="M190 274 Q190 210 254 210 H666 Q730 210 730 274 V324 H190 Z" fill="#0f474d"/>
-    <g fill="#fbf6ea" opacity=".92">
-      <polygon points="248,210 302,210 264,324 210,324"/>
-      <polygon points="354,210 408,210 370,324 316,324"/>
-      <polygon points="460,210 514,210 476,324 422,324"/>
-      <polygon points="566,210 620,210 582,324 528,324"/>
-    </g>
-    <rect x="234" y="362" width="452" height="218" rx="28" fill="#135259"/>
-    <path d="M234 540 L340 446 L422 512 L506 432 L686 560 V580 H234 Z" fill="#2cc2b3" opacity=".38"/>
-    <circle cx="320" cy="422" r="24" fill="#ffd166"/>
-    <rect x="234" y="610" width="184" height="34" rx="12" fill="#0f474d"/>
-    <rect x="434" y="610" width="142" height="34" rx="12" fill="#2cc2b3"/>
-    <rect x="234" y="658" width="268" height="24" rx="10" fill="#0f474d" opacity=".3"/>
-    <rect x="421" y="594" width="10" height="96" rx="5" fill="#e89d24"/>
-    <rect x="556" y="556" width="308" height="308" rx="82" fill="url(#gcpv-gold-a)" stroke="#0d3b46" stroke-width="24"/>
-    <path d="M664 636 L786 710 L664 784 Z" fill="#0d3b46" stroke="#0d3b46" stroke-width="18" stroke-linejoin="round"/>
+    <rect x="148" y="172" width="664" height="584" rx="72" fill="#1c222d" stroke="#ffffff" stroke-opacity="0.16" stroke-width="6"/>
+    <rect x="218" y="218" width="548" height="312" rx="40" fill="url(#cinema-frame-a)"/>
+    <circle cx="348" cy="316" r="36" fill="#fef08a"/>
+    <path d="M218 466 L360 356 L470 434 L594 330 L766 462 V490 Q766 530 726 530 H258 Q218 530 218 490 Z" fill="#090d16" opacity="0.86"/>
+    <rect x="218" y="566" width="234" height="54" rx="18" fill="#0ea5e9"/>
+    <rect x="470" y="566" width="230" height="54" rx="18" fill="#f59e0b"/>
+    <rect x="218" y="638" width="388" height="44" rx="15" fill="#ffffff" opacity="0.12"/>
+    <rect x="456" y="544" width="12" height="156" rx="6" fill="#fde68a"/>
+    <rect x="564" y="564" width="320" height="320" rx="92" fill="url(#crimson-play-a)" stroke="#ffffff" stroke-opacity="0.30" stroke-width="8"/>
+    <path d="M684 646 L802 724 L684 802 Z" fill="#ffffff" stroke="#ffffff" stroke-width="20" stroke-linejoin="round"/>
   </g>
 </svg>

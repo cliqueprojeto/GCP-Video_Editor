@@ -5,6 +5,26 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.1.0] — 2026-12-05
+
+### Adicionado
+- **Máscaras com Keyframe Dinâmico (Automático ou Manual)**: arraste máscaras diretamente sobre o vídeo na prévia ou nos sliders para gerar keyframes interpolados (`Suave`, `Linear`, `Desacelerar`, `Elástico`), diamantes interativos (`◆`) na timeline e 6 templates de movimento em 1 clique.
+- **4 Máscaras de Foco exclusivas**: *Foco Holofote*, *Foco Pílula*, *Moldura de Foco* e *Lupa de Destaque (`1.38×`)* com controle de escurecimento externo e anel luminoso.
+- **Magnetismo de Pista + Juntar Espaços Vazios**: alternância entre modo Magnético (fecha lacunas automaticamente) e Manual, mais botão de 1 clique **Juntar Espaços**.
+- **Pan & Zoom Inteligente**: 11 templates em 1 clique (Zoom In, Zoom Out, Punch-In, Pan Esq/Dir, Subida/Descida Cinema, Foco nos Cantos) + controles manuais completos.
+- **Overlays Interativos para Tutoriais**: Ponteiros de Mouse, Cliques Animados (esquerdo, direito, duplo), Botão Animado clicável e **Desenho de Teclas de Atalho Combinadas em Tela** (`keycap-combo`) em 4 temas 3D.
+- **Seleção Múltipla e Sequência de Mídias na Timeline**: marque várias fotos/vídeos/áudios com numeração de ordem e insira tudo em sequência contínua na linha do tempo em 1 clique (em Linux, Android, Windows e macOS).
+- **46 Efeitos Sonoros & Paisagens Sonoras Offline**: Cartoon & Comédia, Terror & Suspense, Esporte & Ação, Natureza & Paisagens Sonoras, UI/Mouse e Cinema.
+- **11 Efeitos de Voz em 1 Clique**: **Megafone**, **Rádio Antigo**, **Caverna**, **Telefone**, **Robô / Cyber**, **Estádio / Arena**, **Estúdio Podcast**, **Voz Grave Épica**, **Voz Aguda / Cartoon** e **Subaquático**.
+- **Detecção, Rastreamento e Remoção de Objetos por IA**: modos *Seguir com Foco*, *Desfocar / Censurar* e *Remover Objeto* + configuração rápida de modelos gratuitos com cotas generosas (**Google Gemini 2.5 Flash**, **Groq**, **OpenRouter `:free`** e **Ollama Local**).
+
+### Corrigido e Aprimorado
+- **Android — fim da piscada ao cortar vídeos**: deduplicação do elemento de vídeo ativo por mídia + buffer de retenção de quadro durante *seek*/corte para reprodução fluida sem tela preta.
+- **Android — rolagem e responsividade total**: correção de *touch scroll* nas gavetas, painéis e modais (incluindo barra de abas horizontal responsiva nas Configurações).
+- **Modo Simples vs. Modo Pro claramente distintos**: Modo Simples agora traz painel unificado *Ajustes Rápidos* (estilo iMovie) e barra de ferramentas enxuta; Modo Pro libera todos os 12 painéis, 7 racks, keyframes e controle multipista completo.
+- **Título responsivo na barra superior**: sem quebra nem estouro em telas estreitas de celular ou janelas menores.
+- **Novo ícone exclusivo em grafite carbono anodizado + prisma Play vermelho-cinema** (zero verde e zero gradiente roxo típico de IA), e substituição de ícones de estrelinha por ícones contextuais.
+
 ## [1.0.0] — 2026-12-05
 
 ### Lançamento inicial

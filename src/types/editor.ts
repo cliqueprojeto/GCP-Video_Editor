@@ -49,7 +49,24 @@ export type MaskShape =
   | 'split-h'
   | 'split-v'
   | 'diagonal'
-  | 'filmstrip';
+  | 'filmstrip'
+  | 'focus-spotlight'
+  | 'focus-pill'
+  | 'focus-frame'
+  | 'focus-loupe';
+
+export type MaskEasing = 'linear' | 'ease-in-out' | 'ease-out' | 'spring';
+
+export interface MaskKeyframe {
+  id: string;
+  time: number; // seconds relative to clip start
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+  feather: number;
+  easing: MaskEasing;
+}
 
 export type TransitionType =
   | 'none'
@@ -109,6 +126,8 @@ export type TextAnimationType =
   | 'spin'
   | 'karaoke';
 
+export type KeycapTheme = 'dark-mech' | 'apple-light' | 'glass' | 'neon-cyber';
+
 export type ShapeKind =
   | 'arrow'
   | 'curved-arrow'
@@ -119,7 +138,14 @@ export type ShapeKind =
   | 'speech-bubble'
   | 'highlight-frame'
   | 'blur-censor'
-  | 'progress-bar';
+  | 'progress-bar'
+  | 'mouse-pointer'
+  | 'mouse-hand'
+  | 'mouse-click-left'
+  | 'mouse-click-right'
+  | 'mouse-double-click'
+  | 'button-click'
+  | 'keycap-combo';
 
 export interface ColorGrade {
   presetId: string;
@@ -145,6 +171,11 @@ export interface MaskConfig {
   rotation: number;// -180..180
   feather: number; // 0..100
   invert: boolean;
+  autoKeyframe?: boolean;
+  keyframes?: MaskKeyframe[];
+  dimOutside?: number; // 0..100% darkness outside focus masks
+  ringColor?: string;
+  ringWidth?: number;  // 0..12 px
 }
 
 export interface TransformConfig {
@@ -227,6 +258,9 @@ export interface ShapeStyleConfig {
   widthPct: number;
   heightPct: number;
   animation: TextAnimationType;
+  label?: string;
+  keycapTheme?: KeycapTheme;
+  clickRipple?: boolean;
 }
 
 export interface DrawingStroke {
@@ -267,6 +301,18 @@ export interface MediaAsset {
   sfxId?: string;
 }
 
+export interface PanZoomConfig {
+  enabled: boolean;
+  presetId: string;
+  startX: number;     // -50..50
+  startY: number;     // -50..50
+  startScale: number; // 0.5..3.0
+  endX: number;       // -50..50
+  endY: number;       // -50..50
+  endScale: number;   // 0.5..3.0
+  easing: MaskEasing;
+}
+
 export interface TimelineClip {
   id: string;
   trackId: string;
@@ -282,6 +328,7 @@ export interface TimelineClip {
   frozen?: boolean;
   colorTag?: string;
   transform: TransformConfig;
+  panZoom?: PanZoomConfig;
   color: ColorGrade;
   mask: MaskConfig;
   vfx: VfxConfig;

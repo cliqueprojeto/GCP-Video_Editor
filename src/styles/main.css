@@ -13,10 +13,10 @@
   --text: #eef1fa;
   --text-muted: #939bb8;
   --accent: #38bdf8;
-  --accent-2: #818cf8;
+  --accent-2: #0284c7;
   --accent-glow: rgba(56, 189, 248, 0.28);
   --gold: #f5b942;
-  --pink: #f45b84;
+  --pink: #e11d48;
   --danger: #f43f5e;
   --ok: #2dd4bf;
   --playhead: #fbbf24;
@@ -24,9 +24,9 @@
   --clip-video: linear-gradient(135deg, #2563eb 0%, #0ea5e9 100%);
   --clip-audio: linear-gradient(135deg, #0d9488 0%, #10b981 100%);
   --clip-vo: linear-gradient(135deg, #e11d48 0%, #f97316 100%);
-  --clip-text: linear-gradient(135deg, #7c3aed 0%, #a855f7 100%);
+  --clip-text: linear-gradient(135deg, #0284c7 0%, #38bdf8 100%);
   --clip-overlay: linear-gradient(135deg, #d97706 0%, #f59e0b 100%);
-  --clip-sub: linear-gradient(135deg, #db2777 0%, #ec4899 100%);
+  --clip-sub: linear-gradient(135deg, #be123c 0%, #f43f5e 100%);
   --glass: rgba(21, 25, 43, 0.84);
   --shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
   --radius: 12px;
@@ -134,26 +134,33 @@ button {
 .brand-pill {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   padding-right: 10px;
   border-right: 1px solid var(--border);
+  flex-shrink: 0;
+  min-width: 0;
 }
 
 .brand-meta {
   display: flex;
   flex-direction: column;
-  line-height: 1.1;
+  line-height: 1.12;
+  min-width: 0;
 }
 
 .brand-title {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 700;
   letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .brand-sub {
   font-size: 10px;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .project-name-input {
@@ -313,8 +320,8 @@ button {
 }
 
 .btn.ai-glow {
-  background: linear-gradient(135deg, rgba(129, 140, 248, 0.24), rgba(56, 189, 248, 0.24));
-  border-color: color-mix(in srgb, var(--accent-2) 55%, transparent);
+  background: color-mix(in srgb, var(--gold) 14%, var(--panel-2));
+  border-color: color-mix(in srgb, var(--gold) 45%, transparent);
   color: var(--text);
 }
 
@@ -1730,20 +1737,58 @@ input[type='range']::-webkit-slider-thumb {
   color: var(--accent);
 }
 
+/* Touch-friendly scrolling on Android WebView & tablets */
+.asset-scroll,
+.inspector-body,
+.modal-content,
+.timeline-scroll,
+.mobile-bottom-nav,
+.timeline-toolbar {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+.asset-scroll,
+.inspector-body,
+.modal-content {
+  touch-action: pan-y;
+}
+
+.mobile-bottom-nav,
+.timeline-toolbar {
+  touch-action: pan-x;
+}
+
 .mobile-drawer {
   position: fixed;
   left: 0;
   right: 0;
   bottom: calc(60px + var(--safe-b));
-  height: 48vh;
+  height: min(58dvh, 520px);
+  max-height: calc(100dvh - 120px - var(--safe-t) - var(--safe-b));
   background: var(--panel);
   border-top: 1px solid var(--border-strong);
   border-radius: 18px 18px 0 0;
   box-shadow: 0 -16px 40px rgba(0, 0, 0, 0.55);
-  z-index: 50;
+  z-index: 60;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.mobile-drawer .asset-panel,
+.mobile-landscape-top .asset-panel {
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.mobile-drawer .inspector-panel,
+.mobile-landscape-top .inspector-panel {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
 }
 
 /* Android Landscape Studio Layout */
@@ -1751,27 +1796,53 @@ input[type='range']::-webkit-slider-thumb {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-rows: 1fr 142px;
+  grid-template-rows: 1fr 148px;
   gap: 1px;
   background: var(--border);
 }
 
 .mobile-landscape-top {
   display: grid;
-  grid-template-columns: 1fr 290px;
+  grid-template-columns: 1fr minmax(260px, 42%);
   gap: 1px;
   background: var(--border);
   min-height: 0;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 900px) {
+  .modal-backdrop {
+    padding: 8px;
+  }
+  .modal-card,
+  .modal-card.wide {
+    width: 100%;
+    max-height: calc(100dvh - 20px - var(--safe-t) - var(--safe-b));
+    border-radius: 14px;
+  }
+  .modal-content {
+    padding: 12px;
+  }
   .sup-grid {
     grid-template-columns: 1fr;
   }
+}
+
+@media (max-width: 720px) {
   .topbar {
-    height: 46px;
-    min-height: 46px;
+    height: 48px;
+    min-height: 48px;
     padding: 0 8px;
+    gap: 6px;
+    overflow: hidden;
+  }
+  .brand-pill {
+    padding-right: 6px;
+    gap: 6px;
+    border-right: none;
+  }
+  .brand-title {
+    font-size: 12px;
+    max-width: 96px;
   }
   .brand-sub,
   .gpu-chip,
@@ -1779,11 +1850,38 @@ input[type='range']::-webkit-slider-thumb {
     display: none !important;
   }
   .project-name-input {
-    width: 112px;
-    font-size: 12px;
+    width: 92px;
+    min-width: 60px;
+    font-size: 11.5px;
+    padding: 3px 6px;
+  }
+  .icon-btn {
+    width: 30px;
+    height: 30px;
   }
   .track-headers {
-    width: 106px;
-    min-width: 106px;
+    width: 96px;
+    min-width: 96px;
+  }
+  .track-header {
+    padding: 0 4px;
+    justify-content: center;
+  }
+  .track-header > span:first-child {
+    display: none;
+  }
+  .card-grid-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 460px) {
+  .brand-meta,
+  .hide-xs {
+    display: none !important;
+  }
+  .project-name-input {
+    width: 104px;
+    font-size: 12px;
   }
 }

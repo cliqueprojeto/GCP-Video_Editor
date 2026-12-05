@@ -2,7 +2,10 @@ import type {
   ColorGrade,
   DrawingStroke,
   IconStyleConfig,
+  KeycapTheme,
   MaskConfig,
+  MaskEasing,
+  MaskShape,
   ProjectData,
   ShapeStyleConfig,
   TextAnimationType,
@@ -267,8 +270,110 @@ function drawFilmGrain(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Real-time Masks (10 shapes + scale, x/y, rotation, feather blur, invert)   */
+/* Real-time Masks (Cutout + Focus Masks + Keyframe Animation & Easing)       */
 /* -------------------------------------------------------------------------- */
+
+function applyMaskEasing(easing: MaskEasing | undefined, t: number): number {
+  const x = clamp(t, 0, 1);
+  switch (easing) {
+    case 'linear':
+      return x;
+    case 'ease-out':
+      return 1 - Math.pow(1 - x, 3);
+    case 'spring': {
+      if (x <= 0) return 0;
+      if (x >= 1) return 1;
+      // Smooth damped harmonic spring with ~9% overshoot settling cleanly to 1
+      const raw = 1 - Math.exp(-4.6 * x) * Math.cos(Math.PI * 1.85 * x);
+      const endVal = 1 - Math.exp(-4.6) * Math.cos(Math.PI * 1.85);
+      return raw / endVal;
+    }
+    case 'ease-in-out':
+    default:
+      return easeInOutCubic(x);
+  }
+}
+
+export function evaluateMaskAtTime(
+  mask: MaskConfig,
+  localTime: number
+): { x: number; y: number; scale: number; rotation: number; feather: number } {
+  const base = {
+    x: mask.x,
+    y: mask.y,
+    scale: mask.scale,
+    rotation: mask.rotation,
+    feather: mask.feather,
+  };
+
+  if (!mask.keyframes || mask.keyframes.length === 0) {
+    return base;
+  }
+
+  const sorted = [...mask.keyframes].sort((a, b) => a.time - b.time);
+  const first = sorted[0];
+  if (sorted.length === 1 || localTime <= first.time) {
+    return {
+      x: first.x,
+      y: first.y,
+      scale: first.scale,
+      rotation: first.rotation,
+      feather: first.feather,
+    };
+  }
+
+  const last = sorted[sorted.length - 1];
+  if (localTime >= last.time) {
+    return {
+      x: last.x,
+      y: last.y,
+      scale: last.scale,
+      rotation: last.rotation,
+      feather: last.feather,
+    };
+  }
+
+  let k0 = first;
+  let k1 = last;
+  for (let i = 0; i < sorted.length - 1; i++) {
+    if (localTime >= sorted[i].time && localTime <= sorted[i + 1].time) {
+      k0 = sorted[i];
+      k1 = sorted[i + 1];
+      break;
+    }
+  }
+
+  const span = k1.time - k0.time;
+  if (span <= 1e-6) {
+    return {
+      x: k1.x,
+      y: k1.y,
+      scale: k1.scale,
+      rotation: k1.rotation,
+      feather: k1.feather,
+    };
+  }
+
+  const rawT = clamp((localTime - k0.time) / span, 0, 1);
+  const e = applyMaskEasing(k0.easing, rawT);
+
+  return {
+    x: k0.x + (k1.x - k0.x) * e,
+    y: k0.y + (k1.y - k0.y) * e,
+    scale: Math.max(5, k0.scale + (k1.scale - k0.scale) * e),
+    rotation: k0.rotation + (k1.rotation - k0.rotation) * e,
+    feather: clamp(k0.feather + (k1.feather - k0.feather) * e, 0, 100),
+  };
+}
+
+function isFocusMaskShape(shape: MaskShape): boolean {
+  return (
+    shape === 'focus-spotlight' ||
+    shape === 'focus-pill' ||
+    shape === 'focus-frame' ||
+    shape === 'focus-loupe'
+  );
+}
 
 function traceRoundedRectPath(
   ctx: CanvasRenderingContext2D,
@@ -294,11 +399,11 @@ function traceMaskShape(
   w: number,
   h: number
 ): void {
-  const cx = (clamp(mask.x, 0, 100) / 100) * w;
-  const cy = (clamp(mask.y, 0, 100) / 100) * h;
-  const scale = clamp(mask.scale || 100, 10, 200) / 100;
+  const cx = (clamp(mask.x, -25, 125) / 100) * w;
+  const cy = (clamp(mask.y, -25, 125) / 100) * h;
+  const scale = clamp(mask.scale || 100, 5, 250) / 100;
   const rotRad = ((mask.rotation || 0) * Math.PI) / 180;
-  const baseR = (Math.min(w, h) * 0.36) * scale;
+  const baseR = Math.min(w, h) * 0.36 * scale;
 
   ctx.save();
   ctx.translate(cx, cy);
@@ -374,6 +479,32 @@ function traceMaskShape(
       traceRoundedRectPath(ctx, -fw / 2, -fh / 2, fw, fh, Math.min(fw, fh) * 0.04);
       break;
     }
+    case 'focus-spotlight': {
+      const spotR = baseR * 0.82;
+      ctx.beginPath();
+      ctx.arc(0, 0, spotR, 0, Math.PI * 2);
+      ctx.closePath();
+      break;
+    }
+    case 'focus-pill': {
+      const pw = w * 0.44 * scale;
+      const ph = h * 0.18 * scale;
+      traceRoundedRectPath(ctx, -pw / 2, -ph / 2, pw, ph, ph / 2);
+      break;
+    }
+    case 'focus-frame': {
+      const fw = w * 0.48 * scale;
+      const fh = h * 0.34 * scale;
+      traceRoundedRectPath(ctx, -fw / 2, -fh / 2, fw, fh, Math.min(fw, fh) * 0.08);
+      break;
+    }
+    case 'focus-loupe': {
+      const loupeR = baseR * 0.76;
+      ctx.beginPath();
+      ctx.arc(0, 0, loupeR, 0, Math.PI * 2);
+      ctx.closePath();
+      break;
+    }
     default: {
       ctx.beginPath();
       ctx.rect(-w, -h, w * 2, h * 2);
@@ -387,26 +518,168 @@ function traceMaskShape(
 
 function applyMaskToLayer(
   layerCtx: CanvasRenderingContext2D,
+  layerCanvas: HTMLCanvasElement,
   w: number,
   h: number,
-  mask: MaskConfig
+  mask: MaskConfig,
+  localTime: number
 ): void {
   if (!mask || mask.shape === 'none') return;
+
+  const evaluated = evaluateMaskAtTime(mask, localTime);
+  const resolvedMask: MaskConfig = {
+    ...mask,
+    x: evaluated.x,
+    y: evaluated.y,
+    scale: evaluated.scale,
+    rotation: evaluated.rotation,
+    feather: evaluated.feather,
+  };
+
+  if (isFocusMaskShape(resolvedMask.shape)) {
+    const dimAlpha = clamp((resolvedMask.dimOutside ?? 65) / 100, 0, 0.98);
+    const scaleFactor = Math.min(w, h) / 720;
+
+    // 1. For focus-loupe, capture clean copy and draw 1.38x magnified glass view inside circle
+    if (resolvedMask.shape === 'focus-loupe') {
+      const srcCopy = getScratchCanvas('focus-loupe-src', w, h);
+      if (srcCopy) {
+        srcCopy.ctx.drawImage(layerCanvas, 0, 0);
+        const cx = (clamp(resolvedMask.x, -25, 125) / 100) * w;
+        const cy = (clamp(resolvedMask.y, -25, 125) / 100) * h;
+        const scale = clamp(resolvedMask.scale || 100, 5, 250) / 100;
+        const loupeR = Math.min(w, h) * 0.36 * scale * 0.76;
+
+        layerCtx.save();
+        traceMaskShape(layerCtx, resolvedMask, w, h);
+        layerCtx.clip();
+
+        // 1.38x zoomed-in loupe view centered on (cx, cy)
+        layerCtx.save();
+        layerCtx.translate(cx, cy);
+        layerCtx.scale(1.38, 1.38);
+        layerCtx.drawImage(srcCopy.canvas, -cx, -cy);
+        layerCtx.restore();
+
+        // Subtle glass optical sheen and inner rim depth
+        layerCtx.save();
+        layerCtx.translate(cx, cy);
+        const sheen = layerCtx.createRadialGradient(
+          -loupeR * 0.28,
+          -loupeR * 0.3,
+          Math.max(1, loupeR * 0.04),
+          0,
+          0,
+          Math.max(2, loupeR)
+        );
+        sheen.addColorStop(0, 'rgba(255, 255, 255, 0.20)');
+        sheen.addColorStop(0.38, 'rgba(255, 255, 255, 0.03)');
+        sheen.addColorStop(0.84, 'rgba(0, 0, 0, 0)');
+        sheen.addColorStop(1, 'rgba(0, 0, 0, 0.26)');
+        layerCtx.fillStyle = sheen;
+        layerCtx.beginPath();
+        layerCtx.arc(0, 0, loupeR, 0, Math.PI * 2);
+        layerCtx.fill();
+
+        // Subtle top-left glass reflection arc
+        const rimW = Math.max(1.5, 2.2 * scaleFactor);
+        layerCtx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+        layerCtx.lineWidth = rimW;
+        layerCtx.lineCap = 'round';
+        layerCtx.beginPath();
+        layerCtx.arc(0, 0, Math.max(1, loupeR - rimW * 1.4), -Math.PI * 0.82, -Math.PI * 0.18);
+        layerCtx.stroke();
+        layerCtx.restore();
+
+        layerCtx.restore();
+      }
+    }
+
+    // 2. Darken outside area (or inside if inverted) with soft feathered mask edge
+    if (dimAlpha > 0.005) {
+      const maskScratch = getScratchCanvas('mask', w, h);
+      const dimScratch = getScratchCanvas('focus-dim', w, h);
+      if (maskScratch && dimScratch) {
+        const { canvas: maskCanvas, ctx: mCtx } = maskScratch;
+        const { canvas: dimCanvas, ctx: dCtx } = dimScratch;
+
+        const featherPx = (clamp(resolvedMask.feather || 0, 0, 100) / 100) * Math.min(w, h) * 0.06;
+        if (featherPx > 0.5) {
+          mCtx.filter = `blur(${featherPx.toFixed(1)}px)`;
+        }
+        mCtx.fillStyle = '#ffffff';
+        traceMaskShape(mCtx, resolvedMask, w, h);
+        mCtx.fill();
+
+        dCtx.fillStyle = `rgba(0, 0, 0, ${dimAlpha.toFixed(3)})`;
+        dCtx.fillRect(0, 0, w, h);
+        dCtx.globalCompositeOperation = resolvedMask.invert
+          ? 'destination-in'
+          : 'destination-out';
+        dCtx.drawImage(maskCanvas, 0, 0);
+
+        layerCtx.save();
+        layerCtx.globalCompositeOperation = 'source-over';
+        layerCtx.drawImage(dimCanvas, 0, 0);
+        layerCtx.restore();
+      }
+    }
+
+    // 3. Draw crisp glowing focus border ring
+    const ringWidth = clamp(resolvedMask.ringWidth ?? 4, 0, 24);
+    const ringColor = resolvedMask.ringColor || '#fbbf24';
+    if (ringWidth > 0.1) {
+      const lw = ringWidth * scaleFactor;
+      layerCtx.save();
+      layerCtx.lineJoin = 'round';
+      layerCtx.lineCap = 'round';
+
+      // Subtle outer drop shadow for loupe glass rim separation
+      if (resolvedMask.shape === 'focus-loupe') {
+        layerCtx.save();
+        layerCtx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+        layerCtx.lineWidth = lw + 3 * scaleFactor;
+        layerCtx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+        layerCtx.shadowBlur = 12 * scaleFactor;
+        traceMaskShape(layerCtx, resolvedMask, w, h);
+        layerCtx.stroke();
+        layerCtx.restore();
+      }
+
+      // Glowing focus ring
+      layerCtx.strokeStyle = ringColor;
+      layerCtx.lineWidth = lw;
+      layerCtx.shadowColor = ringColor;
+      layerCtx.shadowBlur = Math.max(8 * scaleFactor, lw * 3.2);
+      traceMaskShape(layerCtx, resolvedMask, w, h);
+      layerCtx.stroke();
+
+      // Razor-sharp inner core stroke
+      layerCtx.shadowBlur = lw * 0.8;
+      layerCtx.lineWidth = Math.max(1, lw * 0.68);
+      layerCtx.stroke();
+      layerCtx.restore();
+    }
+
+    return;
+  }
+
+  // Standard cutout mask (makes outside transparent, or inside if inverted)
   const maskScratch = getScratchCanvas('mask', w, h);
   if (!maskScratch) return;
 
   const { canvas: maskCanvas, ctx: mCtx } = maskScratch;
-  const featherPx = (clamp(mask.feather || 0, 0, 100) / 100) * Math.min(w, h) * 0.08;
+  const featherPx = (clamp(resolvedMask.feather || 0, 0, 100) / 100) * Math.min(w, h) * 0.08;
   if (featherPx > 0.5) {
     mCtx.filter = `blur(${featherPx.toFixed(1)}px)`;
   }
 
   mCtx.fillStyle = '#ffffff';
-  traceMaskShape(mCtx, mask, w, h);
+  traceMaskShape(mCtx, resolvedMask, w, h);
   mCtx.fill();
 
   layerCtx.save();
-  layerCtx.globalCompositeOperation = mask.invert
+  layerCtx.globalCompositeOperation = resolvedMask.invert
     ? 'destination-out'
     : 'destination-in';
   layerCtx.drawImage(maskCanvas, 0, 0);
@@ -1589,7 +1862,500 @@ function drawIconOverlay(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Vector Shapes Renderer (10 shapes incl. blur-censor & animated progress)   */
+/* Interactive Tutorial Overlay Helpers (Cursors, Ripples, Buttons, Keycaps)  */
+/* -------------------------------------------------------------------------- */
+
+function resolveCursorColors(
+  shape: ShapeStyleConfig,
+  hasFill: boolean
+): { fill: string; outline: string } {
+  const fill = hasFill ? shape.fillColor : '#ffffff';
+  const isDarkFill =
+    fill.toLowerCase() === '#000000' ||
+    fill.toLowerCase() === '#0f172a' ||
+    fill.toLowerCase() === '#111827' ||
+    fill.toLowerCase() === '#18181b';
+  const outline =
+    shape.strokeColor &&
+    shape.strokeColor !== 'none' &&
+    shape.strokeColor !== 'transparent'
+      ? shape.strokeColor
+      : isDarkFill
+        ? '#ffffff'
+        : '#0f172a';
+  return { fill, outline };
+}
+
+function resolveRippleAccent(
+  strokeColor: string | undefined,
+  fallback: string
+): string {
+  if (!strokeColor) return fallback;
+  const lc = strokeColor.trim().toLowerCase();
+  if (
+    lc === 'none' ||
+    lc === 'transparent' ||
+    lc === '#000' ||
+    lc === '#000000' ||
+    lc === '#0f172a' ||
+    lc === '#111827' ||
+    lc === '#fff' ||
+    lc === '#ffffff'
+  ) {
+    return fallback;
+  }
+  return strokeColor;
+}
+
+function drawVectorArrowCursor(
+  ctx: CanvasRenderingContext2D,
+  tipX: number,
+  tipY: number,
+  size: number,
+  fillColor: string,
+  outlineColor: string,
+  scaleFactor: number
+): void {
+  ctx.save();
+  ctx.translate(tipX, tipY);
+
+  const tracePointer = () => {
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, size * 0.86);
+    ctx.lineTo(size * 0.22, size * 0.65);
+    ctx.lineTo(size * 0.39, size * 0.99);
+    ctx.lineTo(size * 0.53, size * 0.92);
+    ctx.lineTo(size * 0.36, size * 0.58);
+    ctx.lineTo(size * 0.66, size * 0.56);
+    ctx.closePath();
+  };
+
+  // Soft drop shadow
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+  ctx.shadowBlur = Math.max(4 * scaleFactor, size * 0.14);
+  ctx.shadowOffsetX = size * 0.03;
+  ctx.shadowOffsetY = size * 0.06;
+  tracePointer();
+  ctx.fillStyle = fillColor;
+  ctx.fill();
+  ctx.restore();
+
+  // Crisp contrasting outline & clean interior fill
+  const lineW = Math.max(2 * scaleFactor, size * 0.068);
+  tracePointer();
+  ctx.lineWidth = lineW * 1.4;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = outlineColor;
+  ctx.stroke();
+
+  ctx.fillStyle = fillColor;
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawVectorHandCursor(
+  ctx: CanvasRenderingContext2D,
+  tipX: number,
+  tipY: number,
+  size: number,
+  fillColor: string,
+  outlineColor: string,
+  scaleFactor: number
+): void {
+  const s = size;
+  ctx.save();
+  ctx.translate(tipX, tipY);
+
+  const traceHand = () => {
+    ctx.beginPath();
+    // Index finger tip centered at (0, 0)
+    ctx.moveTo(-s * 0.08, s * 0.06);
+    ctx.arc(0, s * 0.08, s * 0.08, Math.PI, 0, false);
+    ctx.lineTo(s * 0.08, s * 0.34);
+    // Middle finger knuckle
+    ctx.arc(s * 0.16, s * 0.34, s * 0.08, Math.PI, 0, false);
+    ctx.lineTo(s * 0.24, s * 0.38);
+    // Ring finger knuckle
+    ctx.arc(s * 0.31, s * 0.38, s * 0.075, Math.PI, 0, false);
+    ctx.lineTo(s * 0.385, s * 0.44);
+    // Pinky knuckle
+    ctx.arc(s * 0.45, s * 0.44, s * 0.065, Math.PI, 0, false);
+    // Outer right palm & wrist
+    ctx.lineTo(s * 0.515, s * 0.68);
+    ctx.quadraticCurveTo(s * 0.51, s * 0.90, s * 0.32, s * 0.95);
+    ctx.lineTo(-s * 0.04, s * 0.95);
+    ctx.quadraticCurveTo(-s * 0.18, s * 0.92, -s * 0.24, s * 0.76);
+    // Thumb extending left
+    ctx.lineTo(-s * 0.36, s * 0.54);
+    ctx.arc(-s * 0.29, s * 0.48, s * 0.08, Math.PI * 0.85, -Math.PI * 0.18, false);
+    ctx.lineTo(-s * 0.08, s * 0.50);
+    ctx.closePath();
+  };
+
+  // Subtle drop shadow
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
+  ctx.shadowBlur = Math.max(4 * scaleFactor, s * 0.14);
+  ctx.shadowOffsetX = s * 0.03;
+  ctx.shadowOffsetY = s * 0.06;
+  traceHand();
+  ctx.fillStyle = fillColor;
+  ctx.fill();
+  ctx.restore();
+
+  // Crisp outline + fill
+  const lineW = Math.max(2 * scaleFactor, s * 0.06);
+  traceHand();
+  ctx.lineWidth = lineW * 1.35;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = outlineColor;
+  ctx.stroke();
+
+  ctx.fillStyle = fillColor;
+  ctx.fill();
+
+  // Subtle internal finger separator lines for vector clarity
+  ctx.save();
+  ctx.strokeStyle = outlineColor;
+  ctx.globalAlpha *= 0.42;
+  ctx.lineWidth = Math.max(1.2 * scaleFactor, s * 0.032);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(s * 0.08, s * 0.35);
+  ctx.lineTo(s * 0.08, s * 0.54);
+  ctx.moveTo(s * 0.24, s * 0.39);
+  ctx.lineTo(s * 0.24, s * 0.56);
+  ctx.moveTo(s * 0.385, s * 0.45);
+  ctx.lineTo(s * 0.385, s * 0.59);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function drawClickRippleRings(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  maxRadius: number,
+  color: string,
+  progressValues: number[],
+  scaleFactor: number
+): void {
+  ctx.save();
+  for (const rawP of progressValues) {
+    if (rawP <= 0 || rawP >= 1) continue;
+    const eased = 1 - Math.pow(1 - rawP, 2.4);
+    const radius = Math.max(2, maxRadius * (0.1 + 0.9 * eased));
+    const alpha = Math.pow(1 - rawP, 1.45) * 0.92;
+    const lw = Math.max(1.5 * scaleFactor, (1 - rawP * 0.55) * 4.2 * scaleFactor);
+
+    ctx.save();
+    ctx.globalAlpha *= clamp(alpha, 0, 1);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 10 * scaleFactor;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawClickBadge(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  label: string,
+  badgeColor: string,
+  press: number,
+  size: number,
+  scaleFactor: number
+): void {
+  const r = Math.max(11 * scaleFactor, size * 0.21);
+  ctx.save();
+  ctx.translate(x, y);
+  const pulseScale = 1 + press * 0.16;
+  ctx.scale(pulseScale, pulseScale);
+
+  // Badge glow + circle
+  ctx.shadowColor = badgeColor;
+  ctx.shadowBlur = (6 + press * 10) * scaleFactor;
+  ctx.fillStyle = badgeColor;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp white ring
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = Math.max(1.5 * scaleFactor, r * 0.16);
+  ctx.stroke();
+
+  // Bold label
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `800 ${Math.round(r * 1.08)}px Inter, system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 0, scaleFactor * 0.6);
+  ctx.restore();
+}
+
+function computePressEnvelope(phase: number, start: number, peak: number, end: number): number {
+  if (phase <= start || phase >= end) return 0;
+  if (phase <= peak) {
+    return easeInOutCubic((phase - start) / Math.max(0.001, peak - start));
+  }
+  return 1 - easeInOutCubic((phase - peak) / Math.max(0.001, end - peak));
+}
+
+function drawKeycapComboOverlay(
+  ctx: CanvasRenderingContext2D,
+  shape: ShapeStyleConfig,
+  localTime: number,
+  sh: number,
+  w: number,
+  scaleFactor: number
+): void {
+  const rawLabel = (shape.label || 'Ctrl+Shift+S').trim();
+  const keys = rawLabel
+    .split('+')
+    .map((k) => k.trim())
+    .filter(Boolean);
+  const finalKeys = keys.length > 0 ? keys : ['Ctrl', 'Shift', 'S'];
+  const theme: KeycapTheme = shape.keycapTheme || 'dark-mech';
+
+  const keyH = clamp(sh * 0.7, 44 * scaleFactor, 96 * scaleFactor);
+  const bevelDepth = Math.max(5 * scaleFactor, keyH * 0.14);
+  const radius = Math.max(7 * scaleFactor, keyH * 0.18);
+  const fontSize = Math.round(keyH * 0.37);
+  const plusW = keyH * 0.48;
+
+  ctx.save();
+  ctx.font = `700 ${fontSize}px "SF Pro Display", Inter, system-ui, sans-serif`;
+
+  const keyWidths = finalKeys.map((label) => {
+    const measured = ctx.measureText(label).width;
+    return Math.max(keyH * 1.04, measured + keyH * 0.62);
+  });
+
+  const totalW =
+    keyWidths.reduce((sum, kw) => sum + kw, 0) +
+    Math.max(0, finalKeys.length - 1) * plusW;
+
+  // Auto-fit combo width gracefully if very long
+  const maxAllowedW = w * 0.88;
+  if (totalW > maxAllowedW && totalW > 0) {
+    const fit = maxAllowedW / totalW;
+    ctx.scale(fit, fit);
+  }
+
+  const period = 2.0;
+  const phase = (localTime % period) / period;
+
+  // Theme color palette definitions
+  const palette = (() => {
+    switch (theme) {
+      case 'apple-light':
+        return {
+          topA: '#ffffff',
+          topB: '#eef2f7',
+          skirt: '#cbd5e1',
+          border: '#94a3b8',
+          innerHighlight: 'rgba(255, 255, 255, 0.92)',
+          legend: '#0f172a',
+          plusColor: '#e2e8f0',
+          glowColor: 'rgba(59, 130, 246, 0.25)',
+          shadowColor: 'rgba(15, 23, 42, 0.34)',
+          pressTint: 'rgba(59, 130, 246, 0.12)',
+        };
+      case 'glass':
+        return {
+          topA: 'rgba(30, 41, 59, 0.62)',
+          topB: 'rgba(15, 23, 42, 0.48)',
+          skirt: 'rgba(2, 6, 23, 0.68)',
+          border: 'rgba(255, 255, 255, 0.42)',
+          innerHighlight: 'rgba(255, 255, 255, 0.24)',
+          legend: '#ffffff',
+          plusColor: 'rgba(255, 255, 255, 0.78)',
+          glowColor: 'rgba(255, 255, 255, 0.28)',
+          shadowColor: 'rgba(0, 0, 0, 0.45)',
+          pressTint: 'rgba(255, 255, 255, 0.14)',
+        };
+      case 'neon-cyber':
+        return {
+          topA: '#13193a',
+          topB: '#080b1c',
+          skirt: '#040510',
+          border: '#22d3ee',
+          innerHighlight: 'rgba(244, 114, 182, 0.35)',
+          legend: '#f0f9ff',
+          plusColor: '#f472b6',
+          glowColor: '#22d3ee',
+          shadowColor: 'rgba(34, 211, 238, 0.42)',
+          pressTint: 'rgba(244, 114, 182, 0.20)',
+        };
+      case 'dark-mech':
+      default:
+        return {
+          topA: '#263348',
+          topB: '#111827',
+          skirt: '#030712',
+          border: '#475569',
+          innerHighlight: 'rgba(56, 189, 248, 0.22)',
+          legend: '#f8fafc',
+          plusColor: '#38bdf8',
+          glowColor: 'rgba(56, 189, 248, 0.36)',
+          shadowColor: 'rgba(0, 0, 0, 0.58)',
+          pressTint: 'rgba(56, 189, 248, 0.16)',
+        };
+    }
+  })();
+
+  let cursorX = -totalW / 2;
+  const baseTopY = -keyH / 2 - bevelDepth * 0.35;
+
+  finalKeys.forEach((label, idx) => {
+    const kw = keyWidths[idx];
+    // Staggered tactile key press-down then unified release
+    const pressStart = 0.1 + idx * 0.045;
+    const pressPeak = pressStart + 0.07;
+    const holdEnd = 0.48;
+    const releaseEnd = 0.6;
+    let press = 0;
+    if (phase > pressStart && phase < releaseEnd) {
+      if (phase < pressPeak) {
+        press = easeInOutCubic((phase - pressStart) / Math.max(0.001, pressPeak - pressStart));
+      } else if (phase <= holdEnd) {
+        press = 1;
+      } else {
+        press = 1 - easeInOutCubic((phase - holdEnd) / Math.max(0.001, releaseEnd - holdEnd));
+      }
+    }
+
+    const travelY = press * bevelDepth * 0.68;
+    const topY = baseTopY + travelY;
+    const neonBorder =
+      theme === 'neon-cyber' ? (idx % 2 === 0 ? '#22d3ee' : '#f472b6') : palette.border;
+
+    ctx.save();
+
+    // 1. 3D Keycap housing skirt + drop shadow
+    ctx.save();
+    ctx.shadowColor = theme === 'neon-cyber' ? neonBorder : palette.shadowColor;
+    ctx.shadowBlur = (theme === 'neon-cyber' ? 16 : 12 - press * 5) * scaleFactor;
+    ctx.shadowOffsetY = (5 - press * 3) * scaleFactor;
+    ctx.fillStyle = palette.skirt;
+    traceRoundedRectPath(ctx, cursorX, baseTopY + bevelDepth, kw, keyH, radius);
+    ctx.fill();
+    ctx.restore();
+
+    // 2. Sculpted top keycap face with vertical bevel gradient
+    const faceGrad = ctx.createLinearGradient(cursorX, topY, cursorX, topY + keyH);
+    faceGrad.addColorStop(0, palette.topA);
+    faceGrad.addColorStop(1, palette.topB);
+    ctx.fillStyle = faceGrad;
+    traceRoundedRectPath(ctx, cursorX, topY, kw, keyH, radius);
+    ctx.fill();
+
+    // Optional press-down luminous tint
+    if (press > 0.02) {
+      ctx.save();
+      ctx.globalAlpha *= press;
+      ctx.fillStyle = palette.pressTint;
+      traceRoundedRectPath(ctx, cursorX, topY, kw, keyH, radius);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Subtle frosted glass diagonal gloss sheen
+    if (theme === 'glass') {
+      ctx.save();
+      traceRoundedRectPath(ctx, cursorX, topY, kw, keyH, radius);
+      ctx.clip();
+      const gloss = ctx.createLinearGradient(cursorX, topY, cursorX + kw * 0.85, topY + keyH * 0.85);
+      gloss.addColorStop(0, 'rgba(255, 255, 255, 0.22)');
+      gloss.addColorStop(0.45, 'rgba(255, 255, 255, 0.04)');
+      gloss.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = gloss;
+      ctx.fillRect(cursorX, topY, kw, keyH);
+      ctx.restore();
+    }
+
+    // Subtle concave inner dish rim
+    const inset = Math.max(3 * scaleFactor, keyH * 0.075);
+    ctx.strokeStyle = palette.innerHighlight;
+    ctx.lineWidth = Math.max(1, 1.2 * scaleFactor);
+    traceRoundedRectPath(
+      ctx,
+      cursorX + inset,
+      topY + inset,
+      kw - inset * 2,
+      keyH - inset * 2,
+      Math.max(3, radius - inset * 0.7)
+    );
+    ctx.stroke();
+
+    // Crisp outer rim border (glowing in neon-cyber / active press)
+    ctx.save();
+    ctx.strokeStyle = press > 0.25 && theme === 'dark-mech' ? '#38bdf8' : neonBorder;
+    ctx.lineWidth = Math.max(1.5 * scaleFactor, (theme === 'neon-cyber' ? 2.2 : 1.6) * scaleFactor);
+    if (theme === 'neon-cyber' || press > 0.2) {
+      ctx.shadowColor = theme === 'neon-cyber' ? neonBorder : palette.glowColor;
+      ctx.shadowBlur = (theme === 'neon-cyber' ? 12 : 8 * press) * scaleFactor;
+    }
+    traceRoundedRectPath(ctx, cursorX, topY, kw, keyH, radius);
+    ctx.stroke();
+    ctx.restore();
+
+    // 3. Key legend text
+    ctx.save();
+    ctx.fillStyle =
+      theme === 'dark-mech' && press > 0.35
+        ? '#7dd3fc'
+        : theme === 'neon-cyber'
+          ? '#ffffff'
+          : palette.legend;
+    if (theme === 'neon-cyber') {
+      ctx.shadowColor = neonBorder;
+      ctx.shadowBlur = 8 * scaleFactor;
+    }
+    ctx.font = `700 ${fontSize}px "SF Pro Display", Inter, system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, cursorX + kw / 2, topY + keyH / 2 + scaleFactor * 0.5);
+    ctx.restore();
+
+    ctx.restore();
+    cursorX += kw;
+
+    // "+" connector between keycaps
+    if (idx < finalKeys.length - 1) {
+      ctx.save();
+      ctx.fillStyle = palette.plusColor;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+      ctx.shadowBlur = 4 * scaleFactor;
+      ctx.font = `800 ${Math.round(fontSize * 0.95)}px Inter, system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('+', cursorX + plusW / 2, baseTopY + keyH / 2 + bevelDepth * 0.35);
+      ctx.restore();
+      cursorX += plusW;
+    }
+  });
+
+  ctx.restore();
+}
+
+/* -------------------------------------------------------------------------- */
+/* Vector Shapes & Interactive Tutorial Overlays Renderer                     */
 /* -------------------------------------------------------------------------- */
 
 function drawShapeOverlay(
@@ -1796,6 +2562,274 @@ function drawShapeOverlay(
       ctx.fill();
       break;
     }
+
+    case 'mouse-pointer': {
+      const size = clamp(Math.min(sw, sh) * 0.78, 32 * scaleFactor, 220 * scaleFactor);
+      const { fill, outline } = resolveCursorColors(shape, hasFill);
+      drawVectorArrowCursor(ctx, -size * 0.24, -size * 0.36, size, fill, outline, scaleFactor);
+      break;
+    }
+
+    case 'mouse-hand': {
+      const size = clamp(Math.min(sw, sh) * 0.82, 34 * scaleFactor, 220 * scaleFactor);
+      const { fill, outline } = resolveCursorColors(shape, hasFill);
+      drawVectorHandCursor(ctx, -size * 0.06, -size * 0.44, size, fill, outline, scaleFactor);
+      break;
+    }
+
+    case 'mouse-click-left':
+    case 'mouse-click-right': {
+      const isRight = shape.shape === 'mouse-click-right';
+      const size = clamp(Math.min(sw, sh) * 0.72, 32 * scaleFactor, 200 * scaleFactor);
+      const { fill, outline } = resolveCursorColors(shape, hasFill);
+      const accent = resolveRippleAccent(
+        shape.strokeColor,
+        isRight ? '#f43f5e' : '#38bdf8'
+      );
+
+      // Smooth 1.4s looping click cycle
+      const period = 1.4;
+      const phase = ((localTime % period) + period) % period / period;
+      const press = computePressEnvelope(phase, 0.06, 0.13, 0.25);
+
+      const tipX = -size * 0.22;
+      const tipY = -size * 0.34;
+
+      // Concentric expanding click ripple rings from cursor tip
+      if (shape.clickRipple !== false) {
+        const ring1 = (phase - 0.09) / 0.62;
+        const ring2 = (phase - 0.21) / 0.62;
+        drawClickRippleRings(ctx, tipX, tipY, size * 0.92, accent, [ring1, ring2], scaleFactor);
+
+        // Brief bright click flash dot right at the tip on press
+        if (press > 0.05) {
+          ctx.save();
+          ctx.globalAlpha *= press * 0.78;
+          ctx.fillStyle = accent;
+          ctx.shadowColor = accent;
+          ctx.shadowBlur = 12 * scaleFactor;
+          ctx.beginPath();
+          ctx.arc(tipX, tipY, size * 0.14 * press, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // Vector pointer with tactile click press scale & micro recoil
+      ctx.save();
+      ctx.translate(tipX, tipY);
+      const pressScale = 1 - 0.14 * press;
+      ctx.scale(pressScale, pressScale);
+      drawVectorArrowCursor(
+        ctx,
+        press * 2 * scaleFactor,
+        press * 2.5 * scaleFactor,
+        size,
+        fill,
+        outline,
+        scaleFactor
+      );
+      ctx.restore();
+
+      // L / R indicator dot badge
+      drawClickBadge(
+        ctx,
+        tipX + size * 0.68,
+        tipY + size * 0.84,
+        isRight ? 'R' : 'L',
+        accent,
+        press,
+        size,
+        scaleFactor
+      );
+      break;
+    }
+
+    case 'mouse-double-click': {
+      const size = clamp(Math.min(sw, sh) * 0.72, 32 * scaleFactor, 200 * scaleFactor);
+      const { fill, outline } = resolveCursorColors(shape, hasFill);
+      const accent = resolveRippleAccent(shape.strokeColor, '#a855f7');
+
+      // Rapid double-tap cadence over a 1.5s loop
+      const period = 1.5;
+      const phase = ((localTime % period) + period) % period / period;
+      const tap1 = computePressEnvelope(phase, 0.05, 0.10, 0.19);
+      const tap2 = computePressEnvelope(phase, 0.23, 0.28, 0.38);
+      const press = Math.max(tap1, tap2);
+
+      const tipX = -size * 0.22;
+      const tipY = -size * 0.34;
+
+      // Double concentric ripple bursts (2 rings per tap)
+      if (shape.clickRipple !== false) {
+        const rings = [
+          (phase - 0.07) / 0.52,
+          (phase - 0.15) / 0.52,
+          (phase - 0.25) / 0.55,
+          (phase - 0.34) / 0.55,
+        ];
+        drawClickRippleRings(ctx, tipX, tipY, size * 0.98, accent, rings, scaleFactor);
+
+        if (press > 0.05) {
+          ctx.save();
+          ctx.globalAlpha *= press * 0.82;
+          ctx.fillStyle = accent;
+          ctx.shadowColor = accent;
+          ctx.shadowBlur = 14 * scaleFactor;
+          ctx.beginPath();
+          ctx.arc(tipX, tipY, size * 0.15 * press, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // Vector pointer performing rapid double-tap bounce
+      ctx.save();
+      ctx.translate(tipX, tipY);
+      const pressScale = 1 - 0.15 * press;
+      ctx.scale(pressScale, pressScale);
+      drawVectorArrowCursor(
+        ctx,
+        press * 2 * scaleFactor,
+        press * 2.5 * scaleFactor,
+        size,
+        fill,
+        outline,
+        scaleFactor
+      );
+      ctx.restore();
+
+      // 2x indicator badge
+      drawClickBadge(
+        ctx,
+        tipX + size * 0.7,
+        tipY + size * 0.84,
+        '2×',
+        accent,
+        press,
+        size,
+        scaleFactor
+      );
+      break;
+    }
+
+    case 'button-click': {
+      const label = (shape.label || 'Clique aqui').trim() || 'Clique aqui';
+      const fontSize = Math.round(clamp(sh * 0.26, 17 * scaleFactor, 36 * scaleFactor));
+      ctx.font = `700 ${fontSize}px Inter, system-ui, sans-serif`;
+      const textW = ctx.measureText(label).width;
+
+      const btnH = clamp(sh * 0.58, 48 * scaleFactor, 96 * scaleFactor);
+      const btnW = Math.max(sw * 0.82, textW + btnH * 1.15, 148 * scaleFactor);
+      const btnR = Math.min(btnH * 0.34, 16 * scaleFactor);
+
+      // Synchronized cursor approach + button press + click ripple (1.8s cycle)
+      const period = 1.8;
+      const phase = ((localTime % period) + period) % period / period;
+      const press = computePressEnvelope(phase, 0.34, 0.42, 0.56);
+
+      // Cursor approaches corner, taps, and eases back
+      let approach = 1;
+      if (phase < 0.28) {
+        approach = easeInOutCubic(phase / 0.28);
+      } else if (phase > 0.68) {
+        approach = 1 - easeInOutCubic((phase - 0.68) / 0.32);
+      }
+
+      const btnOffsetY = press * 3.8 * scaleFactor;
+      const btnScale = 1 - press * 0.032;
+      const baseColor = hasFill ? shape.fillColor : '#2563eb';
+      const borderColor =
+        shape.strokeColor &&
+        shape.strokeColor !== 'none' &&
+        shape.strokeColor !== 'transparent'
+          ? shape.strokeColor
+          : 'rgba(255, 255, 255, 0.38)';
+      const rippleColor = resolveRippleAccent(shape.strokeColor, '#38bdf8');
+
+      // 1. Elevated UI button with gradient, bevel highlight & synchronized press
+      ctx.save();
+      ctx.translate(0, btnOffsetY);
+      ctx.scale(btnScale, btnScale);
+
+      // Drop shadow shrinks as button depresses
+      ctx.save();
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+      ctx.shadowBlur = (18 - press * 11) * scaleFactor;
+      ctx.shadowOffsetY = (7 - press * 5) * scaleFactor;
+      ctx.fillStyle = baseColor;
+      traceRoundedRectPath(ctx, -btnW / 2, -btnH / 2, btnW, btnH, btnR);
+      ctx.fill();
+      ctx.restore();
+
+      // Glossy top-to-bottom button depth gradient overlay
+      ctx.save();
+      traceRoundedRectPath(ctx, -btnW / 2, -btnH / 2, btnW, btnH, btnR);
+      ctx.clip();
+      const grad = ctx.createLinearGradient(0, -btnH / 2, 0, btnH / 2);
+      grad.addColorStop(0, 'rgba(255, 255, 255, 0.26)');
+      grad.addColorStop(0.48, 'rgba(255, 255, 255, 0.04)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0.24)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(-btnW / 2, -btnH / 2, btnW, btnH);
+
+      // Subtle press illumination flash
+      if (press > 0.02) {
+        ctx.fillStyle = `rgba(255, 255, 255, ${(press * 0.18).toFixed(3)})`;
+        ctx.fillRect(-btnW / 2, -btnH / 2, btnW, btnH);
+      }
+      ctx.restore();
+
+      // Crisp border rim
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = Math.max(1.5 * scaleFactor, 2 * scaleFactor);
+      traceRoundedRectPath(ctx, -btnW / 2, -btnH / 2, btnW, btnH, btnR);
+      ctx.stroke();
+
+      // Button label text
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+      ctx.shadowBlur = 4 * scaleFactor;
+      ctx.shadowOffsetY = 1 * scaleFactor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, 0, scaleFactor * 0.5);
+      ctx.restore();
+
+      // 2. Synchronized expanding click ripple on button lower-right corner
+      const tapX = btnW * 0.34;
+      const tapY = btnH * 0.24 + btnOffsetY;
+      if (shape.clickRipple !== false) {
+        const r1 = (phase - 0.38) / 0.45;
+        const r2 = (phase - 0.48) / 0.45;
+        drawClickRippleRings(ctx, tapX, tapY, btnH * 0.92, rippleColor, [r1, r2], scaleFactor);
+      }
+
+      // 3. Vector mouse pointer gliding in and tapping button corner
+      const cursorSize = clamp(btnH * 0.72, 30 * scaleFactor, 68 * scaleFactor);
+      const startOffX = (1 - approach) * cursorSize * 0.85;
+      const startOffY = (1 - approach) * cursorSize * 0.75;
+      ctx.save();
+      ctx.translate(tapX + startOffX, tapY + startOffY);
+      const cScale = 1 - press * 0.13;
+      ctx.scale(cScale, cScale);
+      drawVectorArrowCursor(
+        ctx,
+        press * 1.8 * scaleFactor,
+        press * 2.2 * scaleFactor,
+        cursorSize,
+        '#ffffff',
+        '#0f172a',
+        scaleFactor
+      );
+      ctx.restore();
+      break;
+    }
+
+    case 'keycap-combo': {
+      drawKeycapComboOverlay(ctx, shape, localTime, sh, w, scaleFactor);
+      break;
+    }
   }
 
   ctx.restore();
@@ -1945,9 +2979,32 @@ function drawVisualMediaClip(
     drawW = h * srcRatio;
   }
 
-  const cx = w / 2 + ((clip.transform.x || 0) / 100) * (w / 2) + trState.offsetX + vfxMove.dx;
-  const cy = h / 2 + ((clip.transform.y || 0) / 100) * (h / 2) + trState.offsetY + vfxMove.dy;
-  const finalScale = (clip.transform.scale || 1) * trState.scale * vfxMove.scale;
+  let pzX = 0;
+  let pzY = 0;
+  let pzScale = 1;
+  if (clip.panZoom?.enabled) {
+    const rawT = clamp(localTime / Math.max(0.05, clip.duration), 0, 1);
+    const e = clip.panZoom.easing;
+    const t =
+      e === 'linear'
+        ? rawT
+        : e === 'ease-out'
+          ? 1 - Math.pow(1 - rawT, 3)
+          : e === 'spring'
+            ? rawT >= 1
+              ? 1
+              : 1 - Math.exp(-6.5 * rawT) * Math.cos(11 * rawT)
+            : rawT < 0.5
+              ? 4 * rawT * rawT * rawT
+              : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
+    pzX = (clip.panZoom.startX + (clip.panZoom.endX - clip.panZoom.startX) * t) / 100 * (w / 2);
+    pzY = (clip.panZoom.startY + (clip.panZoom.endY - clip.panZoom.startY) * t) / 100 * (h / 2);
+    pzScale = Math.max(0.2, clip.panZoom.startScale + (clip.panZoom.endScale - clip.panZoom.startScale) * t);
+  }
+
+  const cx = w / 2 + ((clip.transform.x || 0) / 100) * (w / 2) + pzX + trState.offsetX + vfxMove.dx;
+  const cy = h / 2 + ((clip.transform.y || 0) / 100) * (h / 2) + pzY + trState.offsetY + vfxMove.dy;
+  const finalScale = (clip.transform.scale || 1) * pzScale * trState.scale * vfxMove.scale;
   const finalRotRad =
     (((clip.transform.rotation || 0) + trState.rotationDeg + vfxMove.rotDeg) *
       Math.PI) /
@@ -2014,9 +3071,9 @@ function drawVisualMediaClip(
   // Real-time VFX pass
   applyPostVfxToLayer(lCtx, layerCanvas, clip.vfx, time, trState.glitchAmount);
 
-  // Real-time Mask pass (isolated to this clip's offscreen layer)
+  // Real-time Mask pass (isolated to this clip's offscreen layer, evaluated at localTime)
   if (clip.mask && clip.mask.shape !== 'none') {
-    applyMaskToLayer(lCtx, w, h, clip.mask);
+    applyMaskToLayer(lCtx, layerCanvas, w, h, clip.mask, localTime);
   }
 
   // Composite onto master frame canvas

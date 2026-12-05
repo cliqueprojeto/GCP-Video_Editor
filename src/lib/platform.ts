@@ -346,7 +346,7 @@ export async function saveExportDialog(defaultName: string, ext: string): Promis
 
 export async function getPlatformInfo(): Promise<PlatformInfo> {
   if (isAndroid()) {
-    const nativeVersion = getGcpNative()?.getVersion?.() || '1.0.0';
+    const nativeVersion = getGcpNative()?.getVersion?.() || '1.1.0';
     return {
       os: 'android',
       arch: 'aarch64',
@@ -372,7 +372,7 @@ export async function getPlatformInfo(): Promise<PlatformInfo> {
     os,
     arch: /arm64|aarch64/i.test(ua) ? 'aarch64' : 'x86_64',
     package: 'web',
-    version: '1.0.0',
+    version: '1.1.0',
   };
 }
 

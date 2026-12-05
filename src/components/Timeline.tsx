@@ -34,15 +34,19 @@ function formatRulerTime(sec: number): string {
 }
 
 export const Timeline: React.FC = () => {
-  const { t } = useT();
+  const { t, lang } = useT();
   const project = useEditorStore((s) => s.project);
+  const workspaceMode = useEditorStore((s) => s.settings.mode);
   const playhead = useEditorStore((s) => s.playhead);
   const zoom = useEditorStore((s) => s.zoomPxPerSec);
   const snapEnabled = useEditorStore((s) => s.snapEnabled);
+  const magneticGaps = useEditorStore((s) => s.magneticGaps);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
   const setPlayhead = useEditorStore((s) => s.setPlayhead);
   const setZoom = useEditorStore((s) => s.setZoom);
   const toggleSnap = useEditorStore((s) => s.toggleSnap);
+  const toggleMagneticGaps = useEditorStore((s) => s.toggleMagneticGaps);
+  const closeTrackGaps = useEditorStore((s) => s.closeTrackGaps);
   const selectClip = useEditorStore((s) => s.selectClip);
   const splitAtPlayhead = useEditorStore((s) => s.splitAtPlayhead);
   const deleteClip = useEditorStore((s) => s.deleteClip);
@@ -178,33 +182,106 @@ export const Timeline: React.FC = () => {
             <Trash2 size={13} />
           </button>
 
-          <button
-            className="tl-tool-btn hide-sm"
-            disabled={!selectedClipId}
-            onClick={() => rippleDeleteClip()}
-            title={t('timeline.rippleDelete')}
-          >
-            <FoldHorizontal size={13} /> {t('timeline.ripple')}
-          </button>
+          {workspaceMode === 'pro' && (
+            <>
+              <button
+                className="tl-tool-btn hide-sm"
+                disabled={!selectedClipId}
+                onClick={() => rippleDeleteClip()}
+                title={t('timeline.rippleDelete')}
+              >
+                <FoldHorizontal size={13} /> {t('timeline.ripple')}
+              </button>
 
-          <button
-            className={`tl-tool-btn ${snapEnabled ? 'active' : ''}`}
-            onClick={toggleSnap}
-            title={t('timeline.snap')}
-          >
-            <Magnet size={13} />
-          </button>
+              <button
+                className={`tl-tool-btn ${snapEnabled ? 'active' : ''}`}
+                onClick={toggleSnap}
+                title={t('timeline.snap')}
+              >
+                <Magnet size={13} />
+              </button>
 
-          <button
-            className="tl-tool-btn"
-            onClick={() => {
-              addMarker();
-              toast(t('toast.markerAdded'), 'info');
-            }}
-            title={t('timeline.addMarker')}
-          >
-            <Bookmark size={13} color="var(--gold)" />
-          </button>
+              <button
+                className={`tl-tool-btn hide-sm ${magneticGaps ? 'active' : ''}`}
+                onClick={() => {
+                  toggleMagneticGaps();
+                  toast(
+                    !magneticGaps
+                      ? lang === 'en'
+                        ? 'Magnetic track enabled: empty gaps close automatically.'
+                        : lang === 'es'
+                          ? 'Magnetismo de pista activado: los espacios vacíos se cierran solos.'
+                          : 'Magnetismo de pista ativado: espaços vazios fecham automaticamente.'
+                      : lang === 'en'
+                        ? 'Manual mode: clips stay free on the timeline.'
+                        : lang === 'es'
+                          ? 'Modo manual: los clips quedan libres en la línea de tiempo.'
+                          : 'Modo manual: clipes ficam livres na linha do tempo.',
+                    'info',
+                  );
+                }}
+                title={
+                  lang === 'en'
+                    ? 'Magnetic track (auto-close gaps on delete)'
+                    : lang === 'es'
+                      ? 'Magnetismo de pista (cerrar espacios automáticamente)'
+                      : 'Magnetismo de pista (fechar espaços automaticamente ao apagar)'
+                }
+              >
+                <FoldHorizontal size={13} color={magneticGaps ? 'var(--gold)' : undefined} />
+                <span>
+                  {magneticGaps
+                    ? lang === 'en'
+                      ? 'Magnetic ON'
+                      : lang === 'es'
+                        ? 'Magnético ON'
+                        : 'Magnético ON'
+                    : 'Manual'}
+                </span>
+              </button>
+
+              <button
+                className="tl-tool-btn hide-sm"
+                onClick={() => {
+                  const moved = closeTrackGaps();
+                  toast(
+                    moved > 0
+                      ? lang === 'en'
+                        ? `${moved} clip(s) closed with zero gaps!`
+                        : lang === 'es'
+                          ? `¡${moved} clip(s) unidos sin espacios vacíos!`
+                          : `${moved} clipe(s) agrupados sem espaços vazios!`
+                      : lang === 'en'
+                        ? 'No empty gaps found on tracks.'
+                        : lang === 'es'
+                          ? 'No se encontraron espacios vacíos en las pistas.'
+                          : 'Nenhum espaço vazio encontrado nas pistas.',
+                    moved > 0 ? 'ok' : 'info',
+                  );
+                }}
+                title={
+                  lang === 'en'
+                    ? 'Close all empty gaps across tracks'
+                    : lang === 'es'
+                      ? 'Unir todos los espacios vacíos en las pistas'
+                      : 'Juntar todos os espaços vazios nas pistas agora'
+                }
+              >
+                {lang === 'en' ? 'Close Gaps' : lang === 'es' ? 'Unir Espacios' : 'Juntar Espaços'}
+              </button>
+
+              <button
+                className="tl-tool-btn"
+                onClick={() => {
+                  addMarker();
+                  toast(t('toast.markerAdded'), 'info');
+                }}
+                title={t('timeline.addMarker')}
+              >
+                <Bookmark size={13} color="var(--gold)" />
+              </button>
+            </>
+          )}
 
           <button
             className="tl-tool-btn rec-btn"
@@ -216,20 +293,24 @@ export const Timeline: React.FC = () => {
         </div>
 
         <div className="timeline-tools-group">
-          <button
-            className="tl-tool-btn hide-sm"
-            onClick={() => addTrack('video')}
-            title={t('timeline.addVideoTrack')}
-          >
-            <Plus size={12} /> V
-          </button>
-          <button
-            className="tl-tool-btn hide-sm"
-            onClick={() => addTrack('audio')}
-            title={t('timeline.addAudioTrack')}
-          >
-            <Plus size={12} /> A
-          </button>
+          {workspaceMode === 'pro' && (
+            <>
+              <button
+                className="tl-tool-btn hide-sm"
+                onClick={() => addTrack('video')}
+                title={t('timeline.addVideoTrack')}
+              >
+                <Plus size={12} /> V
+              </button>
+              <button
+                className="tl-tool-btn hide-sm"
+                onClick={() => addTrack('audio')}
+                title={t('timeline.addAudioTrack')}
+              >
+                <Plus size={12} /> A
+              </button>
+            </>
+          )}
 
           <button
             className="icon-btn"
@@ -407,6 +488,45 @@ export const Timeline: React.FC = () => {
                           <div className="tl-clip-wave">
                             {wave.map((v, idx) => (
                               <span key={idx} style={{ height: `${Math.max(15, Math.round(v * 100))}%` }} />
+                            ))}
+                          </div>
+                        )}
+                        {clip.mask.shape !== 'none' && (clip.mask.keyframes?.length ?? 0) > 0 && (
+                          <div
+                            style={{
+                              position: 'absolute',
+                              left: 0,
+                              right: 0,
+                              bottom: 3,
+                              height: 10,
+                              pointerEvents: 'none',
+                            }}
+                          >
+                            {clip.mask.keyframes!.map((kf) => (
+                              <button
+                                key={kf.id}
+                                type="button"
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  selectClip(clip.id);
+                                  setPlayhead(clip.start + kf.time);
+                                }}
+                                title={`Keyframe máscara @ ${kf.time.toFixed(2)}s`}
+                                style={{
+                                  position: 'absolute',
+                                  left: `${Math.max(2, Math.min(98, (kf.time / Math.max(0.1, clip.duration)) * 100))}%`,
+                                  bottom: 1,
+                                  width: 8,
+                                  height: 8,
+                                  transform: 'translateX(-50%) rotate(45deg)',
+                                  background: '#fbbf24',
+                                  border: '1px solid #090c11',
+                                  borderRadius: 1,
+                                  padding: 0,
+                                  pointerEvents: 'auto',
+                                  cursor: 'pointer',
+                                }}
+                              />
                             ))}
                           </div>
                         )}

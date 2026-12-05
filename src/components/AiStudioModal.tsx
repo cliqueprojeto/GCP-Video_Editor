@@ -5,14 +5,18 @@ import {
   CheckCircle2,
   Copy,
   Cpu,
+  Crosshair,
+  Eraser,
   ExternalLink,
   Eye,
   EyeOff,
   FileText,
+  Gift,
   KeyRound,
   Layers,
   Loader2,
   Palette,
+  ScanSearch,
   Scissors,
   Search,
   BrainCircuit,
@@ -36,6 +40,14 @@ import {
   type AiDirectorResult,
   type AiTimelineAction,
 } from '../ai/actions';
+import {
+  applyObjectTrackToStore,
+  FREE_GENEROUS_PROVIDERS,
+  trackOrRemoveObject,
+  type FreeGenerousProvider,
+  type ObjectTrackResult,
+  type TrackingMode,
+} from '../ai/objectTracker';
 import { copyText, openUrl } from '../lib/platform';
 import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore } from '../store/uiStore';
@@ -149,6 +161,7 @@ export const AiStudioModal: React.FC = () => {
   const close = () => useUiStore.getState().openModal('ai', false);
 
   const project = useEditorStore((s) => s.project);
+  const selectedClipId = useEditorStore((s) => s.selectedClipId);
   const aiConfig = useEditorStore((s) => s.settings.ai);
   const updateAiSettings = useEditorStore((s) => s.updateAiSettings);
   const applyAiActions = useEditorStore((s) => s.applyAiActions);
@@ -166,8 +179,33 @@ export const AiStudioModal: React.FC = () => {
   const [descPlatform, setDescPlatform] = useState<'youtube' | 'instagram' | 'tiktok'>('youtube');
   const [appliedCount, setAppliedCount] = useState<number | null>(null);
 
+  const [objectQuery, setObjectQuery] = useState('');
+  const [trackingMode, setTrackingMode] = useState<TrackingMode>('track-focus');
+  const [trackingBusy, setTrackingBusy] = useState(false);
+  const [trackOutcome, setTrackOutcome] = useState<{
+    result: ObjectTrackResult;
+    keyframeCount: number;
+    clipName: string;
+  } | null>(null);
+
   const meta = PROVIDERS[aiConfig.kind];
   const hasCredentials = !meta.needsKey || Boolean(aiConfig.apiKey.trim());
+
+  const targetVisualClip = useMemo(() => {
+    const selected = project.clips.find(
+      (c) => c.id === selectedClipId && (c.kind === 'video' || c.kind === 'image'),
+    );
+    if (selected) return selected;
+    return project.clips.find((c) => c.kind === 'video' || c.kind === 'image') ?? null;
+  }, [project.clips, selectedClipId]);
+
+  const targetVisualAsset = useMemo(
+    () =>
+      targetVisualClip?.assetId
+        ? project.assets.find((a) => a.id === targetVisualClip.assetId)
+        : undefined,
+    [project.assets, targetVisualClip],
+  );
 
   const filteredModels = useMemo(() => {
     const q = modelFilter.trim().toLowerCase();
@@ -191,6 +229,70 @@ export const AiStudioModal: React.FC = () => {
       lastStatus: undefined,
       lastError: undefined,
     });
+  };
+
+  const handleQuickSelectFreeProvider = (preset: FreeGenerousProvider) => {
+    const nextMeta = PROVIDERS[preset.kind];
+    setDetectedProvider(null);
+    setLatencyMs(null);
+    updateAiSettings({
+      kind: preset.kind,
+      baseUrl: nextMeta.baseUrl,
+      selectedModel: preset.defaultModel,
+      models: [],
+      lastStatus: undefined,
+      lastError: undefined,
+    });
+    toast(`${preset.name} selecionado (${preset.defaultModel})`, 'ok');
+  };
+
+  const handleRunObjectTracking = async () => {
+    if (!targetVisualClip) {
+      toast('Adicione ou selecione um clipe de vídeo ou imagem na linha do tempo.', 'error');
+      return;
+    }
+    const query = objectQuery.trim();
+    if (!query) {
+      toast('Digite qual objeto deseja rastrear ou remover.', 'error');
+      return;
+    }
+    setTrackingBusy(true);
+    setTrackOutcome(null);
+    try {
+      const result = await trackOrRemoveObject(
+        aiConfig,
+        targetVisualClip,
+        targetVisualAsset,
+        query,
+        trackingMode,
+        lang,
+      );
+      const applied = applyObjectTrackToStore(targetVisualClip.id, result);
+      setTrackOutcome({
+        result,
+        keyframeCount: applied.keyframeCount,
+        clipName: targetVisualClip.name,
+      });
+      const modeTitle =
+        trackingMode === 'track-focus'
+          ? 'Foco rastreado'
+          : trackingMode === 'track-blur'
+            ? 'Desfoque/Censura aplicado'
+            : 'Remoção de objeto aplicada';
+      toast(
+        `${modeTitle} em "${targetVisualClip.name}" — ${applied.keyframeCount} keyframes animados criados!`,
+        'ok',
+      );
+    } catch (err) {
+      toast(
+        t('toast.errorGeneric', {
+          error: err instanceof Error ? err.message : String(err),
+        }),
+        'error',
+      );
+    } finally {
+      setTrackingBusy(false);
+    }
   };
 
   const handleApiKeyChange = (value: string) => {
@@ -516,6 +618,293 @@ export const AiStudioModal: React.FC = () => {
                 </div>
               </div>
 
+              {/* AI Object Tracking, Blur/Censor & Removal Card */}
+              <div
+                className="prop-group"
+                style={{
+                  borderColor: 'color-mix(in srgb, #f59e0b 38%, var(--border))',
+                  gap: 10,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div
+                    className="prop-group-title"
+                    style={{
+                      margin: 0,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 7,
+                      color: 'var(--text)',
+                    }}
+                  >
+                    <ScanSearch size={15} color="#f59e0b" />
+                    <span>Detectar, Rastrear &amp; Remover Objetos (IA)</span>
+                  </div>
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 600,
+                      padding: '2px 9px',
+                      borderRadius: 99,
+                      background: targetVisualClip
+                        ? 'color-mix(in srgb, #10b981 15%, var(--panel))'
+                        : 'var(--panel-2)',
+                      border: targetVisualClip
+                        ? '1px solid color-mix(in srgb, #10b981 40%, transparent)'
+                        : '1px solid var(--border)',
+                      color: targetVisualClip ? '#10b981' : 'var(--text-muted)',
+                    }}
+                  >
+                    {targetVisualClip
+                      ? `Clipe alvo: ${targetVisualClip.name} (${targetVisualClip.duration.toFixed(1)}s)`
+                      : 'Nenhum clipe de vídeo/imagem na timeline'}
+                  </span>
+                </div>
+
+                {/* Object Query Input + Quick Suggestion Chips */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <input
+                    className="input"
+                    type="text"
+                    value={objectQuery}
+                    onChange={(e) => setObjectQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && objectQuery.trim() && !trackingBusy && targetVisualClip) {
+                        e.preventDefault();
+                        void handleRunObjectTracking();
+                      }
+                    }}
+                    placeholder='O que rastrear ou remover? Ex: "rosto do apresentador", "microfone", "logotipo no canto", "pessoa andando"'
+                  />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>Sugestões:</span>
+                    {[
+                      'rosto do apresentador',
+                      'microfone',
+                      'logotipo no canto',
+                      'pessoa andando',
+                    ].map((presetLabel) => (
+                      <button
+                        key={presetLabel}
+                        type="button"
+                        onClick={() => setObjectQuery(presetLabel)}
+                        style={{
+                          fontSize: 10.5,
+                          padding: '2px 8px',
+                          borderRadius: 99,
+                          background: 'var(--panel-2)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-muted)',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {presetLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Mode Selector Pills */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+                    gap: 8,
+                  }}
+                >
+                  {(
+                    [
+                      {
+                        id: 'track-focus' as TrackingMode,
+                        label: 'Seguir com Foco',
+                        hint: 'Holofote dourado animado',
+                        accent: '#f59e0b',
+                        icon: <Crosshair size={14} />,
+                      },
+                      {
+                        id: 'track-blur' as TrackingMode,
+                        label: 'Desfocar / Censurar',
+                        hint: 'Máscara suave + pixel blur',
+                        accent: '#38bdf8',
+                        icon: <EyeOff size={14} />,
+                      },
+                      {
+                        id: 'remove-object' as TrackingMode,
+                        label: 'Remover Objeto',
+                        hint: 'Clean-patch + máscara animada',
+                        accent: '#f43f5e',
+                        icon: <Eraser size={14} />,
+                      },
+                    ] as const
+                  ).map((modeOpt) => {
+                    const active = trackingMode === modeOpt.id;
+                    return (
+                      <button
+                        key={modeOpt.id}
+                        type="button"
+                        onClick={() => setTrackingMode(modeOpt.id)}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 9,
+                          padding: '8px 10px',
+                          borderRadius: 10,
+                          textAlign: 'left',
+                          background: active
+                            ? `color-mix(in srgb, ${modeOpt.accent} 16%, var(--panel))`
+                            : 'var(--bg-elev)',
+                          border: active
+                            ? `1.5px solid ${modeOpt.accent}`
+                            : '1px solid var(--border)',
+                          color: 'var(--text)',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 28,
+                            height: 28,
+                            borderRadius: 8,
+                            display: 'grid',
+                            placeItems: 'center',
+                            flexShrink: 0,
+                            background: `color-mix(in srgb, ${modeOpt.accent} 18%, var(--bg))`,
+                            color: modeOpt.accent,
+                          }}
+                        >
+                          {modeOpt.icon}
+                        </span>
+                        <span style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                          <strong style={{ fontSize: 12 }}>{modeOpt.label}</strong>
+                          <small style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                            {modeOpt.hint}
+                          </small>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Execute Row */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <small style={{ color: 'var(--text-muted)', fontSize: 11 }}>
+                    {hasCredentials
+                      ? `Visão IA ativa via ${meta.name} (${aiConfig.selectedModel || meta.defaultModel}) com fallback visual local.`
+                      : 'Modo Offline: análise visual por saliência de frames + trajetória suave automática.'}
+                  </small>
+                  <button
+                    className="btn primary"
+                    type="button"
+                    disabled={trackingBusy || !targetVisualClip || !objectQuery.trim()}
+                    onClick={() => void handleRunObjectTracking()}
+                  >
+                    {trackingBusy ? (
+                      <>
+                        <Loader2
+                          size={14}
+                          style={{ animation: 'vfxSpinSlow 1s linear infinite' }}
+                        />{' '}
+                        Analisando frames...
+                      </>
+                    ) : (
+                      <>
+                        <Crosshair size={14} /> Detectar &amp; Aplicar na Timeline
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {/* Tracking Result Feedback */}
+                {trackOutcome && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                      padding: '9px 11px',
+                      borderRadius: 9,
+                      background: 'color-mix(in srgb, var(--ok) 12%, var(--bg))',
+                      border: '1px solid color-mix(in srgb, var(--ok) 40%, transparent)',
+                      fontSize: 12,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          fontWeight: 700,
+                          color: 'var(--ok)',
+                        }}
+                      >
+                        <CheckCircle2 size={14} />
+                        {trackOutcome.keyframeCount} keyframes animados criados em "{trackOutcome.clipName}"
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          padding: '2px 7px',
+                          borderRadius: 99,
+                          background: 'var(--panel)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        {trackOutcome.result.usedVisionApi ? 'Visão IA' : 'Visual Local'} ·{' '}
+                        {trackOutcome.result.providerLabel}
+                      </span>
+                    </div>
+                    <p style={{ margin: 0, fontSize: 11.5, color: 'var(--text-muted)' }}>
+                      {trackOutcome.result.summary}
+                    </p>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                      {trackOutcome.result.points.map((pt, i) => (
+                        <span
+                          key={`${pt.time}_${i}`}
+                          style={{
+                            fontSize: 10.5,
+                            fontFamily: "'JetBrains Mono', monospace",
+                            padding: '2px 7px',
+                            borderRadius: 6,
+                            background: 'var(--panel)',
+                            border: '1px solid var(--border)',
+                            color: 'var(--text-muted)',
+                          }}
+                        >
+                          {pt.time.toFixed(1)}s → ({pt.x}%, {pt.y}%)
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Free-form Interactive Prompt Box */}
               <div className="prop-group">
                 <div className="prop-group-title">
@@ -795,6 +1184,174 @@ export const AiStudioModal: React.FC = () => {
               <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 12.5 }}>
                 {t('ai.subtitle')}
               </p>
+
+              {/* Quick Setup: Free & Generous-Quota Providers */}
+              <div
+                className="prop-group"
+                style={{
+                  borderColor: 'color-mix(in srgb, #10b981 35%, var(--border))',
+                  gap: 10,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div
+                    className="prop-group-title"
+                    style={{
+                      margin: 0,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 7,
+                      color: 'var(--text)',
+                    }}
+                  >
+                    <Gift size={14} color="#10b981" />
+                    <span>Configuração Rápida — Modelos Gratuitos com Cota Generosa</span>
+                  </div>
+                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    Clique em um cartão para pré-configurar o melhor modelo grátis
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))',
+                    gap: 9,
+                  }}
+                >
+                  {FREE_GENEROUS_PROVIDERS.map((preset) => {
+                    const isSelected =
+                      aiConfig.kind === preset.kind &&
+                      aiConfig.selectedModel === preset.defaultModel;
+                    const isSameProvider = aiConfig.kind === preset.kind;
+                    return (
+                      <div
+                        key={preset.kind}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => handleQuickSelectFreeProvider(preset)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleQuickSelectFreeProvider(preset);
+                          }
+                        }}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: 11,
+                          borderRadius: 11,
+                          background: isSameProvider
+                            ? `color-mix(in srgb, ${preset.accent} 13%, var(--panel))`
+                            : 'var(--bg-elev)',
+                          border: isSameProvider
+                            ? `1.5px solid ${preset.accent}`
+                            : '1px solid var(--border)',
+                          cursor: 'pointer',
+                          transition: 'border-color 0.15s',
+                        }}
+                      >
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 6,
+                            }}
+                          >
+                            <strong style={{ fontSize: 12.5 }}>{preset.name}</strong>
+                            <span
+                              style={{
+                                fontSize: 9.5,
+                                fontWeight: 800,
+                                padding: '2px 7px',
+                                borderRadius: 99,
+                                background: `color-mix(in srgb, ${preset.accent} 18%, var(--bg))`,
+                                color: preset.accent,
+                                border: `1px solid color-mix(in srgb, ${preset.accent} 45%, transparent)`,
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {preset.badge}
+                            </span>
+                          </div>
+                          <span style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.35 }}>
+                            {preset.tagline}
+                          </span>
+                          <code
+                            style={{
+                              fontSize: 10.5,
+                              fontFamily: "'JetBrains Mono', monospace",
+                              padding: '3px 6px',
+                              borderRadius: 6,
+                              background: 'var(--bg)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                            title={preset.defaultModel}
+                          >
+                            {preset.defaultModel}
+                          </code>
+                        </div>
+
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 6,
+                            paddingTop: 2,
+                          }}
+                        >
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              fontSize: 10.5,
+                              fontWeight: 700,
+                              color: isSelected ? preset.accent : 'var(--text-muted)',
+                            }}
+                          >
+                            {isSelected ? (
+                              <>
+                                <Check size={11} /> Ativo
+                              </>
+                            ) : (
+                              'Selecionar'
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            className="link-btn"
+                            style={{ fontSize: 10.5, padding: 0 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void openUrl(preset.keyUrl);
+                            }}
+                          >
+                            {preset.actionLabel} <ExternalLink size={10} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
 
               <div className="prop-group">
                 <div

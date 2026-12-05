@@ -9,7 +9,10 @@ import type {
   IconStyleConfig,
   Lang,
   MaskConfig,
+  MaskEasing,
+  MaskKeyframe,
   MediaAsset,
+  PanZoomConfig,
   ProjectData,
   ShapeKind,
   ShapeStyleConfig,
@@ -261,6 +264,7 @@ export interface EditorState {
   playing: boolean;
   zoomPxPerSec: number;
   snapEnabled: boolean;
+  magneticGaps: boolean;
   selectedClipId: string | null;
   selectedTrackId: string | null;
   hardwareDetected: {
@@ -302,6 +306,8 @@ export interface EditorState {
   togglePlay: () => void;
   setZoom: (pxPerSec: number) => void;
   toggleSnap: () => void;
+  toggleMagneticGaps: () => void;
+  closeTrackGaps: (trackId?: string) => number;
   selectClip: (id: string | null) => void;
   selectTrack: (id: string | null) => void;
   getTotalDuration: () => number;
@@ -311,6 +317,7 @@ export interface EditorState {
   importLocalPaths: (paths: string[], autoPlaceOnTimeline?: boolean) => Promise<number>;
   createDemoClip: () => Promise<void>;
   addAssetToTimeline: (assetId: string, atTime?: number) => void;
+  addAssetsSequenceToTimeline: (assetIds: string[]) => number;
 
   // Creative Clip Additions
   addTextClip: (style?: Partial<TextStyleConfig>, name?: string, atTime?: number) => string;
@@ -339,8 +346,18 @@ export interface EditorState {
   // Clip Property Updates
   updateClip: (clipId: string, patch: Partial<TimelineClip>, recordHistory?: boolean) => void;
   updateClipTransform: (clipId: string, patch: Partial<TransformConfig>) => void;
+  updateClipPanZoom: (clipId: string, patch: Partial<PanZoomConfig>) => void;
+  applyPanZoomPreset: (clipId: string, presetId: string) => void;
   updateClipColor: (clipId: string, patch: Partial<ColorGrade>) => void;
   updateClipMask: (clipId: string, patch: Partial<MaskConfig>) => void;
+  upsertMaskKeyframe: (
+    clipId: string,
+    time?: number,
+    patch?: Partial<Omit<MaskKeyframe, 'id' | 'time'>>,
+  ) => void;
+  deleteMaskKeyframe: (clipId: string, keyframeId: string) => void;
+  clearMaskKeyframes: (clipId: string) => void;
+  applyMaskMotionPreset: (clipId: string, presetId: string) => void;
   updateClipVfx: (clipId: string, patch: Partial<VfxConfig>) => void;
   updateClipTransition: (clipId: string, edge: 'in' | 'out', patch: Partial<TransitionConfig>) => void;
   updateClipAudio: (clipId: string, patch: Partial<AudioDspConfig>) => void;
@@ -386,6 +403,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
     playing: false,
     zoomPxPerSec: 68,
     snapEnabled: true,
+    magneticGaps: false,
     selectedClipId: initialProject.clips[0]?.id ?? null,
     selectedTrackId: initialProject.tracks[0]?.id ?? null,
     hardwareDetected: {
@@ -591,6 +609,34 @@ export const useEditorStore = create<EditorState>((set, get) => {
     togglePlay: () => set((s) => ({ playing: !s.playing })),
     setZoom: (pxPerSec) => set({ zoomPxPerSec: Math.max(16, Math.min(260, pxPerSec)) }),
     toggleSnap: () => set((s) => ({ snapEnabled: !s.snapEnabled })),
+    toggleMagneticGaps: () => set((s) => ({ magneticGaps: !s.magneticGaps })),
+    closeTrackGaps: (trackId) => {
+      let moved = 0;
+      commitProject((p) => {
+        const targetTrackIds = trackId
+          ? [trackId]
+          : p.tracks.filter((tr) => tr.kind === 'video' || tr.kind === 'audio').map((tr) => tr.id);
+        const nextClips = [...p.clips];
+        for (const tid of targetTrackIds) {
+          const lane = nextClips
+            .filter((c) => c.trackId === tid)
+            .sort((a, b) => a.start - b.start);
+          let cursor = 0;
+          for (const clip of lane) {
+            if (Math.abs(clip.start - cursor) > 0.02) {
+              const idx = nextClips.findIndex((c) => c.id === clip.id);
+              if (idx >= 0) {
+                nextClips[idx] = { ...nextClips[idx], start: Number(cursor.toFixed(3)) };
+                moved++;
+              }
+            }
+            cursor += clip.duration;
+          }
+        }
+        return { ...p, clips: nextClips };
+      });
+      return moved;
+    },
     selectClip: (selectedClipId) => set({ selectedClipId }),
     selectTrack: (selectedTrackId) => set({ selectedTrackId }),
     getTotalDuration: () => computeTimelineDuration(get().project.clips),
@@ -803,6 +849,47 @@ export const useEditorStore = create<EditorState>((set, get) => {
       });
       commitProject((p) => ({ ...p, clips: [...p.clips, clip] }));
       set({ selectedClipId: clip.id });
+    },
+
+    addAssetsSequenceToTimeline: (assetIds) => {
+      const { project } = get();
+      const validAssets = assetIds
+        .map((id) => project.assets.find((a) => a.id === id))
+        .filter((a): a is MediaAsset => Boolean(a));
+      if (validAssets.length === 0) return 0;
+
+      let lastId: string | null = null;
+      commitProject((p) => {
+        const cursors = new Map<string, number>();
+        const newClips: TimelineClip[] = [];
+        for (const asset of validAssets) {
+          const trackKind: TrackKind = asset.kind === 'audio' ? 'audio' : 'video';
+          const trackId = findTrackByKind(p, trackKind);
+          if (!cursors.has(trackId)) {
+            const laneEnd = p.clips
+              .filter((c) => c.trackId === trackId)
+              .reduce((acc, c) => Math.max(acc, c.start + c.duration), 0);
+            cursors.set(trackId, laneEnd);
+          }
+          const start = cursors.get(trackId) ?? 0;
+          const dur = asset.duration || 5;
+          const clip = createBaseClip({
+            trackId,
+            assetId: asset.id,
+            kind: asset.kind,
+            name: asset.name,
+            start: Number(start.toFixed(3)),
+            duration: dur,
+            sourceDuration: dur,
+          });
+          newClips.push(clip);
+          lastId = clip.id;
+          cursors.set(trackId, start + dur);
+        }
+        return { ...p, clips: [...p.clips, ...newClips] };
+      });
+      if (lastId) set({ selectedClipId: lastId });
+      return validAssets.length;
     },
 
     addTextClip: (style, name, atTime) => {
@@ -1054,6 +1141,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
     deleteClip: (clipId) => {
       const target = clipId ?? get().selectedClipId;
       if (!target) return;
+      if (get().magneticGaps) {
+        get().rippleDeleteClip(target);
+        return;
+      }
       commitProject((p) => ({
         ...p,
         clips: p.clips.filter((c) => c.id !== target),
@@ -1233,6 +1324,50 @@ export const useEditorStore = create<EditorState>((set, get) => {
         false,
       ),
 
+    updateClipPanZoom: (clipId, patch) =>
+      commitProject(
+        (p) => ({
+          ...p,
+          clips: p.clips.map((c) => {
+            if (c.id !== clipId) return c;
+            const cur: PanZoomConfig = c.panZoom ?? {
+              enabled: true,
+              presetId: 'custom',
+              startX: 0,
+              startY: 0,
+              startScale: 1,
+              endX: 0,
+              endY: 0,
+              endScale: 1.25,
+              easing: 'ease-in-out',
+            };
+            return { ...c, panZoom: { ...cur, ...patch } };
+          }),
+        }),
+        false,
+      ),
+
+    applyPanZoomPreset: (clipId, presetId) => {
+      const presets: Record<string, PanZoomConfig> = {
+        none: { enabled: false, presetId: 'none', startX: 0, startY: 0, startScale: 1, endX: 0, endY: 0, endScale: 1, easing: 'ease-in-out' },
+        'zoom-in-center': { enabled: true, presetId: 'zoom-in-center', startX: 0, startY: 0, startScale: 1.0, endX: 0, endY: 0, endScale: 1.35, easing: 'ease-in-out' },
+        'zoom-out-center': { enabled: true, presetId: 'zoom-out-center', startX: 0, startY: 0, startScale: 1.38, endX: 0, endY: 0, endScale: 1.0, easing: 'ease-out' },
+        'punch-in-fast': { enabled: true, presetId: 'punch-in-fast', startX: 0, startY: 0, startScale: 1.0, endX: 0, endY: -4, endScale: 1.28, easing: 'spring' },
+        'pan-left-right': { enabled: true, presetId: 'pan-left-right', startX: -12, startY: 0, startScale: 1.24, endX: 12, endY: 0, endScale: 1.24, easing: 'linear' },
+        'pan-right-left': { enabled: true, presetId: 'pan-right-left', startX: 12, startY: 0, startScale: 1.24, endX: -12, endY: 0, endScale: 1.24, easing: 'linear' },
+        'pan-up-reveal': { enabled: true, presetId: 'pan-up-reveal', startX: 0, startY: 12, startScale: 1.24, endX: 0, endY: -12, endScale: 1.24, easing: 'ease-in-out' },
+        'pan-down-reveal': { enabled: true, presetId: 'pan-down-reveal', startX: 0, startY: -12, startScale: 1.24, endX: 0, endY: 12, endScale: 1.24, easing: 'ease-in-out' },
+        'zoom-top-left': { enabled: true, presetId: 'zoom-top-left', startX: 0, startY: 0, startScale: 1.0, endX: 18, endY: 15, endScale: 1.48, easing: 'ease-in-out' },
+        'zoom-top-right': { enabled: true, presetId: 'zoom-top-right', startX: 0, startY: 0, startScale: 1.0, endX: -18, endY: 15, endScale: 1.48, easing: 'ease-in-out' },
+        'zoom-bottom-center': { enabled: true, presetId: 'zoom-bottom-center', startX: 0, startY: 0, startScale: 1.0, endX: 0, endY: -18, endScale: 1.42, easing: 'ease-in-out' },
+      };
+      const cfg = presets[presetId] ?? presets.none;
+      commitProject((p) => ({
+        ...p,
+        clips: p.clips.map((c) => (c.id === clipId ? { ...c, panZoom: { ...cfg } } : c)),
+      }));
+    },
+
     updateClipColor: (clipId, patch) =>
       commitProject(
         (p) => ({
@@ -1244,16 +1379,189 @@ export const useEditorStore = create<EditorState>((set, get) => {
         false,
       ),
 
-    updateClipMask: (clipId, patch) =>
+    updateClipMask: (clipId, patch) => {
+      const playhead = get().playhead;
+      const animProps = ['x', 'y', 'scale', 'rotation', 'feather'] as const;
+      const touchedAnim = animProps.some((k) => patch[k] !== undefined);
       commitProject(
         (p) => ({
           ...p,
-          clips: p.clips.map((c) =>
-            c.id === clipId ? { ...c, mask: { ...c.mask, ...patch } } : c,
-          ),
+          clips: p.clips.map((c) => {
+            if (c.id !== clipId) return c;
+            const prev = c.mask;
+            const nextMask: MaskConfig = { ...prev, ...patch };
+            // Smart Auto-Keyframe: when autoKeyframe is ON and user moves/scales/rotates/feathers the mask
+            const autoKf = nextMask.autoKeyframe !== false;
+            if (autoKf && touchedAnim && nextMask.shape !== 'none') {
+              const localTime = Math.max(0, Math.min(c.duration, Number((playhead - c.start).toFixed(2))));
+              const existing = [...(nextMask.keyframes ?? [])];
+              // If no keyframes yet and playhead is past 0.15s, auto-seed an anchor keyframe at t=0
+              if (existing.length === 0 && localTime > 0.15) {
+                existing.push({
+                  id: uid('mkf'),
+                  time: 0,
+                  x: prev.x,
+                  y: prev.y,
+                  scale: prev.scale,
+                  rotation: prev.rotation,
+                  feather: prev.feather,
+                  easing: 'ease-in-out',
+                });
+              }
+              const nearIdx = existing.findIndex((kf) => Math.abs(kf.time - localTime) <= 0.12);
+              const nextKf: MaskKeyframe = {
+                id: nearIdx >= 0 ? existing[nearIdx].id : uid('mkf'),
+                time: localTime,
+                x: nextMask.x,
+                y: nextMask.y,
+                scale: nextMask.scale,
+                rotation: nextMask.rotation,
+                feather: nextMask.feather,
+                easing: nearIdx >= 0 ? existing[nearIdx].easing : 'ease-in-out',
+              };
+              if (nearIdx >= 0) {
+                existing[nearIdx] = nextKf;
+              } else {
+                existing.push(nextKf);
+              }
+              existing.sort((a, b) => a.time - b.time);
+              nextMask.keyframes = existing;
+            }
+            return { ...c, mask: nextMask };
+          }),
         }),
         false,
-      ),
+      );
+    },
+
+    upsertMaskKeyframe: (clipId, time, patch) => {
+      const playhead = get().playhead;
+      commitProject((p) => ({
+        ...p,
+        clips: p.clips.map((c) => {
+          if (c.id !== clipId) return c;
+          const localTime = Math.max(
+            0,
+            Math.min(c.duration, Number(((time ?? playhead - c.start)).toFixed(2))),
+          );
+          const list = [...(c.mask.keyframes ?? [])];
+          const idx = list.findIndex((kf) => Math.abs(kf.time - localTime) <= 0.12);
+          const base = idx >= 0 ? list[idx] : {
+            id: uid('mkf'),
+            time: localTime,
+            x: c.mask.x,
+            y: c.mask.y,
+            scale: c.mask.scale,
+            rotation: c.mask.rotation,
+            feather: c.mask.feather,
+            easing: 'ease-in-out' as MaskEasing,
+          };
+          const updated: MaskKeyframe = { ...base, ...(patch ?? {}), time: localTime };
+          if (idx >= 0) list[idx] = updated;
+          else list.push(updated);
+          list.sort((a, b) => a.time - b.time);
+          return {
+            ...c,
+            mask: {
+              ...c.mask,
+              x: updated.x,
+              y: updated.y,
+              scale: updated.scale,
+              rotation: updated.rotation,
+              feather: updated.feather,
+              keyframes: list,
+            },
+          };
+        }),
+      }));
+    },
+
+    deleteMaskKeyframe: (clipId, keyframeId) =>
+      commitProject((p) => ({
+        ...p,
+        clips: p.clips.map((c) =>
+          c.id === clipId
+            ? { ...c, mask: { ...c.mask, keyframes: (c.mask.keyframes ?? []).filter((k) => k.id !== keyframeId) } }
+            : c,
+        ),
+      })),
+
+    clearMaskKeyframes: (clipId) =>
+      commitProject((p) => ({
+        ...p,
+        clips: p.clips.map((c) =>
+          c.id === clipId ? { ...c, mask: { ...c.mask, keyframes: [] } } : c,
+        ),
+      })),
+
+    applyMaskMotionPreset: (clipId, presetId) =>
+      commitProject((p) => ({
+        ...p,
+        clips: p.clips.map((c) => {
+          if (c.id !== clipId) return c;
+          const d = Math.max(0.5, c.duration);
+          const mid = Number((d * 0.5).toFixed(2));
+          const end = Number(d.toFixed(2));
+          const shape = c.mask.shape === 'none' ? 'focus-spotlight' : c.mask.shape;
+          const make = (time: number, x: number, y: number, scale: number, rotation = 0, feather = 18, easing: MaskEasing = 'ease-in-out'): MaskKeyframe => ({
+            id: uid('mkf'),
+            time,
+            x,
+            y,
+            scale,
+            rotation,
+            feather,
+            easing,
+          });
+          let kfs: MaskKeyframe[] = [];
+          switch (presetId) {
+            case 'pan-lr':
+              kfs = [make(0, 22, 50, 65), make(end, 78, 50, 65)];
+              break;
+            case 'pan-rl':
+              kfs = [make(0, 78, 50, 65), make(end, 22, 50, 65)];
+              break;
+            case 'focus-zoom':
+              kfs = [make(0, 50, 50, 145, 0, 28, 'ease-out'), make(mid, 50, 50, 58, 0, 12, 'ease-in-out'), make(end, 50, 50, 68, 0, 14)];
+              break;
+            case 'diagonal-sweep':
+              kfs = [make(0, 20, 25, 62), make(mid, 50, 52, 76), make(end, 82, 76, 62)];
+              break;
+            case 'pulse-highlight':
+              kfs = [
+                make(0, 50, 50, 62, 0, 16, 'spring'),
+                make(Number((d * 0.33).toFixed(2)), 50, 50, 84, 0, 22, 'spring'),
+                make(Number((d * 0.66).toFixed(2)), 50, 50, 60, 0, 14, 'spring'),
+                make(end, 50, 50, 78, 0, 18, 'ease-out'),
+              ];
+              break;
+            case 'orbit-focus':
+              kfs = [
+                make(0, 32, 34, 62),
+                make(Number((d * 0.33).toFixed(2)), 68, 34, 66),
+                make(Number((d * 0.66).toFixed(2)), 68, 66, 66),
+                make(end, 32, 66, 62),
+              ];
+              break;
+            default:
+              kfs = [make(0, 30, 50, 65), make(end, 70, 50, 65)];
+          }
+          return {
+            ...c,
+            mask: {
+              ...c.mask,
+              shape,
+              autoKeyframe: true,
+              x: kfs[0].x,
+              y: kfs[0].y,
+              scale: kfs[0].scale,
+              rotation: kfs[0].rotation,
+              feather: kfs[0].feather,
+              keyframes: kfs,
+            },
+          };
+        }),
+      })),
 
     updateClipVfx: (clipId, patch) =>
       commitProject(

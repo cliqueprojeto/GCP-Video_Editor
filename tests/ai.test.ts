@@ -3,6 +3,8 @@ import { detectProviderFromKey, PROVIDERS, scoreAndRankModels } from '../src/ai/
 import { generateVideoDescription, parseAiActions } from '../src/ai/actions';
 import { createDefaultProject } from '../src/lib/presets';
 
+import { FREE_GENEROUS_PROVIDERS, trackOrRemoveObject } from '../src/ai/objectTracker';
+
 describe('GCP-Video Editor — Multi-Provider AI & Action Director', () => {
   it('supports all 10 major AI providers and auto-detects provider from API key', () => {
     expect(Object.keys(PROVIDERS).length).toBe(10);
@@ -61,5 +63,40 @@ describe('GCP-Video Editor — Multi-Provider AI & Action Director', () => {
     expect(stamps).toContain('00:00');
     expect(stamps).toContain('01:05');
     expect(desc.hashtags.length).toBeGreaterThan(0);
+  });
+
+  it('lists free generous-quota providers and generates tracked object keyframes', async () => {
+    expect(FREE_GENEROUS_PROVIDERS.length).toBeGreaterThanOrEqual(4);
+    expect(FREE_GENEROUS_PROVIDERS.some((p) => p.kind === 'gemini')).toBe(true);
+    const project = createDefaultProject();
+    const dummyClip = {
+      id: 'c1',
+      trackId: 'v1',
+      kind: 'image' as const,
+      name: 'Demo',
+      start: 0,
+      duration: 6,
+      trimStart: 0,
+      sourceDuration: 6,
+      speed: 1,
+      transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, flipH: false, flipV: false, blendMode: 'source-over' as const },
+      color: { presetId: 'original', exposure: 0, contrast: 0, saturation: 0, temperature: 0, tint: 0, highlights: 0, shadows: 0, vibrance: 0, vignette: 0, sharpen: 0, hue: 0, grain: 0 },
+      mask: { shape: 'none' as const, x: 50, y: 50, scale: 70, rotation: 0, feather: 0, invert: false },
+      vfx: { type: 'none' as const, intensity: 0, speed: 1 },
+      transitionIn: { type: 'none' as const, duration: 0 },
+      transitionOut: { type: 'none' as const, duration: 0 },
+      audio: { volume: 1, muted: false, fadeIn: 0, fadeOut: 0, pan: 0, pitch: 0, noiseReduction: 0, noiseThreshold: -42, voiceIsolation: false, highPassHz: 0, lowPassHz: 20000, eqPreset: 'flat', eqBands: [0, 0, 0, 0, 0] as [number, number, number, number, number], reverbPreset: 'none' as const, reverbMix: 0, reverbDecay: 1.2, compressor: false, compressorThreshold: -18, compressorRatio: 4, echoMix: 0, echoDelayMs: 220, autoDucking: false, normalizeLufs: false },
+    };
+    const res = await trackOrRemoveObject(
+      { kind: 'gemini', apiKey: '', baseUrl: '', selectedModel: 'gemini-2.5-flash', autoSelectBest: true, models: [] },
+      dummyClip,
+      undefined,
+      'logotipo no canto',
+      'remove-object',
+      'pt',
+    );
+    expect(res.points.length).toBeGreaterThanOrEqual(2);
+    expect(res.mode).toBe('remove-object');
+    expect(project.aspectRatio).toBe('16:9');
   });
 });

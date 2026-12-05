@@ -4,17 +4,22 @@ import {
   COLOR_FILTER_PRESETS,
   CURATED_ICONS,
   EXPORT_PRESETS,
+  KEYCAP_COMBO_PRESETS,
+  MASK_MOTION_PRESETS,
   MASK_PRESETS,
+  PAN_ZOOM_PRESETS,
   SFX_PRESETS,
   SHAPE_PRESETS,
   SUBTITLE_STYLES,
   TEXT_TEMPLATES,
   TRANSITION_PRESETS,
   VFX_PRESETS,
+  VOICE_FX_PRESETS,
   calculateTargetBitrate,
   createDefaultProject,
   estimateFileSizeMb,
 } from '../src/lib/presets';
+import { evaluateMaskAtTime } from '../src/lib/compositor';
 import { DEFAULT_SHORTCUTS, formatShortcut, normalizeCombo } from '../src/lib/shortcuts';
 import { clipsToSrt, clipsToVtt, parseSrt } from '../src/lib/silenceDetector';
 import { useEditorStore } from '../src/store/editorStore';
@@ -112,5 +117,39 @@ describe('GCP-Video Editor — Presets, Bitrate Compressor & Timeline Engine', (
     expect(DEFAULT_SHORTCUTS.split.toUpperCase()).toBe('S');
     expect(normalizeCombo('ctrl+shift+z').toLowerCase()).toBe('ctrl+shift+z');
     expect(formatShortcut('Ctrl+B')).toContain('B');
+  });
+
+  it('supports v1.1.0 dynamic mask keyframes, focus masks, magnetic closeTrackGaps, Pan/Zoom, Voice FX, and 46 SFX', () => {
+    expect(MASK_PRESETS.length).toBeGreaterThanOrEqual(14);
+    expect(MASK_MOTION_PRESETS.length).toBeGreaterThanOrEqual(6);
+    expect(SHAPE_PRESETS.length).toBeGreaterThanOrEqual(17);
+    expect(KEYCAP_COMBO_PRESETS.length).toBeGreaterThanOrEqual(12);
+    expect(SFX_PRESETS.length).toBeGreaterThanOrEqual(46);
+    expect(PAN_ZOOM_PRESETS.length).toBeGreaterThanOrEqual(11);
+    expect(VOICE_FX_PRESETS.length).toBeGreaterThanOrEqual(11);
+
+    const store = useEditorStore.getState();
+    store.newProject('16:9', 'v1.1.0 Test');
+    const c1 = store.addTextClip({ text: 'Cena 1' }, 'Cena 1', 0);
+    const c2 = store.addTextClip({ text: 'Cena 2' }, 'Cena 2', 8);
+
+    // Apply smart mask motion preset and verify smooth interpolation at midpoint
+    store.applyMaskMotionPreset(c1, 'pan-lr');
+    const maskedClip = useEditorStore.getState().project.clips.find((c) => c.id === c1)!;
+    expect(maskedClip.mask.keyframes?.length).toBeGreaterThanOrEqual(2);
+    const midMask = evaluateMaskAtTime(maskedClip.mask, maskedClip.duration / 2);
+    expect(midMask.x).toBeGreaterThan(35);
+    expect(midMask.x).toBeLessThan(65);
+
+    // Apply Pan/Zoom preset
+    store.applyPanZoomPreset(c1, 'zoom-in-center');
+    expect(useEditorStore.getState().project.clips.find((c) => c.id === c1)?.panZoom?.enabled).toBe(true);
+
+    // Close gaps on overlay track pulls Cena 2 right after Cena 1 (at 4.0s)
+    const overlayTrackId = maskedClip.trackId;
+    const moved = useEditorStore.getState().closeTrackGaps(overlayTrackId);
+    expect(moved).toBe(1);
+    const afterClose = useEditorStore.getState().project.clips.find((c) => c.id === c2)!;
+    expect(afterClose.start).toBeCloseTo(4, 2);
   });
 });

@@ -15,8 +15,10 @@ import {
   Heart,
   Highlighter,
   Image as ImageIcon,
+  Keyboard,
   Layers,
   Mic,
+  MousePointerClick,
   Music,
   Pen,
   Play,
@@ -44,7 +46,9 @@ import {
 import type {
   AspectRatioId,
   IconStyleConfig,
+  KeycapTheme,
   Lang,
+  ShapeKind,
   ShapeStyleConfig,
   TextAnimationType,
   TimelineClip,
@@ -53,6 +57,7 @@ import {
   ASPECT_RATIOS,
   COLOR_FILTER_PRESETS,
   CURATED_ICONS,
+  KEYCAP_COMBO_PRESETS,
   SFX_PRESETS,
   SHAPE_PRESETS,
   STICKER_CATEGORIES,
@@ -84,7 +89,163 @@ type LucideIconComponent = LucideIcons.LucideIcon;
 
 function getLucideIcon(name: string): LucideIconComponent {
   const map = LucideIcons as unknown as Record<string, LucideIconComponent | undefined>;
-  return map[name] ?? LucideIcons.Sparkles;
+  return map[name] ?? LucideIcons.Layers;
+}
+
+const KEYCAP_THEME_META: Array<{
+  id: KeycapTheme;
+  label: Record<Lang, string>;
+  strokeColor: string;
+  fillColor: string;
+}> = [
+  { id: 'dark-mech', label: { pt: 'Mecânico Dark', en: 'Dark Mech', es: 'Mecánico Dark' }, strokeColor: '#475569', fillColor: '#1e293b' },
+  { id: 'apple-light', label: { pt: 'Apple Light', en: 'Apple Light', es: 'Apple Light' }, strokeColor: '#cbd5e1', fillColor: '#f8fafc' },
+  { id: 'glass', label: { pt: 'Vidro Glass', en: 'Frosted Glass', es: 'Cristal Glass' }, strokeColor: '#93c5fd', fillColor: 'rgba(255,255,255,0.14)' },
+  { id: 'neon-cyber', label: { pt: 'Neon Cyber', en: 'Neon Cyber', es: 'Neón Cyber' }, strokeColor: '#22d3ee', fillColor: '#0f172a' },
+];
+
+function parseKeycapTokens(combo: string): string[] {
+  const trimmed = combo.trim();
+  if (!trimmed) return ['Ctrl', 'C'];
+  const tokens = trimmed
+    .split('+')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return tokens.length > 0 ? tokens : [trimmed];
+}
+
+function getKeycapTileStyle(theme: KeycapTheme): React.CSSProperties {
+  switch (theme) {
+    case 'apple-light':
+      return {
+        background: 'linear-gradient(180deg, #ffffff 0%, #e2e8f0 100%)',
+        color: '#0f172a',
+        border: '1px solid #cbd5e1',
+        boxShadow: '0 4px 0 #94a3b8, 0 6px 12px rgba(0,0,0,0.35), inset 0 1px 0 #ffffff',
+      };
+    case 'glass':
+      return {
+        background: 'linear-gradient(180deg, rgba(255,255,255,0.26) 0%, rgba(148,163,184,0.14) 100%)',
+        color: '#f8fafc',
+        border: '1px solid rgba(255,255,255,0.42)',
+        boxShadow: '0 4px 0 rgba(15,23,42,0.55), 0 8px 16px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.5)',
+        backdropFilter: 'blur(8px)',
+      };
+    case 'neon-cyber':
+      return {
+        background: 'linear-gradient(180deg, #172554 0%, #090d1f 100%)',
+        color: '#67e8f9',
+        border: '1px solid #22d3ee',
+        boxShadow: '0 4px 0 #0e7490, 0 0 14px rgba(34,211,238,0.45), inset 0 1px 0 rgba(103,232,249,0.35)',
+        textShadow: '0 0 8px rgba(34,211,238,0.85)',
+      };
+    case 'dark-mech':
+    default:
+      return {
+        background: 'linear-gradient(180deg, #334155 0%, #1e293b 55%, #0f172a 100%)',
+        color: '#f8fafc',
+        border: '1px solid #475569',
+        boxShadow: '0 4px 0 #020617, 0 7px 14px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.16)',
+      };
+  }
+}
+
+const BUTTON_QUICK_LABELS = ['Exportar', 'Salvar', 'Inscreva-se'];
+
+const MOUSE_SHAPE_IDS: ShapeKind[] = [
+  'mouse-pointer',
+  'mouse-hand',
+  'mouse-click-left',
+  'mouse-click-right',
+  'mouse-double-click',
+];
+
+function renderMouseCardSvg(shapeId: ShapeKind, accent: string): React.ReactNode {
+  if (shapeId === 'mouse-pointer') {
+    return (
+      <svg viewBox="0 0 100 100" width="54" height="46">
+        <path
+          d="M 28 14 L 28 76 L 44 60 L 56 83 L 65 78 L 53 55 L 75 55 Z"
+          fill="#ffffff"
+          stroke="#0f172a"
+          strokeWidth="3.5"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  if (shapeId === 'mouse-hand') {
+    return (
+      <svg viewBox="0 0 100 100" width="54" height="46">
+        <circle cx="48" cy="18" r="8" fill="none" stroke="#38bdf8" strokeWidth="2.2" opacity="0.7">
+          <animate attributeName="r" values="6;22" dur="1.5s" repeatCount="indefinite" />
+          <animate attributeName="opacity" values="0.85;0" dur="1.5s" repeatCount="indefinite" />
+        </circle>
+        <path
+          d="M 44 18 C 44 13 52 13 52 18 V 44 H 58 C 62 44 64 47 64 51 H 68 C 72 51 74 54 74 58 V 68 C 74 80 65 86 53 86 H 44 C 34 86 28 80 24 70 L 18 58 C 16 53 22 49 27 52 L 36 58 V 18 C 36 13 44 13 44 18 Z"
+          fill="#ffffff"
+          stroke="#0f172a"
+          strokeWidth="3.2"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  if (shapeId === 'mouse-click-right') {
+    return (
+      <svg viewBox="0 0 100 100" width="54" height="46">
+        <circle cx="66" cy="28" r="8" fill="none" stroke={accent} strokeWidth="2.6">
+          <animate attributeName="r" values="6;24" dur="1.3s" repeatCount="indefinite" />
+          <animate attributeName="opacity" values="0.95;0" dur="1.3s" repeatCount="indefinite" />
+        </circle>
+        <path
+          d="M 30 26 C 30 14 66 14 66 26 V 68 C 66 82 30 82 30 68 Z"
+          fill="#1e293b"
+          stroke="#e2e8f0"
+          strokeWidth="3"
+        />
+        <path d="M 48 16 C 58 16 66 20 66 26 V 44 H 48 Z" fill={accent} />
+        <path d="M 48 16 V 44 M 30 44 H 66" stroke="#e2e8f0" strokeWidth="2.5" />
+      </svg>
+    );
+  }
+  if (shapeId === 'mouse-double-click') {
+    return (
+      <svg viewBox="0 0 100 100" width="54" height="46">
+        <circle cx="38" cy="26" r="8" fill="none" stroke={accent} strokeWidth="2.6">
+          <animate attributeName="r" values="5;28" dur="1.2s" repeatCount="indefinite" />
+          <animate attributeName="opacity" values="0.95;0" dur="1.2s" repeatCount="indefinite" />
+        </circle>
+        <circle cx="38" cy="26" r="8" fill="none" stroke={accent} strokeWidth="2.2">
+          <animate attributeName="r" values="5;28" begin="0.35s" dur="1.2s" repeatCount="indefinite" />
+          <animate attributeName="opacity" values="0.9;0" begin="0.35s" dur="1.2s" repeatCount="indefinite" />
+        </circle>
+        <path
+          d="M 38 26 L 38 78 L 51 65 L 61 84 L 69 79 L 59 60 L 78 60 Z"
+          fill="#ffffff"
+          stroke="#0f172a"
+          strokeWidth="3.2"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  // mouse-click-left
+  return (
+    <svg viewBox="0 0 100 100" width="54" height="46">
+      <circle cx="36" cy="24" r="8" fill="none" stroke={accent} strokeWidth="2.8">
+        <animate attributeName="r" values="6;26" dur="1.35s" repeatCount="indefinite" />
+        <animate attributeName="opacity" values="0.95;0" dur="1.35s" repeatCount="indefinite" />
+      </circle>
+      <path
+        d="M 36 24 L 36 78 L 50 64 L 60 84 L 69 79 L 59 59 L 78 59 Z"
+        fill="#ffffff"
+        stroke="#0f172a"
+        strokeWidth="3.2"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
 }
 
 function formatDuration(sec: number): string {
@@ -160,6 +321,57 @@ const LOCAL_STRINGS: Record<string, Record<Lang, string>> = {
     es: 'Selecciona un clip con audio (video, audio o narración).',
   },
   strokeUndone: { pt: 'Último traço desfeito.', en: 'Last stroke undone.', es: 'Último trazo deshecho.' },
+  tutorialSectionTitle: {
+    pt: 'Mouse, Cliques & Teclas de Atalho',
+    en: 'Mouse, Clicks & Shortcut Keycaps',
+    es: 'Ratón, Clics y Atajos de Teclado',
+  },
+  keycapBuilderTitle: {
+    pt: 'Construtor de Teclas Combinadas',
+    en: 'Keycap Combo Builder',
+    es: 'Constructor de Teclas Combinadas',
+  },
+  keycapPlaceholder: { pt: 'Ex: Ctrl+Shift+S', en: 'e.g. Ctrl+Shift+S', es: 'Ej: Ctrl+Shift+S' },
+  insertKeycaps: {
+    pt: '+ Inserir Teclas na Tela',
+    en: '+ Insert Keycaps on Screen',
+    es: '+ Insertar Teclas en Pantalla',
+  },
+  buttonBuilderTitle: {
+    pt: 'Construtor de Clique em Botão',
+    en: 'Animated Button Click Builder',
+    es: 'Constructor de Clic en Botón',
+  },
+  buttonPlaceholder: {
+    pt: 'Texto do botão (ex: Exportar)',
+    en: 'Button label (e.g. Export)',
+    es: 'Texto del botón (ej: Exportar)',
+  },
+  insertButton: {
+    pt: '+ Inserir Botão Animado',
+    en: '+ Insert Animated Button',
+    es: '+ Insertar Botón Animado',
+  },
+  mousePointersTitle: {
+    pt: 'Ponteiros e Cliques de Mouse',
+    en: 'Mouse Pointers & Clicks',
+    es: 'Punteros y Clics de Ratón',
+  },
+  geometricShapesTitle: {
+    pt: 'Formas Geométricas & Anotações',
+    en: 'Geometric Shapes & Callouts',
+    es: 'Formas Geométricas y Anotaciones',
+  },
+  sfxAll: { pt: 'Todos', en: 'All', es: 'Todos' },
+  sfxTransition: { pt: 'Transições', en: 'Transitions', es: 'Transiciones' },
+  sfxUi: { pt: 'UI & Mouse', en: 'UI & Mouse', es: 'UI y Ratón' },
+  sfxCartoon: { pt: 'Cartoon', en: 'Cartoon', es: 'Cartoon' },
+  sfxHorror: { pt: 'Terror & Suspense', en: 'Horror & Suspense', es: 'Terror y Suspense' },
+  sfxSports: { pt: 'Esporte', en: 'Sports', es: 'Deporte' },
+  sfxNature: { pt: 'Natureza & Paisagens', en: 'Nature & Soundscapes', es: 'Naturaleza y Paisajes' },
+  sfxCinematic: { pt: 'Cinema', en: 'Cinematic', es: 'Cine' },
+  sfxAlert: { pt: 'Alertas', en: 'Alerts', es: 'Alertas' },
+  sfxRetro: { pt: 'Retrô', en: 'Retro', es: 'Retro' },
 };
 
 const DRAW_SWATCHES = [
@@ -235,6 +447,8 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   const importPickedFiles = useEditorStore((s) => s.importPickedFiles);
   const createDemoClip = useEditorStore((s) => s.createDemoClip);
   const addAssetToTimeline = useEditorStore((s) => s.addAssetToTimeline);
+  const addAssetsSequenceToTimeline = useEditorStore((s) => s.addAssetsSequenceToTimeline);
+  const [selectedMediaIds, setSelectedMediaIds] = useState<string[]>([]);
   const addTextClip = useEditorStore((s) => s.addTextClip);
   const addSubtitleClip = useEditorStore((s) => s.addSubtitleClip);
   const addStickerClip = useEditorStore((s) => s.addStickerClip);
@@ -286,6 +500,9 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   const [shapeFill, setShapeFill] = useState('rgba(56,189,248,0.22)');
   const [shapeFillTransparent, setShapeFillTransparent] = useState(false);
   const [shapeWidth, setShapeWidth] = useState(4);
+  const [keycapCombo, setKeycapCombo] = useState('Ctrl+Shift+S');
+  const [keycapTheme, setKeycapTheme] = useState<KeycapTheme>('dark-mech');
+  const [buttonLabel, setButtonLabel] = useState('Exportar');
 
   const [filterCat, setFilterCat] = useState<'all' | ColorFilterPreset['category']>('all');
   const [vfxCat, setVfxCat] = useState<'all' | VfxCategory>('all');
@@ -534,16 +751,17 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
     toast(`${preset.name[lang]} · ${tl('appliedTo')} ${targetVisualClip.name}`, 'ok');
   };
 
-  const handlePreviewSfx = async (sfxId: string) => {
+  const handlePreviewSfx = async (sfxId: string, durationSec?: number) => {
     setPlayingSfxId(sfxId);
     try {
       await playSfx(sfxId, 0.85);
     } catch {
       /* ignore */
     }
+    const holdMs = Math.min(3400, Math.max(650, Math.round((durationSec ?? 0.65) * 1000)));
     setTimeout(() => {
       setPlayingSfxId((curr) => (curr === sfxId ? null : curr));
-    }, 650);
+    }, holdMs);
   };
 
   const handleAddSfx = async (sfxId: string, name: string) => {
@@ -774,13 +992,61 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                 />
               </div>
 
-              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginBottom: 10 }}>
+              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginBottom: 8 }}>
                 {(['all', 'video', 'image', 'audio'] as const).map((k) => (
                   <button key={k} style={pillStyle(mediaFilter === k)} onClick={() => setMediaFilter(k)}>
                     {t(`media.${k}`)}
                   </button>
                 ))}
               </div>
+
+              {/* Multi-Select & Sequence to Timeline Bar */}
+              {filteredAssets.length > 0 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 5,
+                    marginBottom: 8,
+                    padding: '6px 8px',
+                    borderRadius: 8,
+                    background: 'var(--bg-elev)',
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="btn sm"
+                    style={{ fontSize: 10.5, padding: '4px 7px' }}
+                    onClick={() => {
+                      if (selectedMediaIds.length === filteredAssets.length) {
+                        setSelectedMediaIds([]);
+                      } else {
+                        setSelectedMediaIds(filteredAssets.map((a) => a.id));
+                      }
+                    }}
+                  >
+                    {selectedMediaIds.length === filteredAssets.length ? 'Limpar seleção' : `Selecionar tudo (${filteredAssets.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    style={{ flex: 1, fontSize: 10.5, padding: '4px 8px' }}
+                    onClick={() => {
+                      const ids = selectedMediaIds.length > 0 ? selectedMediaIds : filteredAssets.map((a) => a.id);
+                      const added = addAssetsSequenceToTimeline(ids);
+                      setSelectedMediaIds([]);
+                      toast(`${added} mídia(s) adicionada(s) em sequência na linha do tempo!`, 'ok');
+                    }}
+                  >
+                    <Plus size={11} />
+                    {selectedMediaIds.length > 0
+                      ? `Sequência na Timeline (${selectedMediaIds.length})`
+                      : `Todas em Sequência (${filteredAssets.length})`}
+                  </button>
+                </div>
+              )}
 
               {filteredAssets.length === 0 ? (
                 <div
@@ -799,16 +1065,44 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                 </div>
               ) : (
                 <div className="card-grid-2">
-                  {filteredAssets.map((asset) => (
-                    <div key={asset.id} className="fx-card">
+                  {filteredAssets.map((asset) => {
+                    const isPicked = selectedMediaIds.includes(asset.id);
+                    const togglePick = (ev: React.MouseEvent) => {
+                      ev.stopPropagation();
+                      setSelectedMediaIds((prev) =>
+                        prev.includes(asset.id) ? prev.filter((id) => id !== asset.id) : [...prev, asset.id],
+                      );
+                    };
+                    return (
+                    <div key={asset.id} className={`fx-card ${isPicked ? 'active' : ''}`}>
                       <div
                         className="fx-thumb"
                         style={{ cursor: 'pointer' }}
-                        onClick={() => {
-                          addAssetToTimeline(asset.id);
-                          toast(t('toast.clipAdded'), 'ok');
-                        }}
+                        onClick={togglePick}
                       >
+                        <button
+                          type="button"
+                          onClick={togglePick}
+                          title="Selecionar para sequência"
+                          style={{
+                            position: 'absolute',
+                            top: 5,
+                            left: 5,
+                            width: 20,
+                            height: 20,
+                            borderRadius: 6,
+                            background: isPicked ? 'var(--gold)' : 'rgba(8,12,24,0.72)',
+                            color: isPicked ? '#0b0e13' : '#fff',
+                            border: '1.5px solid rgba(255,255,255,0.55)',
+                            fontSize: 11,
+                            fontWeight: 800,
+                            display: 'grid',
+                            placeItems: 'center',
+                            zIndex: 5,
+                          }}
+                        >
+                          {isPicked ? selectedMediaIds.indexOf(asset.id) + 1 : ''}
+                        </button>
                         {asset.thumbnail ? (
                           <img
                             src={asset.thumbnail}
@@ -893,7 +1187,8 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                         </button>
                       </div>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               )}
             </div>
@@ -1479,115 +1774,434 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
           )}
 
           {/* ===================== 7. SHAPES ===================== */}
-          {effectiveTab === 'shapes' && (
-            <div>
-              {/* Shape Customizer */}
-              <div className="prop-group" style={{ marginBottom: 10 }}>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  <label style={{ fontSize: 10.5, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    {t('shapes.strokeColor')}
-                    <input
-                      type="color"
-                      value={shapeStroke}
-                      onChange={(e) => setShapeStroke(e.target.value)}
-                      style={{ width: '100%', height: 26, borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', cursor: 'pointer' }}
-                    />
-                  </label>
-                  <label style={{ fontSize: 10.5, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    {t('shapes.fillColor')}
-                    <div style={{ display: 'flex', gap: 4 }}>
-                      <input
-                        type="color"
-                        value={shapeFill.startsWith('#') ? shapeFill : '#38bdf8'}
-                        onChange={(e) => {
-                          setShapeFillTransparent(false);
-                          setShapeFill(e.target.value);
-                        }}
-                        style={{ flex: 1, height: 26, borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', cursor: 'pointer' }}
-                      />
-                      <button
-                        className="icon-btn"
-                        style={{
-                          width: 26,
-                          height: 26,
-                          fontSize: 10,
-                          borderColor: shapeFillTransparent ? 'var(--accent)' : undefined,
-                        }}
-                        onClick={() => setShapeFillTransparent((v) => !v)}
-                        title={tl('transparent')}
-                      >
-                        ∅
-                      </button>
-                    </div>
-                  </label>
+          {effectiveTab === 'shapes' && (() => {
+            const keycapPreset = SHAPE_PRESETS.find((s) => s.id === 'keycap-combo');
+            const buttonPreset = SHAPE_PRESETS.find((s) => s.id === 'button-click');
+            const mousePresets = MOUSE_SHAPE_IDS.map((id) =>
+              SHAPE_PRESETS.find((s) => s.id === id),
+            ).filter((s): s is (typeof SHAPE_PRESETS)[number] => Boolean(s));
+            const classicShapes = SHAPE_PRESETS.filter((s) => s.category !== 'tutorial');
+            const keycapTokens = parseKeycapTokens(keycapCombo);
+            const activeKeycapThemeMeta =
+              KEYCAP_THEME_META.find((tm) => tm.id === keycapTheme) ?? KEYCAP_THEME_META[0];
+            const tileStyle = getKeycapTileStyle(keycapTheme);
+
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {/* === SECTION 1: Mouse, Cliques & Teclas de Atalho === */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 11,
+                    fontWeight: 800,
+                    textTransform: 'uppercase',
+                    letterSpacing: 0.5,
+                    color: 'var(--accent)',
+                    padding: '2px 2px 0',
+                  }}
+                >
+                  <Keyboard size={13} />
+                  <span>{tl('tutorialSectionTitle')}</span>
                 </div>
 
-                <div className="slider-row">
-                  <div className="slider-head">
-                    <span>{t('shapes.strokeWidth')}</span>
-                    <span>{shapeWidth}px</span>
+                {/* 1A. Construtor de Teclas Combinadas (keycap-combo) */}
+                <div className="prop-group">
+                  <div className="prop-group-title">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Keyboard size={12} style={{ color: 'var(--accent)' }} />
+                      {tl('keycapBuilderTitle')}
+                    </span>
+                    <span style={{ fontSize: 10, color: 'var(--gold)', fontWeight: 800 }}>3D</span>
                   </div>
-                  <input
-                    type="range"
-                    min={1}
-                    max={12}
-                    value={shapeWidth}
-                    onChange={(e) => setShapeWidth(Number(e.target.value))}
-                  />
-                </div>
-              </div>
 
-              {/* 10 Vector Shape Cards */}
-              <div className="card-grid-2">
-                {SHAPE_PRESETS.map((sh) => {
-                  const effectiveFill = shapeFillTransparent
-                    ? 'transparent'
-                    : sh.id === 'arrow' || sh.id === 'curved-arrow' || sh.id === 'highlight-frame'
-                    ? 'transparent'
-                    : shapeFill;
-                  return (
-                    <button
-                      key={sh.id}
-                      className="fx-card"
-                      onClick={() => {
-                        const stylePatch: Partial<ShapeStyleConfig> = {
-                          ...sh.defaultConfig,
-                          strokeColor: shapeStroke,
-                          fillColor: shapeFillTransparent ? 'transparent' : effectiveFill,
-                          strokeWidth: shapeWidth,
-                        };
-                        addShapeClip(sh.id, stylePatch, playhead);
-                        toast(`${sh.name[lang]} · ${t('toast.clipAdded')}`, 'ok');
+                  {/* Live 3D Visual Keycap Preview */}
+                  <div
+                    style={{
+                      minHeight: 68,
+                      padding: '12px 10px',
+                      borderRadius: 10,
+                      background:
+                        keycapTheme === 'apple-light'
+                          ? 'radial-gradient(circle at 50% 35%, #334155, #0f172a 85%)'
+                          : keycapTheme === 'neon-cyber'
+                          ? 'radial-gradient(circle at 50% 50%, rgba(34,211,238,0.18), #040712 85%)'
+                          : 'radial-gradient(circle at 50% 30%, rgba(99,102,241,0.18), #070b14 85%)',
+                      border: '1px solid var(--border)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexWrap: 'wrap',
+                      gap: 6,
+                    }}
+                  >
+                    {keycapTokens.map((tok, idx) => (
+                      <React.Fragment key={`${tok}-${idx}`}>
+                        {idx > 0 && (
+                          <span
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 800,
+                              color: keycapTheme === 'neon-cyber' ? '#22d3ee' : 'rgba(226,232,240,0.7)',
+                            }}
+                          >
+                            +
+                          </span>
+                        )}
+                        <span
+                          style={{
+                            ...tileStyle,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            minWidth: tok.length > 2 ? 40 : 32,
+                            height: 32,
+                            padding: '0 10px',
+                            borderRadius: 7,
+                            fontFamily: 'JetBrains Mono, Inter, monospace',
+                            fontSize: 12,
+                            fontWeight: 800,
+                            letterSpacing: 0.3,
+                            transform: 'translateY(-1px)',
+                          }}
+                        >
+                          {tok}
+                        </span>
+                      </React.Fragment>
+                    ))}
+                  </div>
+
+                  {/* Editable Combo Input */}
+                  <input
+                    className="input"
+                    style={{ padding: '6px 9px', fontSize: 12, fontFamily: 'JetBrains Mono, monospace', fontWeight: 700 }}
+                    value={keycapCombo}
+                    onChange={(e) => setKeycapCombo(e.target.value)}
+                    placeholder={tl('keycapPlaceholder')}
+                  />
+
+                  {/* Quick Combo Pills (12 KEYCAP_COMBO_PRESETS) */}
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    {KEYCAP_COMBO_PRESETS.map((kp) => (
+                      <button
+                        key={kp.id}
+                        type="button"
+                        style={{
+                          ...pillStyle(keycapCombo.trim().toLowerCase() === kp.combo.toLowerCase()),
+                          fontFamily: 'JetBrains Mono, monospace',
+                          fontSize: 10,
+                          padding: '3px 7px',
+                        }}
+                        title={kp.label[lang]}
+                        onClick={() => setKeycapCombo(kp.combo)}
+                      >
+                        {kp.combo}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* 4 Keycap Theme Buttons */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                    {KEYCAP_THEME_META.map((tm) => {
+                      const active = keycapTheme === tm.id;
+                      return (
+                        <button
+                          key={tm.id}
+                          type="button"
+                          className={`btn sm ${active ? 'primary' : ''}`}
+                          style={{ justifyContent: 'center', fontSize: 10.5 }}
+                          onClick={() => setKeycapTheme(tm.id)}
+                        >
+                          {tm.label[lang]}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Insert Keycaps CTA */}
+                  <button
+                    type="button"
+                    className="btn sm primary block"
+                    onClick={() => {
+                      const cleanLabel = keycapCombo.trim() || 'Ctrl+C';
+                      addShapeClip(
+                        'keycap-combo',
+                        {
+                          ...(keycapPreset?.defaultConfig ?? {}),
+                          label: cleanLabel,
+                          keycapTheme,
+                          strokeColor: activeKeycapThemeMeta.strokeColor,
+                          fillColor: activeKeycapThemeMeta.fillColor,
+                        },
+                        playhead,
+                      );
+                      toast(`${cleanLabel} · ${t('toast.clipAdded')}`, 'ok');
+                    }}
+                  >
+                    {tl('insertKeycaps')}
+                  </button>
+                </div>
+
+                {/* 1B. Construtor de Clique em Botão (button-click) */}
+                <div className="prop-group">
+                  <div className="prop-group-title">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <MousePointerClick size={12} style={{ color: 'var(--accent)' }} />
+                      {tl('buttonBuilderTitle')}
+                    </span>
+                  </div>
+
+                  {/* Live Animated Button Click Preview */}
+                  <div
+                    style={{
+                      position: 'relative',
+                      height: 58,
+                      borderRadius: 10,
+                      background: 'radial-gradient(circle at 50% 50%, rgba(37,99,235,0.16), #070b14 85%)',
+                      border: '1px solid var(--border)',
+                      display: 'grid',
+                      placeItems: 'center',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div
+                      style={{
+                        position: 'relative',
+                        padding: '6px 18px',
+                        borderRadius: 9,
+                        background: 'linear-gradient(135deg, #2563eb, #38bdf8)',
+                        color: '#ffffff',
+                        fontWeight: 800,
+                        fontSize: 12,
+                        boxShadow: '0 4px 14px rgba(37,99,235,0.45)',
                       }}
                     >
-                      <div
-                        className="fx-thumb"
-                        style={{
-                          display: 'grid',
-                          placeItems: 'center',
-                          background: 'radial-gradient(circle at 50% 50%, rgba(56,189,248,0.12), #0a0f1d 80%)',
+                      {buttonLabel.trim() || 'Exportar'}
+                      <svg
+                        viewBox="0 0 48 48"
+                        width="28"
+                        height="28"
+                        style={{ position: 'absolute', right: -12, bottom: -13, pointerEvents: 'none' }}
+                      >
+                        <circle cx="14" cy="14" r="5" fill="none" stroke="#fde047" strokeWidth="2.2">
+                          <animate attributeName="r" values="4;14" dur="1.3s" repeatCount="indefinite" />
+                          <animate attributeName="opacity" values="0.95;0" dur="1.3s" repeatCount="indefinite" />
+                        </circle>
+                        <path
+                          d="M 14 14 L 14 38 L 21 31 L 26 41 L 30 39 L 25 29 L 34 29 Z"
+                          fill="#ffffff"
+                          stroke="#0f172a"
+                          strokeWidth="2.2"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </div>
+                  </div>
+
+                  <input
+                    className="input"
+                    style={{ padding: '6px 9px', fontSize: 12 }}
+                    value={buttonLabel}
+                    onChange={(e) => setButtonLabel(e.target.value)}
+                    placeholder={tl('buttonPlaceholder')}
+                  />
+
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    {BUTTON_QUICK_LABELS.map((lbl) => (
+                      <button
+                        key={lbl}
+                        type="button"
+                        style={pillStyle(buttonLabel.trim() === lbl)}
+                        onClick={() => setButtonLabel(lbl)}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn sm primary block"
+                    onClick={() => {
+                      const cleanLabel = buttonLabel.trim() || 'Exportar';
+                      addShapeClip(
+                        'button-click',
+                        {
+                          ...(buttonPreset?.defaultConfig ?? {}),
+                          label: cleanLabel,
+                          clickRipple: true,
+                        },
+                        playhead,
+                      );
+                      toast(`${cleanLabel} · ${t('toast.clipAdded')}`, 'ok');
+                    }}
+                  >
+                    {tl('insertButton')}
+                  </button>
+                </div>
+
+                {/* 1C. Ponteiros e Cliques de Mouse */}
+                <div className="prop-group">
+                  <div className="prop-group-title">
+                    <span>{tl('mousePointersTitle')}</span>
+                    <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>{mousePresets.length}</span>
+                  </div>
+                  <div className="card-grid-2">
+                    {mousePresets.map((sh) => (
+                      <button
+                        key={sh.id}
+                        type="button"
+                        className="fx-card"
+                        onClick={() => {
+                          addShapeClip(sh.id, { ...sh.defaultConfig }, playhead);
+                          toast(`${sh.name[lang]} · ${t('toast.clipAdded')}`, 'ok');
                         }}
                       >
-                        <svg viewBox="0 0 100 100" width="66" height="54">
-                          <path
-                            d={sh.svgPreview}
-                            fill={effectiveFill}
-                            stroke={shapeStroke}
-                            strokeWidth={shapeWidth}
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
+                        <div
+                          className="fx-thumb"
+                          style={{
+                            display: 'grid',
+                            placeItems: 'center',
+                            background: 'radial-gradient(circle at 50% 50%, rgba(56,189,248,0.14), #0a0f1d 80%)',
+                          }}
+                        >
+                          {renderMouseCardSvg(sh.id, sh.defaultConfig.strokeColor)}
+                        </div>
+                        <div className="fx-label">
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{sh.name[lang]}</span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* === SECTION 2: Classic 10 Geometric Shapes === */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 11,
+                    fontWeight: 800,
+                    textTransform: 'uppercase',
+                    letterSpacing: 0.5,
+                    color: 'var(--text-muted)',
+                    padding: '4px 2px 0',
+                  }}
+                >
+                  <Shapes size={13} />
+                  <span>{tl('geometricShapesTitle')}</span>
+                </div>
+
+                {/* Shape Customizer */}
+                <div className="prop-group">
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <label style={{ fontSize: 10.5, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 3 }}>
+                      {t('shapes.strokeColor')}
+                      <input
+                        type="color"
+                        value={shapeStroke}
+                        onChange={(e) => setShapeStroke(e.target.value)}
+                        style={{ width: '100%', height: 26, borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', cursor: 'pointer' }}
+                      />
+                    </label>
+                    <label style={{ fontSize: 10.5, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 3 }}>
+                      {t('shapes.fillColor')}
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <input
+                          type="color"
+                          value={shapeFill.startsWith('#') ? shapeFill : '#38bdf8'}
+                          onChange={(e) => {
+                            setShapeFillTransparent(false);
+                            setShapeFill(e.target.value);
+                          }}
+                          style={{ flex: 1, height: 26, borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', cursor: 'pointer' }}
+                        />
+                        <button
+                          className="icon-btn"
+                          style={{
+                            width: 26,
+                            height: 26,
+                            fontSize: 10,
+                            borderColor: shapeFillTransparent ? 'var(--accent)' : undefined,
+                          }}
+                          onClick={() => setShapeFillTransparent((v) => !v)}
+                          title={tl('transparent')}
+                        >
+                          ∅
+                        </button>
                       </div>
-                      <div className="fx-label">
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{sh.name[lang]}</span>
-                      </div>
-                    </button>
-                  );
-                })}
+                    </label>
+                  </div>
+
+                  <div className="slider-row">
+                    <div className="slider-head">
+                      <span>{t('shapes.strokeWidth')}</span>
+                      <span>{shapeWidth}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={12}
+                      value={shapeWidth}
+                      onChange={(e) => setShapeWidth(Number(e.target.value))}
+                    />
+                  </div>
+                </div>
+
+                {/* 10 Classic Vector Shape Cards */}
+                <div className="card-grid-2">
+                  {classicShapes.map((sh) => {
+                    const effectiveFill = shapeFillTransparent
+                      ? 'transparent'
+                      : sh.id === 'arrow' || sh.id === 'curved-arrow' || sh.id === 'highlight-frame'
+                      ? 'transparent'
+                      : shapeFill;
+                    return (
+                      <button
+                        key={sh.id}
+                        className="fx-card"
+                        onClick={() => {
+                          const stylePatch: Partial<ShapeStyleConfig> = {
+                            ...sh.defaultConfig,
+                            strokeColor: shapeStroke,
+                            fillColor: shapeFillTransparent ? 'transparent' : effectiveFill,
+                            strokeWidth: shapeWidth,
+                          };
+                          addShapeClip(sh.id, stylePatch, playhead);
+                          toast(`${sh.name[lang]} · ${t('toast.clipAdded')}`, 'ok');
+                        }}
+                      >
+                        <div
+                          className="fx-thumb"
+                          style={{
+                            display: 'grid',
+                            placeItems: 'center',
+                            background: 'radial-gradient(circle at 50% 50%, rgba(56,189,248,0.12), #0a0f1d 80%)',
+                          }}
+                        >
+                          <svg viewBox="0 0 100 100" width="66" height="54">
+                            <path
+                              d={sh.svgPreview}
+                              fill={effectiveFill}
+                              stroke={shapeStroke}
+                              strokeWidth={shapeWidth}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        </div>
+                        <div className="fx-label">
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{sh.name[lang]}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* ===================== 8. ON-SCREEN DRAWING ===================== */}
           {effectiveTab === 'draw' && (
@@ -1880,26 +2494,33 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                   onChange={(e) => setSfxQuery(e.target.value)}
                   placeholder={t('sfx.search')}
                 />
+                <span style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 700, flexShrink: 0 }}>
+                  {filteredSfx.length}/{SFX_PRESETS.length}
+                </span>
               </div>
 
               <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 10 }}>
                 {(
                   [
-                    ['all', 'sfx.catAll'],
-                    ['transition', 'sfx.catTransition'],
-                    ['ui', 'sfx.catUi'],
-                    ['cinematic', 'sfx.catCinematic'],
-                    ['alert', 'sfx.catAlert'],
-                    ['retro', 'sfx.catRetro'],
+                    ['all', 'sfxAll'],
+                    ['transition', 'sfxTransition'],
+                    ['ui', 'sfxUi'],
+                    ['cartoon', 'sfxCartoon'],
+                    ['horror', 'sfxHorror'],
+                    ['sports', 'sfxSports'],
+                    ['nature', 'sfxNature'],
+                    ['cinematic', 'sfxCinematic'],
+                    ['alert', 'sfxAlert'],
+                    ['retro', 'sfxRetro'],
                   ] as const
-                ).map(([cat, key]) => (
+                ).map(([cat, labelKey]) => (
                   <button key={cat} style={pillStyle(sfxCat === cat)} onClick={() => setSfxCat(cat)}>
-                    {t(key)}
+                    {tl(labelKey)}
                   </button>
                 ))}
               </div>
 
-              {/* 16 Procedural SFX Cards */}
+              {/* Procedural SFX & Soundscapes Cards */}
               <div>
                 {filteredSfx.map((sfx) => {
                   const SfxIcon = getLucideIcon(sfx.icon);
@@ -1913,7 +2534,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                       <button
                         className={`icon-btn ${isPlaying ? 'active' : ''}`}
                         style={{ width: 28, height: 28, flexShrink: 0 }}
-                        onClick={() => handlePreviewSfx(sfx.id)}
+                        onClick={() => handlePreviewSfx(sfx.id, sfx.duration)}
                         title={t('sfx.preview')}
                       >
                         <Play size={12} fill={isPlaying ? 'currentColor' : 'none'} />

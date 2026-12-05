@@ -1,57 +1,131 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- GCP-Video Editor — ícone premium da série GCP: claquete/película cinematográfica marfim com selo dourado de play & corte sobre fundo esmeralda-petróleo profundo -->
+  <!-- GCP-Video Editor — ícone premium hardware de cinema: grafite anodizado carbono, visor cinematográfico aço-âmbar, agulha dourada de precisão e prisma Play vermelho-cinema -->
   <defs>
-    <linearGradient id="gcpv-bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#124e52"/>
-      <stop offset="0.52" stop-color="#0d3b46"/>
-      <stop offset="1" stop-color="#092634"/>
+    <!-- Corpo grafite carbono anodizado (estilo câmera de cinema RED / Leica) -->
+    <linearGradient id="bg-carbon" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#272e3a"/>
+      <stop offset="0.48" stop-color="#151921"/>
+      <stop offset="1" stop-color="#0b0e13"/>
     </linearGradient>
-    <linearGradient id="gcpv-gold" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#ffd166"/>
-      <stop offset="1" stop-color="#e89d24"/>
+    <!-- Reflexo metálico sutil superior -->
+    <radialGradient id="metal-sheen" cx="0.26" cy="0.14" r="0.65">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.14"/>
+      <stop offset="0.55" stop-color="#94a3b8" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#0b0e13" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Borda metálica biselada -->
+    <linearGradient id="bevel-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="0.5" stop-color="#64748b" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#f59e0b" stop-opacity="0.22"/>
     </linearGradient>
-    <linearGradient id="gcpv-screen" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#19666b"/>
-      <stop offset="1" stop-color="#0e3a44"/>
+    <!-- Moldura interna do monitor de edição -->
+    <linearGradient id="monitor-body" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#232934"/>
+      <stop offset="1" stop-color="#11151c"/>
     </linearGradient>
-    <filter id="gcpv-shadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#02141a" flood-opacity=".48"/>
+    <!-- Tela de prévia cinematográfica (azul aço + horizonte âmbar Kodak) -->
+    <linearGradient id="cinema-frame" x1="0" y1="0" x2="0.95" y2="1">
+      <stop offset="0" stop-color="#1d4ed8"/>
+      <stop offset="0.52" stop-color="#0f766e"/>
+      <stop offset="1" stop-color="#d97706"/>
+    </linearGradient>
+    <!-- Clipes da linha do tempo -->
+    <linearGradient id="clip-sky" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="clip-amber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#f59e0b"/>
+      <stop offset="1" stop-color="#ea580c"/>
+    </linearGradient>
+    <!-- Selo Play vermelho-cinema escultural -->
+    <linearGradient id="crimson-play" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#fb3b52"/>
+      <stop offset="0.55" stop-color="#e11d48"/>
+      <stop offset="1" stop-color="#9f1239"/>
+    </linearGradient>
+    <linearGradient id="glass-top" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="0.55" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="gold-blade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fde68a"/>
+      <stop offset="1" stop-color="#f59e0b"/>
+    </linearGradient>
+    <filter id="drop-monitor" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="24" stdDeviation="24" flood-color="#000000" flood-opacity="0.68"/>
     </filter>
-    <filter id="gcpv-badge" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#02141a" flood-opacity=".45"/>
+    <filter id="drop-crimson" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#000000" flood-opacity="0.62"/>
+    </filter>
+    <filter id="glow-gold" x="-60%" y="-20%" width="220%" height="140%">
+      <feDropShadow dx="0" dy="0" stdDeviation="9" flood-color="#f59e0b" flood-opacity="0.72"/>
     </filter>
   </defs>
-  <!-- Fundo squircle da série GCP -->
-  <rect x="40" y="40" width="944" height="944" rx="212" fill="url(#gcpv-bg)"/>
-  <rect x="44" y="44" width="936" height="936" rx="208" fill="none" stroke="#ffffff" stroke-opacity=".09" stroke-width="6"/>
-  <!-- Quadro de cinema / película marfim -->
-  <g filter="url(#gcpv-shadow)">
-    <rect x="190" y="210" width="540" height="520" rx="64" fill="#fbf6ea"/>
-    <!-- Barra superior estilo claquete -->
-    <path d="M190 274 Q190 210 254 210 H666 Q730 210 730 274 V324 H190 Z" fill="#0f474d"/>
-    <!-- Listras diagonais da claquete -->
-    <g fill="#fbf6ea" opacity=".9">
-      <polygon points="248,210 302,210 264,324 210,324"/>
-      <polygon points="354,210 408,210 370,324 316,324"/>
-      <polygon points="460,210 514,210 476,324 422,324"/>
-      <polygon points="566,210 620,210 582,324 528,324"/>
+
+  <!-- Base squircle grafite anodizado -->
+  <rect x="40" y="40" width="944" height="944" rx="216" fill="url(#bg-carbon)"/>
+  <rect x="40" y="40" width="944" height="944" rx="216" fill="url(#metal-sheen)"/>
+  <rect x="45" y="45" width="934" height="934" rx="211" fill="none" stroke="url(#bevel-rim)" stroke-width="8"/>
+
+  <!-- Monitor de estúdio de edição -->
+  <g filter="url(#drop-monitor)">
+    <rect x="148" y="172" width="664" height="584" rx="72" fill="url(#monitor-body)"/>
+    <rect x="151" y="175" width="658" height="578" rx="69" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="5"/>
+
+    <!-- Perfurações de película 35mm à esquerda -->
+    <g fill="#ffffff" opacity="0.18">
+      <rect x="180" y="226" width="22" height="36" rx="8"/>
+      <rect x="180" y="290" width="22" height="36" rx="8"/>
+      <rect x="180" y="354" width="22" height="36" rx="8"/>
+      <rect x="180" y="418" width="22" height="36" rx="8"/>
+      <rect x="180" y="482" width="22" height="36" rx="8"/>
     </g>
-    <!-- Área de tela do editor -->
-    <rect x="234" y="362" width="452" height="218" rx="28" fill="url(#gcpv-screen)"/>
-    <!-- Montanhas/ondas cinematográficas dentro do frame -->
-    <path d="M234 540 L340 446 L422 512 L506 432 L686 560 V580 H234 Z" fill="#2cc2b3" opacity=".32"/>
-    <circle cx="320" cy="422" r="24" fill="#ffd166" opacity=".88"/>
-    <!-- Mini timeline na base do quadro -->
-    <rect x="234" y="610" width="184" height="34" rx="12" fill="#0f474d" opacity=".85"/>
-    <rect x="434" y="610" width="142" height="34" rx="12" fill="#2cc2b3"/>
-    <rect x="234" y="658" width="268" height="24" rx="10" fill="#0f474d" opacity=".28"/>
-    <!-- Agulha de corte (playhead) -->
-    <rect x="421" y="594" width="10" height="96" rx="5" fill="#e89d24"/>
-    <polygon points="410,594 442,594 426,614" fill="#e89d24"/>
+
+    <!-- Visor cinematográfico -->
+    <rect x="228" y="218" width="538" height="312" rx="40" fill="url(#cinema-frame)"/>
+    <path d="M228 258 Q228 218 268 218 H532 L364 530 H268 Q228 530 228 490 Z" fill="#ffffff" opacity="0.09"/>
+    <!-- Sol quente Kodak -->
+    <circle cx="352" cy="316" r="56" fill="#fde68a" opacity="0.22"/>
+    <circle cx="352" cy="316" r="34" fill="#fef08a"/>
+    <!-- Montanhas escuras de contraste -->
+    <path d="M228 466 L362 356 L470 434 L594 330 L766 462 V490 Q766 530 726 530 H268 Q228 530 228 490 Z" fill="#0f172a" opacity="0.72"/>
+    <path d="M228 492 L414 402 L556 476 L766 410 V490 Q766 530 726 530 H268 Q228 530 228 490 Z" fill="#090d16" opacity="0.9"/>
+    <rect x="230" y="220" width="534" height="308" rx="38" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="4"/>
+
+    <!-- Faixas da timeline -->
+    <rect x="228" y="566" width="230" height="54" rx="18" fill="url(#clip-sky)"/>
+    <rect x="476" y="566" width="224" height="54" rx="18" fill="url(#clip-amber)"/>
+    <!-- Trilha de áudio com forma de onda -->
+    <rect x="228" y="638" width="388" height="44" rx="15" fill="#ffffff" opacity="0.09"/>
+    <g fill="#cbd5e1" opacity="0.78">
+      <rect x="256" y="654" width="10" height="12" rx="5"/>
+      <rect x="278" y="647" width="10" height="26" rx="5"/>
+      <rect x="300" y="651" width="10" height="18" rx="5"/>
+      <rect x="322" y="644" width="10" height="32" rx="5"/>
+      <rect x="344" y="650" width="10" height="20" rx="5"/>
+      <rect x="366" y="646" width="10" height="28" rx="5"/>
+      <rect x="388" y="653" width="10" height="14" rx="5"/>
+      <rect x="410" y="645" width="10" height="30" rx="5"/>
+      <rect x="432" y="651" width="10" height="18" rx="5"/>
+      <rect x="454" y="648" width="10" height="24" rx="5"/>
+      <rect x="476" y="652" width="10" height="16" rx="5"/>
+      <rect x="498" y="646" width="10" height="28" rx="5"/>
+    </g>
+
+    <!-- Agulha dourada de precisão -->
+    <g filter="url(#glow-gold)">
+      <rect x="462" y="544" width="10" height="156" rx="5" fill="url(#gold-blade)"/>
+      <path d="M446 534 H488 Q492 534 492 539 V550 L467 568 L442 550 V539 Q442 534 446 534 Z" fill="#fde68a"/>
+    </g>
   </g>
-  <!-- Selo dourado GCP com símbolo Play -->
-  <g filter="url(#gcpv-badge)">
-    <rect x="556" y="556" width="308" height="308" rx="82" fill="url(#gcpv-gold)" stroke="#0d3b46" stroke-width="22"/>
-    <path d="M664 636 L786 710 L664 784 Z" fill="#0d3b46" stroke="#0d3b46" stroke-width="18" stroke-linejoin="round"/>
+
+  <!-- Selo 3D vermelho-cinema Play -->
+  <g filter="url(#drop-crimson)">
+    <rect x="564" y="564" width="320" height="320" rx="92" fill="url(#crimson-play)"/>
+    <rect x="572" y="572" width="304" height="144" rx="76" fill="url(#glass-top)"/>
+    <rect x="568" y="568" width="312" height="312" rx="88" fill="none" stroke="#ffffff" stroke-opacity="0.30" stroke-width="6"/>
+    <path d="M684 646 L802 724 L684 802 Z" fill="#ffffff" stroke="#ffffff" stroke-width="20" stroke-linejoin="round"/>
   </g>
 </svg>
