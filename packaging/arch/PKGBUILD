@@ -1,0 +1,47 @@
+# Maintainer: Bruno Albertini | Gestão Cultural Pro <https://www.gestaoculturalpro.com.br>
+pkgname=gcp-video-editor-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Editor de vídeo completo e premium com aceleração de GPU, IA integrada, estúdio de áudio e narração ao vivo"
+arch=('x86_64')
+url="https://github.com/cliqueprojeto/GCP-Video_Editor"
+license=('GPL-3.0-or-later')
+depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'openssl' 'hicolor-icon-theme' 'ffmpeg')
+optdepends=(
+  'polkit: instalar atualizações diretamente pelo próprio aplicativo'
+  'nvidia-utils: aceleração de vídeo por GPU NVIDIA (NVENC)'
+  'libva: aceleração de vídeo por GPU Intel e AMD (VA-API)'
+)
+provides=('gcp-video-editor')
+conflicts=('gcp-video-editor')
+options=('!strip' '!debug')
+source=("gcp-video-editor_${pkgver}_amd64.deb")
+sha256sums=('SKIP')
+
+package() {
+  bsdtar -xf data.tar.* -C "$pkgdir"
+
+  # Garante entrada .desktop com associações MIME completas ("Abrir com GCP-Video Editor")
+  if [ -f "$startdir/gcp-video-editor.desktop" ]; then
+    install -Dm644 "$startdir/gcp-video-editor.desktop" \
+      "$pkgdir/usr/share/applications/gcp-video-editor.desktop"
+  fi
+
+  # Registra tipo MIME .gcpvid para projetos do GCP-Video Editor
+  install -dm755 "$pkgdir/usr/share/mime/packages"
+  cat > "$pkgdir/usr/share/mime/packages/gcp-video-editor.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-gcp-video-project">
+    <comment>GCP-Video Editor Project</comment>
+    <comment xml:lang="pt">Projeto do GCP-Video Editor</comment>
+    <comment xml:lang="pt_BR">Projeto do GCP-Video Editor</comment>
+    <comment xml:lang="es">Proyecto de GCP-Video Editor</comment>
+    <glob pattern="*.gcpvid"/>
+    <icon name="gcp-video-editor"/>
+  </mime-type>
+</mime-info>
+EOF
+
+  chmod -R u=rwX,go=rX "$pkgdir/usr"
+}

@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=GCP-Video Editor
+GenericName=Video Editor
+GenericName[pt]=Editor de Vídeo
+GenericName[pt_BR]=Editor de Vídeo
+GenericName[es]=Editor de Video
+Comment=Complete multiplatform video editor with GPU acceleration, AI Studio, audio studio and live narration
+Comment[pt]=Editor de vídeo completo e premium com aceleração de GPU, IA integrada, estúdio de áudio e narração ao vivo
+Comment[pt_BR]=Editor de vídeo completo e premium com aceleração de GPU, IA integrada, estúdio de áudio e narração ao vivo
+Comment[es]=Editor de video completo con aceleración por GPU, IA integrada, estudio de audio y narración en vivo
+Exec=gcp-video-editor %F
+Icon=gcp-video-editor
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+MimeType=application/x-gcp-video-project;video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/ogg;audio/mpeg;audio/wav;audio/ogg;audio/flac;audio/mp4;image/png;image/jpeg;image/webp;
+StartupWMClass=gcp-video-editor
+StartupNotify=true
+Keywords=video;editor;timeline;ffmpeg;gpu;ia;audio;legendas;narracao;gcp;

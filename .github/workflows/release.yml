@@ -1,0 +1,576 @@
+name: Release — GCP-Video Editor
+# A release é gerada automaticamente ao publicar docs/release-notes/vX.Y.Z.md na main,
+# ao enviar uma tag v*, ou manualmente pela aba Actions (workflow_dispatch).
+on:
+  push:
+    branches: [main]
+    paths: ['docs/release-notes/**', '.github/workflows/release.yml']
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publicar a release ao final (desmarcado = fica como rascunho)
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    name: 1. Preparar rascunho da Release
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.r.outputs.tag }}
+      version: ${{ steps.r.outputs.version }}
+      skip: ${{ steps.r.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Criar ou atualizar rascunho da release
+        id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          else
+            VERSION=$(node -p "require('./package.json').version")
+            TAG="v${VERSION}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          if [ "$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null || true)" = "false" ]; then
+            echo "A versão $TAG já foi publicada; nada a fazer."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          NOTES="docs/release-notes/${TAG}.md"
+          test -f "$NOTES" || NOTES="CHANGELOG.md"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Rascunho $TAG já existe; atualizando notas e substituindo artefatos."
+            gh release edit "$TAG" --title "GCP-Video Editor ${VERSION}" --notes-file "$NOTES"
+          else
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+              --title "GCP-Video Editor ${VERSION}" --notes-file "$NOTES"
+          fi
+
+  build:
+    name: 2. Build Desktop (${{ matrix.id }})
+    needs: draft
+    if: needs.draft.outputs.skip != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: linux, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, bundles: 'deb,rpm' }
+          - { id: windows, runner: windows-2022, target: x86_64-pc-windows-msvc, bundles: nsis }
+          - { id: macos-arm64, runner: macos-15-intel, target: aarch64-apple-darwin, bundles: dmg }
+          - { id: macos-x86_64, runner: macos-15-intel, target: x86_64-apple-darwin, bundles: dmg }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.draft.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.id }}
+
+      - name: Dependências do sistema (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf \
+            rpm \
+            file \
+            desktop-file-utils
+
+      - name: Dependências e testes
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+      - name: Build do aplicativo e instaladores
+        # Nova tentativa em falhas passageiras (ex.: hdiutil "Resource busy" no macOS)
+        run: |
+          for attempt in 1 2 3; do
+            npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} && break
+            test "$attempt" -lt 3 || exit 1
+            echo "::warning::Build falhou (tentativa $attempt); tentando novamente."
+            if [ "$RUNNER_OS" = "macOS" ]; then
+              hdiutil info | awk '/\/dev\/disk/{print $1}' | sort -u | xargs -n1 hdiutil detach -force 2>/dev/null || true
+            fi
+            sleep $((attempt * 20))
+          done
+
+      - name: Nomear instaladores, montar .tar.gz universal Linux e gerar SHA-256
+        run: |
+          R="src-tauri/target/${{ matrix.target }}/release"
+          B="$R/bundle"
+          mkdir -p out
+          case "${{ matrix.id }}" in
+            linux)
+              cp "$(ls $B/deb/*.deb | head -1)" "out/gcp-video-editor_${VERSION}_amd64.deb"
+              cp "$(ls $B/rpm/*.rpm | head -1)" "out/gcp-video-editor-${VERSION}-1.x86_64.rpm"
+
+              # Monta pacote portátil universal (.tar.gz) com instalador 2 cliques
+              STAGE="gcp-video-editor-${VERSION}-linux-x86_64"
+              rm -rf "$STAGE"
+              mkdir -p "$STAGE/icons"
+              cp "$R/gcp-video-editor" "$STAGE/gcp-video-editor"
+              chmod +x "$STAGE/gcp-video-editor"
+              cp packaging/linux/install-linux.sh "$STAGE/install-linux.sh"
+              chmod +x "$STAGE/install-linux.sh"
+              cp packaging/linux/gcp-video-editor.desktop "$STAGE/gcp-video-editor.desktop"
+              cp LICENSE "$STAGE/LICENSE"
+              for ic in 32x32.png 64x64.png 128x128.png 128x128@2x.png icon.png; do
+                [ -f "src-tauri/icons/$ic" ] && cp "src-tauri/icons/$ic" "$STAGE/icons/$ic"
+              done
+              [ -f assets/branding/icon-256.png ] && cp assets/branding/icon-256.png "$STAGE/icons/256x256.png"
+              [ -f assets/branding/logo.svg ] && cp assets/branding/logo.svg "$STAGE/icons/gcp-video-editor.svg"
+              cat > "$STAGE/LEIA-ME.txt" <<'TXT'
+          GCP-Video Editor — Pacote Universal Linux (x86_64)
+          Autor: Bruno Albertini | Gestão Cultural Pro (https://www.gestaoculturalpro.com.br)
+
+          INSTALAÇÃO EM 2 CLIQUES:
+            1. Dê dois cliques em "install-linux.sh" (ou execute ./install-linux.sh no terminal).
+            2. O aplicativo aparecerá no menu do sistema e no menu "Abrir com GCP-Video Editor"
+               do Dolphin, Nautilus e Thunar.
+
+          DESINSTALAÇÃO:
+            Execute: ./install-linux.sh --uninstall
+          TXT
+              tar -czf "out/gcp-video-editor-${VERSION}-linux-x86_64.tar.gz" "$STAGE"
+              rm -rf "$STAGE"
+              ;;
+            windows)
+              cp "$(ls $B/nsis/*-setup.exe | head -1)" "out/GCP-Video-Editor-${VERSION}-Windows-x64-Setup.exe"
+              ;;
+            macos-arm64)
+              cp "$(ls $B/dmg/*.dmg | head -1)" "out/GCP-Video-Editor-${VERSION}-macOS-arm64.dmg"
+              ;;
+            macos-x86_64)
+              cp "$(ls $B/dmg/*.dmg | head -1)" "out/GCP-Video-Editor-${VERSION}-macOS-x86_64.dmg"
+              ;;
+          esac
+
+          cd out
+          for f in *; do
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$f" > "$f.sha256"
+            else
+              shasum -a 256 "$f" > "$f.sha256"
+            fi
+          done
+          ls -la
+
+      - name: Validar instalação do .deb e entrada .desktop (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y "./out/gcp-video-editor_${VERSION}_amd64.deb"
+          test -x /usr/bin/gcp-video-editor
+          desktop-file-validate /usr/share/applications/*.desktop || true
+          sudo apt-get remove -y gcp-video-editor || true
+
+      - name: Enviar artefatos ao rascunho da release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in 1 2 3 4; do
+            gh release upload "${{ needs.draft.outputs.tag }}" --clobber out/* && break
+            test "$attempt" -lt 4
+            sleep $((attempt * 15))
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.id == 'linux'
+        with:
+          name: linux-deb
+          path: out/*.deb
+          retention-days: 3
+
+  arch:
+    name: 3. Pacote BigLinux / Arch Linux (.pkg.tar.zst)
+    needs: [draft, build]
+    if: needs.draft.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.draft.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-deb
+          path: dist
+
+      - name: Gerar gcp-video-editor-bin (.pkg.tar.zst) no Arch Linux oficial
+        run: |
+          docker run --rm -e VERSION="$VERSION" -v "$PWD:/work" archlinux:base-devel bash /work/packaging/arch/build.sh
+          sudo chown -R "$(id -u):$(id -g)" dist
+          cd dist
+          PKG=$(ls gcp-video-editor-bin-*.pkg.tar.zst | head -1)
+          sha256sum "$PKG" > "${PKG}.sha256"
+          ls -la
+
+      - name: Enviar pacote Arch ao rascunho da release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in 1 2 3 4; do
+            gh release upload "${{ needs.draft.outputs.tag }}" --clobber dist/*.pkg.tar.zst dist/*.pkg.tar.zst.sha256 && break
+            test "$attempt" -lt 4
+            sleep $((attempt * 15))
+          done
+
+  android:
+    name: 4. Build Android Universal APK (Assinado)
+    needs: draft
+    if: needs.draft.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.draft.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Configurar SDK e NDK do Android
+        run: |
+          ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          NDK="${ANDROID_NDK_LATEST_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}"
+          test -d "$NDK"
+          echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          echo "$BT" >> "$GITHUB_PATH"
+          echo "NDK: $NDK"
+          echo "build-tools: $BT"
+          ls "$ANDROID_HOME/platforms"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: android
+
+      - name: Dependências e testes
+        run: |
+          npm ci
+          npm test
+
+      - name: Inicializar projeto Android, ícones, MainActivity e AndroidManifest
+        run: |
+          npx tauri android init --ci
+          npx tauri icon assets/branding/icon-1024.png
+
+          # Copia ícones adaptativos sem bordas (#0D3B46)
+          cp -r packaging/android/res/. src-tauri/gen/android/app/src/main/res/
+          for f in $(grep -l 'name="ic_launcher_background"' src-tauri/gen/android/app/src/main/res/values*/*.xml || true); do
+            [ "$(basename "$f")" = ic_launcher_background.xml ] && [ "$(basename "$(dirname "$f")")" = values ] || sed -i '/name="ic_launcher_background"/d' "$f"
+          done
+
+          # Aplica MainActivity.kt nativo com suporte completo a retrato/paisagem, permissões, intents e atualização direta
+          MAIN=$(grep -rl "class MainActivity" src-tauri/gen/android/app/src/main/java | head -1)
+          test -n "$MAIN"
+          cp "$MAIN" /tmp/MainActivity.original.kt
+          cp packaging/android/MainActivity.kt "$MAIN"
+          echo "MAIN=$MAIN" >> "$GITHUB_ENV"
+
+          # Cria file_paths.xml para FileProvider (atualizações APK + captura de câmera + mídia compartilhada)
+          mkdir -p src-tauri/gen/android/app/src/main/res/xml
+          cat > src-tauri/gen/android/app/src/main/res/xml/file_paths.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
+            <cache-path name="cache" path="." />
+            <files-path name="files" path="." />
+            <external-files-path name="my_media" path="." />
+            <external-files-path name="my_images" path="Pictures" />
+            <external-files-path name="my_movies" path="Movies" />
+          </paths>
+          XML
+
+          # Injeta todas as permissões, intents de vídeo/áudio/imagem/.gcpvid, rotação suave e FileProvider no AndroidManifest.xml
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          manifest_path = Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
+          xml = manifest_path.read_text(encoding="utf-8")
+
+          permissions = [
+              ('<uses-permission android:name="android.permission.RECORD_AUDIO" />', "android.permission.RECORD_AUDIO"),
+              ('<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />', "android.permission.MODIFY_AUDIO_SETTINGS"),
+              ('<uses-permission android:name="android.permission.CAMERA" />', "android.permission.CAMERA"),
+              ('<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />', "android.permission.POST_NOTIFICATIONS"),
+              ('<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />', "android.permission.READ_MEDIA_VIDEO"),
+              ('<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />', "android.permission.READ_MEDIA_AUDIO"),
+              ('<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />', "android.permission.READ_MEDIA_IMAGES"),
+              ('<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />', "android.permission.READ_EXTERNAL_STORAGE"),
+              ('<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />', "android.permission.WRITE_EXTERNAL_STORAGE"),
+              ('<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />', "android.permission.REQUEST_INSTALL_PACKAGES"),
+              ('<uses-permission android:name="android.permission.WAKE_LOCK" />', "android.permission.WAKE_LOCK"),
+          ]
+
+          insert_before_app = []
+          for tag, perm in permissions:
+              if perm not in xml:
+                  insert_before_app.append(f"    {tag}")
+
+          if "android.hardware.camera" not in xml:
+              insert_before_app.append('    <uses-feature android:name="android.hardware.camera" android:required="false" />')
+          if "android.hardware.microphone" not in xml:
+              insert_before_app.append('    <uses-feature android:name="android.hardware.microphone" android:required="false" />')
+
+          if "android.media.action.IMAGE_CAPTURE" not in xml:
+              insert_before_app.append(
+                  "    <queries>\n"
+                  '        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>\n'
+                  '        <intent><action android:name="android.media.action.VIDEO_CAPTURE" /></intent>\n'
+                  "    </queries>"
+              )
+
+          if insert_before_app:
+              block = "\n".join(insert_before_app) + "\n    <application"
+              xml = xml.replace("<application", block, 1)
+
+          # Garante singleTask e configChanges completos para alternar retrato <-> paisagem sem perder a linha do tempo
+          def patch_activity_tag(m):
+              tag = m.group(0)
+              if "android:launchMode=" not in tag:
+                  tag = tag.replace("<activity", '<activity android:launchMode="singleTask"', 1)
+              if "android:configChanges=" in tag:
+                  tag = re.sub(
+                      r'android:configChanges="[^"]*"',
+                      'android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"',
+                      tag,
+                  )
+              else:
+                  tag = tag.replace(
+                      "<activity",
+                      '<activity android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"',
+                      1,
+                  )
+              return tag
+
+          xml = re.sub(r'<activity\b[^>]*>', patch_activity_tag, xml, count=1)
+
+          # Injeta intent-filters para ACTION_VIEW, ACTION_SEND e ACTION_SEND_MULTIPLE (vídeos, áudios, imagens e .gcpvid)
+          if "android.intent.action.SEND" not in xml:
+              intent_filters = """
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="content" />
+                          <data android:scheme="file" />
+                          <data android:mimeType="video/*" />
+                          <data android:mimeType="audio/*" />
+                          <data android:mimeType="image/*" />
+                          <data android:mimeType="application/x-gcp-video-project" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:mimeType="video/*" />
+                          <data android:mimeType="audio/*" />
+                          <data android:mimeType="image/*" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND_MULTIPLE" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:mimeType="video/*" />
+                          <data android:mimeType="audio/*" />
+                          <data android:mimeType="image/*" />
+                      </intent-filter>
+                  </activity>"""
+              xml = xml.replace("</activity>", intent_filters, 1)
+
+          # Injeta FileProvider para instalação direta de atualizações e compartilhamento seguro de cache
+          if "fileprovider" not in xml:
+              provider = (
+                  '        <provider\n'
+                  '            android:name="androidx.core.content.FileProvider"\n'
+                  '            android:authorities="${applicationId}.fileprovider"\n'
+                  '            android:exported="false"\n'
+                  '            android:grantUriPermissions="true">\n'
+                  '            <meta-data\n'
+                  '                android:name="android.support.FILE_PROVIDER_PATHS"\n'
+                  '                android:resource="@xml/file_paths" />\n'
+                  '        </provider>\n'
+                  '    </application>'
+              )
+              xml = xml.replace("</application>", provider, 1)
+
+          manifest_path.write_text(xml, encoding="utf-8")
+          print("AndroidManifest.xml atualizado com sucesso:")
+          print(xml)
+          PY
+
+      - name: Compilar APK universal (aarch64, armv7 e x86_64)
+        run: |
+          build() {
+            for attempt in 1 2 3 4; do
+              npx tauri android build --apk --ci --target aarch64 armv7 x86_64 && return 0
+              echo "::warning::Build Android falhou (tentativa $attempt)."
+              sleep $((attempt * 30))
+            done
+            return 1
+          }
+          if ! build; then
+            echo "::warning::Tentando fallback com a atividade Android padrão."
+            cp /tmp/MainActivity.original.kt "$MAIN"
+            build
+          fi
+
+      - name: Alinhar (zipalign) e assinar o APK (apksigner)
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_PASSPHRASE: ${{ secrets.ANDROID_KEY_PASSPHRASE }}
+        run: |
+          APK=$(find src-tauri/gen/android -name "*-release-unsigned.apk" | head -1)
+          if [ -z "$APK" ]; then
+            APK=$(find src-tauri/gen/android -name "*release*.apk" | head -1)
+          fi
+          test -n "$APK"
+          KS_TYPE=""
+
+          if [ -n "$KS_B64" ]; then
+            echo "Assinando APK com keystore dos segredos (ANDROID_KEYSTORE_BASE64)."
+            echo "$KS_B64" | base64 -d > release.jks
+            KEY_ALIAS="${KEY_ALIAS:-gcpvideoeditor}"
+            KEY_PASS="${KEY_PASS:-$KS_PASS}"
+          elif [ -n "$KEY_PASSPHRASE" ] && [ -f packaging/android/release.keystore.enc ]; then
+            echo "Assinando APK com chave permanente criptografada (packaging/android/release.keystore.enc)."
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+              -in packaging/android/release.keystore.enc -out release.jks -pass env:KEY_PASSPHRASE
+            KS_PASS="$KEY_PASSPHRASE"
+            KEY_PASS="$KEY_PASSPHRASE"
+            KEY_ALIAS="gcpvideoeditor"
+            KS_TYPE="--ks-type PKCS12"
+          else
+            echo "::warning::Nenhuma chave permanente configurada nos segredos; gerando keystore de release de fallback para manter o APK sempre assinado. Consulte docs/MOBILE.md."
+            KS_PASS="GcpVideoEditorRelease2026"
+            KEY_PASS="$KS_PASS"
+            KEY_ALIAS="gcpvideoeditor"
+            keytool -genkeypair -v -keystore release.jks -storetype PKCS12 \
+              -storepass "$KS_PASS" -keypass "$KEY_PASS" -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=GCP-Video Editor, OU=Gestao Cultural Pro, O=Bruno Albertini, C=BR"
+            KS_TYPE="--ks-type PKCS12"
+          fi
+
+          mkdir -p out
+          OUT_APK="out/GCP-Video-Editor-${VERSION}-Android.apk"
+          zipalign -p -f 4 "$APK" aligned.apk
+          apksigner sign --v4-signing-enabled false \
+            --ks release.jks $KS_TYPE \
+            --ks-pass "pass:$KS_PASS" \
+            --key-pass "pass:$KEY_PASS" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --out "$OUT_APK" aligned.apk
+
+          apksigner verify --verbose --print-certs "$OUT_APK" | head -n 12
+          rm -f release.jks aligned.apk
+
+          cd out
+          sha256sum "GCP-Video-Editor-${VERSION}-Android.apk" > "GCP-Video-Editor-${VERSION}-Android.apk.sha256"
+          ls -la
+
+      - name: Enviar APK assinado ao rascunho da release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in 1 2 3 4; do
+            gh release upload "${{ needs.draft.outputs.tag }}" --clobber out/* && break
+            test "$attempt" -lt 4
+            sleep $((attempt * 15))
+          done
+
+  publish:
+    name: 5. Verificar Checksums e Publicar Release
+    needs: [draft, build, arch, android]
+    if: needs.draft.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Conferir integridade SHA-256, gerar SHA256SUMS.txt e publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.draft.outputs.tag }}
+          V: ${{ needs.draft.outputs.version }}
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+        run: |
+          mkdir -p release
+          gh release download "$TAG" --dir release --pattern '*'
+          rm -f release/SHA256SUMS.txt
+
+          EXPECTED=(
+            "gcp-video-editor-bin-${V}-1-x86_64.pkg.tar.zst"
+            "gcp-video-editor_${V}_amd64.deb"
+            "gcp-video-editor-${V}-1.x86_64.rpm"
+            "gcp-video-editor-${V}-linux-x86_64.tar.gz"
+            "GCP-Video-Editor-${V}-Android.apk"
+            "GCP-Video-Editor-${V}-Windows-x64-Setup.exe"
+            "GCP-Video-Editor-${V}-macOS-arm64.dmg"
+            "GCP-Video-Editor-${V}-macOS-x86_64.dmg"
+          )
+
+          for f in "${EXPECTED[@]}"; do
+            test -s "release/$f"
+            (cd release && sha256sum -c "$f.sha256")
+          done
+
+          (cd release && sha256sum "${EXPECTED[@]}" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release upload "$TAG" --clobber release/SHA256SUMS.txt
+
+          if [ "$PUBLISH" = "true" ]; then
+            gh release edit "$TAG" --draft=false --latest
+            echo "Release $TAG publicada com sucesso!"
+          else
+            echo "Release $TAG mantida como rascunho (publish=false)."
+          fi

@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- GCP-Video Editor — ícone premium da série GCP: claquete/película cinematográfica marfim com selo dourado de play & corte sobre fundo esmeralda-petróleo profundo -->
+  <defs>
+    <linearGradient id="gcpv-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#124e52"/>
+      <stop offset="0.52" stop-color="#0d3b46"/>
+      <stop offset="1" stop-color="#092634"/>
+    </linearGradient>
+    <linearGradient id="gcpv-gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd166"/>
+      <stop offset="1" stop-color="#e89d24"/>
+    </linearGradient>
+    <linearGradient id="gcpv-screen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#19666b"/>
+      <stop offset="1" stop-color="#0e3a44"/>
+    </linearGradient>
+    <filter id="gcpv-shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#02141a" flood-opacity=".48"/>
+    </filter>
+    <filter id="gcpv-badge" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#02141a" flood-opacity=".45"/>
+    </filter>
+  </defs>
+  <!-- Fundo squircle da série GCP -->
+  <rect x="40" y="40" width="944" height="944" rx="212" fill="url(#gcpv-bg)"/>
+  <rect x="44" y="44" width="936" height="936" rx="208" fill="none" stroke="#ffffff" stroke-opacity=".09" stroke-width="6"/>
+  <!-- Quadro de cinema / película marfim -->
+  <g filter="url(#gcpv-shadow)">
+    <rect x="190" y="210" width="540" height="520" rx="64" fill="#fbf6ea"/>
+    <!-- Barra superior estilo claquete -->
+    <path d="M190 274 Q190 210 254 210 H666 Q730 210 730 274 V324 H190 Z" fill="#0f474d"/>
+    <!-- Listras diagonais da claquete -->
+    <g fill="#fbf6ea" opacity=".9">
+      <polygon points="248,210 302,210 264,324 210,324"/>
+      <polygon points="354,210 408,210 370,324 316,324"/>
+      <polygon points="460,210 514,210 476,324 422,324"/>
+      <polygon points="566,210 620,210 582,324 528,324"/>
+    </g>
+    <!-- Área de tela do editor -->
+    <rect x="234" y="362" width="452" height="218" rx="28" fill="url(#gcpv-screen)"/>
+    <!-- Montanhas/ondas cinematográficas dentro do frame -->
+    <path d="M234 540 L340 446 L422 512 L506 432 L686 560 V580 H234 Z" fill="#2cc2b3" opacity=".32"/>
+    <circle cx="320" cy="422" r="24" fill="#ffd166" opacity=".88"/>
+    <!-- Mini timeline na base do quadro -->
+    <rect x="234" y="610" width="184" height="34" rx="12" fill="#0f474d" opacity=".85"/>
+    <rect x="434" y="610" width="142" height="34" rx="12" fill="#2cc2b3"/>
+    <rect x="234" y="658" width="268" height="24" rx="10" fill="#0f474d" opacity=".28"/>
+    <!-- Agulha de corte (playhead) -->
+    <rect x="421" y="594" width="10" height="96" rx="5" fill="#e89d24"/>
+    <polygon points="410,594 442,594 426,614" fill="#e89d24"/>
+  </g>
+  <!-- Selo dourado GCP com símbolo Play -->
+  <g filter="url(#gcpv-badge)">
+    <rect x="556" y="556" width="308" height="308" rx="82" fill="url(#gcpv-gold)" stroke="#0d3b46" stroke-width="22"/>
+    <path d="M664 636 L786 710 L664 784 Z" fill="#0d3b46" stroke="#0d3b46" stroke-width="18" stroke-linejoin="round"/>
+  </g>
+</svg>

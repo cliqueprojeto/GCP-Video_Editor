@@ -1,0 +1,128 @@
+mod media;
+mod system;
+
+use std::sync::Mutex;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use tauri::Emitter;
+use tauri::Manager;
+
+pub struct LaunchFiles(pub Mutex<Vec<String>>);
+
+/// Retorna e limpa os arquivos passados ao abrir o editor (ex.: "Abrir com" ou GCP-Capture-Studio).
+#[tauri::command]
+fn take_launch_files(state: tauri::State<LaunchFiles>) -> Vec<String> {
+    if let Ok(mut list) = state.0.lock() {
+        std::mem::take(&mut *list)
+    } else {
+        Vec::new()
+    }
+}
+
+fn collect_cli_files() -> Vec<String> {
+    std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with('-'))
+        .filter(|a| std::path::Path::new(a).exists())
+        .map(|a| {
+            std::fs::canonicalize(&a)
+                .unwrap_or_else(|_| std::path::PathBuf::from(&a))
+                .to_string_lossy()
+                .to_string()
+        })
+        .collect()
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // Evita tela em branco em GPUs Wayland/NVIDIA no Linux mantendo aceleração de vídeo na WebView.
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+    }
+
+    let initial_files = collect_cli_files();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_notification::init())
+        .manage(LaunchFiles(Mutex::new(initial_files)))
+        .manage(media::ExportCancel(std::sync::Arc::new(
+            std::sync::atomic::AtomicBool::new(false),
+        )))
+        .setup(|app| {
+            // Linux (WebKitGTK): libera microfone e dispositivos externos de áudio para narração ao vivo.
+            #[cfg(target_os = "linux")]
+            {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.with_webview(|wv| {
+                        use webkit2gtk::glib::object::Cast;
+                        use webkit2gtk::{
+                            PermissionRequestExt, SettingsExt, UserMediaPermissionRequest,
+                            WebViewExt,
+                        };
+                        let view = wv.inner();
+                        if let Some(settings) = WebViewExt::settings(&view) {
+                            settings.set_enable_media_stream(true);
+                            settings.set_enable_webaudio(true);
+                            settings.set_enable_webgl(true);
+                        }
+                        view.connect_permission_request(|_, req| {
+                            if req.downcast_ref::<UserMediaPermissionRequest>().is_some() {
+                                req.allow();
+                                return true;
+                            }
+                            false
+                        });
+                    });
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = app;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            take_launch_files,
+            system::platform_info,
+            system::hardware_info,
+            system::read_text_file,
+            system::write_text_file,
+            system::write_binary_file,
+            system::update_download,
+            system::update_install,
+            media::detect_ffmpeg,
+            media::probe_media,
+            media::extract_waveform,
+            media::generate_proxy,
+            media::export_video,
+            media::cancel_export,
+        ])
+        .build(tauri::generate_context!())
+        .expect("erro ao construir o GCP-Video Editor")
+        .run(|app_handle, event| {
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            if let tauri::RunEvent::Opened { urls } = event {
+                let paths: Vec<String> = urls
+                    .into_iter()
+                    .filter_map(|u| u.to_file_path().ok())
+                    .map(|p| p.to_string_lossy().to_string())
+                    .collect();
+                if !paths.is_empty() {
+                    if let Some(state) = app_handle.try_state::<LaunchFiles>() {
+                        if let Ok(mut list) = state.0.lock() {
+                            list.extend(paths.clone());
+                        }
+                    }
+                    let _ = app_handle.emit("open-files", paths);
+                }
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            {
+                let _ = (app_handle, event);
+            }
+        });
+}
