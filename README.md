@@ -12,7 +12,7 @@
 [![Android](https://img.shields.io/badge/Android-APK%20Assinado%20(Retrato%20%26%20Paisagem)-22c55e?style=for-the-badge)](#-android-celulares-e-tablets)
 [![Windows e macOS](https://img.shields.io/badge/Windows%20%26%20macOS-exe%20%7C%20dmg-6366f1?style=for-the-badge)](#-download-e-instalação)
 
-[⬇️ Download](#-download-e-instalação) · [✨ Recursos](#-recursos) · [⌨️ Atalhos](#%EF%B8%8F-atalhos-de-teclado) · [🖼️ Telas](#%EF%B8%8F-telas) · [🤖 Estúdio IA](#-estúdio-ia-integrado) · [💜 Apoie](#-apoie-o-projeto) · [🇺🇸 English](#-english) · [🇪🇸 Español](#-español)
+[⬇️ Download](#-download-e-instalação) · [🎬 Recursos](#-recursos) · [⌨️ Atalhos](#%EF%B8%8F-atalhos-de-teclado) · [🖼️ Telas](#%EF%B8%8F-telas) · [🤖 Estúdio IA](#-estúdio-ia-integrado) · [💜 Apoie](#-apoie-o-projeto) · [🇺🇸 English](#-english) · [🇪🇸 Español](#-español)
 
 <br />
 
@@ -22,7 +22,7 @@
 
 ---
 
-## ✨ Recursos
+## 🎬 Recursos
 
 O **GCP-Video Editor** combina a leveza intuitiva do **iMovie** com os recursos criativos avançados do **CapCut**, **Descript**, **Clipchamp** e **Drift** — com **prévias animadas ao vivo** em cada transição, filtro, efeito especial, máscara, estilo de texto e efeito sonoro.
 
@@ -31,7 +31,7 @@ O **GCP-Video Editor** combina a leveza intuitiva do **iMovie** com os recursos 
 | ✂️ | **Linha do tempo multipista com agulha precisa** | Pistas ilimitadas de Vídeo (`V`), Sobreposição/Texto (`T`), Legendas (`SUB`), Narração (`VO`) e Áudio (`A`) · corte exato na agulha (`S`), corte *ripple*, recorte pelas bordas, encaixe magnético (*snap*), marcadores, In/Out, Desfazer/Refazer completo (60 níveis), Mutar, Solar, Bloquear e Ocultar por pista |
 | 🔀 | **21 Transições com prévia animada** | Cross Dissolve, Fade para Preto/Branco, Deslizar (4 direções), Cortina/Wipe (4 direções), Zoom In/Out, Whip Pan, Giro, Íris Circular, Glitch Cut, Flash, Blur Dissolve e Queima de Filme — com prévia animada A→B ao vivo e duração configurável na entrada e na saída |
 | 🎨 | **24 Filtros Cinematográficos + Color Grading** | Teal & Orange, Kodak Gold, Noir P&B, Cyberpunk Neon, Hora Dourada, Sonho Pastel, Matte Sombrio, HDR Nítido, VHS Retrô, Frio Nórdico, Bleach Bypass, Sépia, Documentário Quente, Noite de Tóquio, Estúdio Esmeralda e mais + controles manuais completos (Exposição, Contraste, Saturação, Temperatura, Matiz, Realces, Sombras, Vibrance, Vinheta, Nitidez e Grão) |
-| ✨ | **18 Efeitos Especiais (VFX) animados** | Glitch RGB, VHS Retrô, Grão de Filme, Aberração Cromática, Tremor de Câmera, Ken Burns, Vinheta Pulsante, Cintilação de Cinema, Pixelar/Censura, Espelho, Caleidoscópio, Holofote, Brilho Neon, Neve, Chuva, Bokeh e Meio-Tom — com intensidade e velocidade customizáveis |
+| 🎞️ | **18 Efeitos Especiais (VFX) animados** | Glitch RGB, VHS Retrô, Grão de Filme, Aberração Cromática, Tremor de Câmera, Ken Burns, Vinheta Pulsante, Cintilação de Cinema, Pixelar/Censura, Espelho, Caleidoscópio, Holofote, Brilho Neon, Neve, Chuva, Bokeh e Meio-Tom — com intensidade e velocidade customizáveis |
 | 🎭 | **10 Máscaras configuráveis** | Círculo, Oval, Retângulo Arredondado, Estrela, Coração, Divisão Horizontal/Vertical, Diagonal e Película — com posição X/Y, escala, rotação, suavização (*feather*) e inversão |
 | 🔤 | **16 Modelos de Texto e Títulos + 8 Estilos de Legendas** | Lower Thirds (Jornalístico, Minimalista, Neon, Cultural), Títulos Cinematográficos, Kinetic Pop estilo CapCut, Máquina de Escrever, Glitch, Karaokê palavra por palavra, CTAs sociais e créditos · importação e exportação **SRT/VTT** + **Legendas Automáticas com IA** |
 | 😊 | **Stickers, Emojis e Banco de 127 Ícones Customizáveis** | Emojis categorizados + biblioteca pesquisável com **127 ícones vetoriais Lucide** permitindo personalizar ao vivo **cor do traço, preenchimento, espessura, fundo (círculo/arredondado/pílula), brilho neon e animação de entrada** |
