@@ -35,7 +35,7 @@
     "targets": ["deb", "rpm", "nsis", "dmg", "app"],
     "publisher": "Bruno Albertini | Gestão Cultural Pro",
     "copyright": "© 2026 Bruno Albertini | Gestão Cultural Pro — GPL-3.0",
-    "category": "AudioVideo",
+    "category": "Video",
     "shortDescription": "Editor de vídeo completo e premium com aceleração de GPU, IA e estúdio de áudio.",
     "longDescription": "GCP-Video Editor é um editor de vídeo multiplataforma da série Gestão Cultural Pro: linha do tempo multipista com cortes precisos na agulha, transições, filtros, máscaras, efeitos especiais, legendas, stickers, banco de ícones customizáveis, desenhos em tela, estúdio de áudio com redutor de ruído/EQ/reverb, narração ao vivo com interfaces externas, IA integrada com seleção automática de modelos, templates de exportação com compactador de tamanho e aceleração de GPU.",
     "homepage": "https://github.com/cliqueprojeto/GCP-Video_Editor",
