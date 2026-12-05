@@ -1169,6 +1169,21 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                         )}
                       </div>
                       <div className="fx-label" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 5 }}>
+                        {asset.missing && (
+                          <button
+                            className="btn sm danger block"
+                            style={{ padding: '4px 6px', fontSize: 10.5 }}
+                            title="Arquivo não encontrado — selecione o novo local da mídia"
+                            onClick={async () => {
+                              const [file] = await pickMediaFiles({ multiple: false });
+                              if (!file) return;
+                              const ok = await useEditorStore.getState().relinkAsset(asset.id, file);
+                              toast(ok ? `Mídia reconectada: ${file.name}` : 'Não foi possível reconectar a mídia', ok ? 'ok' : 'error');
+                            }}
+                          >
+                            Reconectar mídia
+                          </button>
+                        )}
                         <span
                           title={asset.name}
                           style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}

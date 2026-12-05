@@ -1,0 +1,148 @@
+/**
+ * Synchronization between the editor window and the detached preview window
+ * (second monitor). Both windows share the same origin, so a BroadcastChannel is enough;
+ * the editor stays the playback clock and audio source, the external window only draws.
+ */
+import type { ProjectData } from '../types/editor';
+import { isAndroid, isTauri } from './platform';
+
+export type PreviewMessage =
+  | { type: 'hello' }
+  | { type: 'project'; project: ProjectData }
+  | { type: 'clock'; playhead: number; playing: boolean }
+  | { type: 'command'; cmd: 'togglePlay' | 'dock' | 'step' | 'seek'; value?: number }
+  | { type: 'closed' };
+
+const CHANNEL = 'gcp-video-preview';
+export const PREVIEW_WINDOW_LABEL = 'preview';
+
+export function openPreviewChannel(onMessage: (msg: PreviewMessage) => void): {
+  post: (msg: PreviewMessage) => void;
+  close: () => void;
+} {
+  if (typeof BroadcastChannel === 'undefined') {
+    return { post: () => {}, close: () => {} };
+  }
+  const ch = new BroadcastChannel(CHANNEL);
+  ch.onmessage = (ev: MessageEvent<PreviewMessage>) => {
+    if (ev.data && typeof ev.data === 'object' && 'type' in ev.data) onMessage(ev.data);
+  };
+  return {
+    post: (msg) => {
+      try {
+        ch.postMessage(msg);
+      } catch {
+        /* window closing */
+      }
+    },
+    close: () => ch.close(),
+  };
+}
+
+export function isDetachedPreviewWindow(): boolean {
+  return typeof window !== 'undefined' && window.location.hash.startsWith('#preview');
+}
+
+export function canDetachPreview(): boolean {
+  return !isAndroid() && typeof BroadcastChannel !== 'undefined';
+}
+
+let browserPopup: Window | null = null;
+
+/**
+ * Opens the external preview. With several monitors it goes straight to the monitor that does
+ * not hold the editor, in full screen; with one monitor it opens as a floating window.
+ */
+export async function openDetachedPreview(title: string): Promise<boolean> {
+  if (isTauri()) {
+    try {
+      const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+      const { availableMonitors, currentMonitor } = await import('@tauri-apps/api/window');
+      const existing = await WebviewWindow.getByLabel(PREVIEW_WINDOW_LABEL);
+      if (existing) {
+        await existing.setFocus();
+        return true;
+      }
+      const monitors = await availableMonitors().catch(() => []);
+      const here = await currentMonitor().catch(() => null);
+      const other = monitors.find(
+        (m) => !here || m.position.x !== here.position.x || m.position.y !== here.position.y,
+      );
+      const target = other ?? here ?? monitors[0];
+      const scale = target?.scaleFactor || 1;
+      const logicalX = target ? target.position.x / scale : 80;
+      const logicalY = target ? target.position.y / scale : 80;
+      const logicalW = target ? target.size.width / scale : 1280;
+      const logicalH = target ? target.size.height / scale : 720;
+      const width = other ? logicalW : Math.min(1100, logicalW * 0.6);
+      const height = other ? logicalH : Math.min(640, logicalH * 0.6);
+      const win = new WebviewWindow(PREVIEW_WINDOW_LABEL, {
+        url: 'index.html#preview',
+        title,
+        x: Math.round(logicalX + (other ? 0 : (logicalW - width) / 2)),
+        y: Math.round(logicalY + (other ? 0 : (logicalH - height) / 2)),
+        width: Math.round(width),
+        height: Math.round(height),
+        minWidth: 320,
+        minHeight: 180,
+        fullscreen: Boolean(other),
+        focus: true,
+        dragDropEnabled: false,
+      });
+      await new Promise<void>((resolve, reject) => {
+        void win.once('tauri://created', () => resolve());
+        void win.once('tauri://error', (e) => reject(new Error(String(e.payload))));
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof window === 'undefined') return false;
+  const w = Math.round(window.screen.availWidth * 0.55);
+  const h = Math.round((w * 9) / 16);
+  browserPopup = window.open(
+    `${window.location.pathname}#preview`,
+    'gcp-video-preview',
+    `popup=yes,width=${w},height=${h}`,
+  );
+  return Boolean(browserPopup);
+}
+
+export async function closeDetachedPreview(): Promise<void> {
+  if (isTauri()) {
+    try {
+      const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+      const win = await WebviewWindow.getByLabel(PREVIEW_WINDOW_LABEL);
+      await win?.close();
+    } catch {
+      /* already closed */
+    }
+    return;
+  }
+  browserPopup?.close();
+  browserPopup = null;
+}
+
+/** Full screen for an element; in the desktop app the native window also goes full screen. */
+export async function setElementFullscreen(el: HTMLElement | null, on: boolean): Promise<void> {
+  try {
+    if (on) {
+      if (el && !document.fullscreenElement && el.requestFullscreen) {
+        await el.requestFullscreen().catch(() => {});
+      }
+    } else if (document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => {});
+    }
+  } catch {
+    /* unsupported */
+  }
+  if (isTauri() && !isAndroid()) {
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      await getCurrentWindow().setFullscreen(on);
+    } catch {
+      /* permission or platform */
+    }
+  }
+}

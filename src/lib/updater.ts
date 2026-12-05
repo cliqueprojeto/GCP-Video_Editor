@@ -1,3 +1,4 @@
+import { APP_VERSION } from './version';
 import {
   getGcpNative,
   getPlatformInfo,
@@ -170,7 +171,7 @@ export function selectReleaseAsset(
 
 export async function checkForUpdates(currentVersionOverride?: string): Promise<UpdateCheckResult> {
   const platform = await getPlatformInfo();
-  const currentVersion = currentVersionOverride || platform.version || '1.1.0';
+  const currentVersion = currentVersionOverride || platform.version || APP_VERSION;
 
   const res = await netFetch(RELEASES_API_URL, {
     headers: {

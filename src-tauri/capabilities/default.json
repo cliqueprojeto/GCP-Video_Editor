@@ -2,7 +2,10 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Permissões padrão do GCP-Video Editor",
-  "windows": ["main"],
+  "windows": [
+    "main",
+    "preview"
+  ],
   "permissions": [
     "core:default",
     "dialog:default",
@@ -13,17 +16,52 @@
     "fs:allow-mkdir",
     {
       "identifier": "fs:scope",
-      "allow": ["**"]
+      "allow": [
+        "**"
+      ]
     },
     "opener:default",
     "notification:default",
     {
       "identifier": "http:default",
       "allow": [
-        { "url": "https://**" },
-        { "url": "http://localhost:*" },
-        { "url": "http://127.0.0.1:*" }
+        {
+          "url": "https://**"
+        },
+        {
+          "url": "https://*:*/**"
+        },
+        {
+          "url": "http://localhost:*/**"
+        },
+        {
+          "url": "http://127.0.0.1:*/**"
+        },
+        {
+          "url": "http://localhost/**"
+        },
+        {
+          "url": "http://127.0.0.1/**"
+        },
+        {
+          "url": "http://192.168.*.*:*/**"
+        },
+        {
+          "url": "http://10.*.*.*:*/**"
+        }
       ]
-    }
+    },
+    "core:window:allow-set-fullscreen",
+    "core:window:allow-is-fullscreen",
+    "core:window:allow-create",
+    "core:window:allow-close",
+    "core:window:allow-set-focus",
+    "core:window:allow-set-position",
+    "core:window:allow-set-size",
+    "core:window:allow-available-monitors",
+    "core:window:allow-current-monitor",
+    "core:window:allow-primary-monitor",
+    "core:webview:allow-create-webview-window",
+    "core:event:default"
   ]
 }

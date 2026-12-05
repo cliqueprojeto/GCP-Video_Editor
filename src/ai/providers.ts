@@ -153,10 +153,15 @@ export function detectProviderFromKey(key: string): AiProviderId | null {
   if (trimmed.startsWith('gsk_')) return 'groq';
   if (trimmed.startsWith('sk-or-')) return 'openrouter';
   if (trimmed.startsWith('xai-')) return 'xai';
-  if (trimmed.startsWith('sk-proj-') || trimmed.startsWith('sk-svcacct-')) {
+  if (
+    trimmed.startsWith('sk-proj-') ||
+    trimmed.startsWith('sk-svcacct-') ||
+    trimmed.startsWith('sk-admin-')
+  ) {
     return 'openai';
   }
-  if (trimmed.startsWith('sk-')) return 'openai';
+  // Plain "sk-..." is ambiguous (OpenAI legacy keys and DeepSeek keys share it):
+  // the caller keeps the provider the user already chose.
   return null;
 }
 
@@ -164,11 +169,11 @@ export function detectProviderFromKey(key: string): AiProviderId | null {
  * Uses Tauri's HTTP plugin inside Tauri runtimes (bypassing browser CORS),
  * falling back seamlessly to standard `fetch` in browsers and test environments.
  */
-async function universalFetch(
+export async function universalFetch(
   input: string,
   init?: RequestInit & { timeoutMs?: number }
 ): Promise<Response> {
-  const timeoutMs = init?.timeoutMs ?? 25000;
+  const timeoutMs = init?.timeoutMs ?? 90000;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -183,20 +188,58 @@ async function universalFetch(
       ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
 
     if (isTauri) {
+      let mod: typeof import('@tauri-apps/plugin-http') | null = null;
       try {
-        const mod = await import('@tauri-apps/plugin-http');
-        if (typeof mod.fetch === 'function') {
-          return await mod.fetch(input, mergedInit);
-        }
+        mod = await import('@tauri-apps/plugin-http');
       } catch {
-        // Fallback to native fetch if plugin unavailable
+        mod = null;
+      }
+      if (mod && typeof mod.fetch === 'function') {
+        // Errors from the native HTTP client (DNS, TLS, timeout) are real failures:
+        // never fall back to the CORS-restricted browser fetch, which would hide them.
+        return await mod.fetch(input, mergedInit);
       }
     }
 
     return await fetch(input, mergedInit);
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new Error(`Tempo limite excedido (${Math.round(timeoutMs / 1000)}s) ao contactar ${safeHost(input)}.`);
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Falha de rede ao contactar ${safeHost(input)}: ${msg}`);
   } finally {
     clearTimeout(timer);
   }
+}
+
+function safeHost(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return 'o provedor';
+  }
+}
+
+/** Gemini 2.5+/3 "thinking" models spend output tokens on reasoning: keep it small for editor tasks. */
+export function geminiGenerationConfig(
+  model: string,
+  maxTokens: number,
+  temperature = 0.35
+): Record<string, unknown> {
+  const lower = model.toLowerCase();
+  const cfg: Record<string, unknown> = { maxOutputTokens: maxTokens, temperature };
+  if (/gemini-(2\.5|3)/.test(lower)) {
+    cfg.maxOutputTokens = Math.max(maxTokens, 4096);
+    // Flash/Lite can disable thinking; Pro requires a minimum budget.
+    cfg.thinkingConfig = { thinkingBudget: /pro/.test(lower) ? 512 : 0 };
+  }
+  return cfg;
+}
+
+/** True for OpenAI reasoning families that use max_completion_tokens and reject temperature. */
+export function isOpenAiReasoningModel(model: string): boolean {
+  return /^(o1|o3|o4|gpt-5)/i.test(model.replace(/^openai\//i, ''));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -681,20 +724,23 @@ async function callProviderChatRaw(
           ? { parts: [{ text: systemPrompt }] }
           : undefined,
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-        generationConfig: {
-          maxOutputTokens: maxTokens,
-          temperature: 0.35,
-        },
+        generationConfig: geminiGenerationConfig(cleanModel, maxTokens),
       }),
     });
     if (!resp.ok) throw new Error(await extractErrorText(resp));
     const json = (await resp.json()) as {
       candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
+        content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+        finishReason?: string;
       }>;
+      promptFeedback?: { blockReason?: string };
     };
+    if (json.promptFeedback?.blockReason) {
+      throw new Error(`Gemini bloqueou a solicitação (${json.promptFeedback.blockReason}).`);
+    }
     const parts = json.candidates?.[0]?.content?.parts ?? [];
     return parts
+      .filter((p) => !p.thought)
       .map((p) => p.text ?? '')
       .join('\n')
       .trim();
@@ -734,7 +780,7 @@ async function callProviderChatRaw(
     headers['X-Title'] = 'GCP-Video Editor';
   }
 
-  const isReasoningOSeries = /^(o1|o3|o4|gpt-5)/i.test(model);
+  const isReasoningOSeries = isOpenAiReasoningModel(model);
   const payload: Record<string, unknown> = {
     model,
     messages: [
@@ -743,7 +789,9 @@ async function callProviderChatRaw(
     ],
   };
   if (isReasoningOSeries) {
-    payload.max_completion_tokens = maxTokens;
+    // Reasoning tokens count against the limit: leave room for the visible answer.
+    payload.max_completion_tokens = Math.max(maxTokens, 4096);
+    if (config.kind === 'openai') payload.reasoning_effort = 'low';
   } else {
     payload.max_tokens = maxTokens;
     payload.temperature = 0.35;
@@ -767,13 +815,33 @@ async function callProviderChatRaw(
 export async function chatWithAi(
   config: AiProviderConfig,
   systemPrompt: string,
-  userPrompt: string
+  userPrompt: string,
+  maxTokens = 6144
 ): Promise<string> {
   const modelId =
     config.selectedModel ||
     config.models.find((m) => m.isBestCostBenefit)?.id ||
     PROVIDERS[config.kind].defaultModel;
-  return callProviderChatRaw(config, modelId, systemPrompt, userPrompt, 2048);
+  try {
+    const out = await callProviderChatRaw(config, modelId, systemPrompt, userPrompt, maxTokens);
+    if (out) return out;
+    throw new Error('O modelo respondeu vazio.');
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    // Stale/retired model id (common after provider updates): discover live models and retry once.
+    if (!isModelUnavailableError(msg)) throw err;
+    const live = await fetchProviderModels(config);
+    const fallback = live.find((m) => m.id !== modelId && m.isBestCostBenefit) ??
+      live.find((m) => m.id !== modelId);
+    if (!fallback) throw err;
+    return callProviderChatRaw(config, fallback.id, systemPrompt, userPrompt, maxTokens);
+  }
+}
+
+export function isModelUnavailableError(message: string): boolean {
+  return /(model|modelo).*(not.?found|does not exist|deprecated|retired|decommission|not supported|no longer|unavailable|invalid)|not.?found.*model|404|respondeu vazio/i.test(
+    message
+  );
 }
 
 /**
@@ -822,7 +890,7 @@ export async function testAndSelectBestModel(
           candidateId,
           'You are a connectivity check.',
           'Reply with OK.',
-          12
+          64
         );
         const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
         const verifiedModels = models.map((m) =>

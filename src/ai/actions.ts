@@ -146,6 +146,8 @@ export interface AiDirectorResult {
   descriptionPack?: VideoDescriptionPack;
   usedLocalFallback?: boolean;
   rawResponse?: string;
+  /** Real provider error (shown to the user) when the local fallback had to be used. */
+  error?: string;
 }
 
 const VALID_SHAPES = new Set<ShapeKind>([
@@ -1279,8 +1281,13 @@ export async function runAiDirector(
       usedLocalFallback: false,
       rawResponse,
     };
-  } catch {
-    // Graceful local fallback if provider endpoint is unreachable or rate-limited
-    return generateLocalSmartActions(project, prompt, mode, lang);
+  } catch (err) {
+    // Local fallback keeps the editor useful, but the real provider error is reported.
+    const fallback = generateLocalSmartActions(project, prompt, mode, lang);
+    return {
+      ...fallback,
+      usedLocalFallback: true,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }

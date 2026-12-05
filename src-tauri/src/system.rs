@@ -22,6 +22,8 @@ pub struct HardwareInfo {
     pub recommended_encoder: String,
     pub ffmpeg_available: bool,
     pub ffprobe_available: bool,
+    pub total_ram_mb: u64,
+    pub gpu_name: String,
 }
 
 #[tauri::command]
@@ -35,14 +37,21 @@ pub fn platform_info() -> PlatformInfo {
 }
 
 #[tauri::command]
-pub fn hardware_info() -> HardwareInfo {
+pub async fn hardware_info() -> HardwareInfo {
+    tauri::async_runtime::spawn_blocking(hardware_info_sync)
+        .await
+        .unwrap_or_else(|_| hardware_info_sync())
+}
+
+fn hardware_info_sync() -> HardwareInfo {
     let cpu_threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
     let (ffmpeg_available, gpu_encoders) = crate::media::detect_gpu_encoders();
-    let ffprobe_available = crate::media::has_binary("ffprobe");
+    let ffprobe_available = ffmpeg_available && crate::media::has_ffprobe();
     let recommended_encoder = gpu_encoders
-        .first()
+        .iter()
+        .find(|e| e.starts_with("h264_"))
         .cloned()
         .unwrap_or_else(|| "libx264".to_string());
     HardwareInfo {
@@ -51,7 +60,87 @@ pub fn hardware_info() -> HardwareInfo {
         recommended_encoder,
         ffmpeg_available,
         ffprobe_available,
+        total_ram_mb: total_ram_mb(),
+        gpu_name: gpu_name(),
     }
+}
+
+fn command_text(bin: &str, args: &[&str]) -> String {
+    crate::media::quiet_command(bin)
+        .args(args)
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default()
+}
+
+/// Memória física total (MB) para ajustar automaticamente cache, proxies e qualidade do preview.
+fn total_ram_mb() -> u64 {
+    match std::env::consts::OS {
+        "linux" | "android" => std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|t| {
+                t.lines()
+                    .find(|l| l.starts_with("MemTotal:"))
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .and_then(|kb| kb.parse::<u64>().ok())
+            })
+            .map(|kb| kb / 1024)
+            .unwrap_or(0),
+        "macos" => command_text("sysctl", &["-n", "hw.memsize"])
+            .trim()
+            .parse::<u64>()
+            .map(|b| b / 1024 / 1024)
+            .unwrap_or(0),
+        "windows" => command_text(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-Command",
+                "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory",
+            ],
+        )
+        .trim()
+        .parse::<u64>()
+        .map(|b| b / 1024 / 1024)
+        .unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn gpu_name() -> String {
+    let raw = match std::env::consts::OS {
+        "linux" => {
+            let lspci = command_text("lspci", &[]);
+            lspci
+                .lines()
+                .find(|l| l.contains("VGA") || l.contains("3D controller") || l.contains("Display"))
+                .and_then(|l| l.splitn(2, ": ").nth(1))
+                .unwrap_or("")
+                .to_string()
+        }
+        "macos" => command_text("system_profiler", &["SPDisplaysDataType"])
+            .lines()
+            .find(|l| l.trim_start().starts_with("Chipset Model:"))
+            .and_then(|l| l.split(':').nth(1))
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+        "windows" => command_text(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-Command",
+                "(Get-CimInstance Win32_VideoController | Select-Object -First 1).Name",
+            ],
+        )
+        .trim()
+        .to_string(),
+        _ => String::new(),
+    };
+    raw.chars().take(90).collect()
 }
 
 fn detect_linux_package() -> String {
@@ -107,6 +196,32 @@ pub fn write_binary_file(path: String, data_base64: String) -> R<()> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64)
         .map_err(|e| e.to_string())?;
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())
+}
+
+/// Grava bytes recebidos crus pelo IPC (sem base64), para arquivos grandes como vídeos exportados.
+#[tauri::command]
+pub async fn write_binary_raw(request: tauri::ipc::Request<'_>) -> R<()> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("conteúdo inválido".into());
+    };
+    let path = request
+        .headers()
+        .get("x-path")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD
+                .decode(v)
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+                .unwrap_or_default()
+        })
+        .filter(|p| !p.is_empty())
+        .ok_or("caminho de destino ausente")?;
     if let Some(parent) = std::path::Path::new(&path).parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -231,6 +346,14 @@ pub fn update_install(app: AppHandle, path: String, kind: String) -> R<()> {
                 }
                 _ => vec![],
             };
+            if kind == "tar" || args.is_empty() {
+                install_portable_tar(&path)?;
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = Command::new(exe).spawn();
+                }
+                app.exit(0);
+                return Ok(());
+            }
             let ok = !args.is_empty()
                 && Command::new("pkexec")
                     .args(&args)
@@ -251,4 +374,61 @@ pub fn update_install(app: AppHandle, path: String, kind: String) -> R<()> {
         }
     }
     Ok(())
+}
+
+/// Atualiza o pacote universal (.tar.gz): extrai a nova versão e substitui o executável atual
+/// no mesmo lugar (sem desinstalar e sem precisar de senha quando instalado em ~/.local).
+fn install_portable_tar(archive: &str) -> R<()> {
+    use std::process::Command;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = std::env::temp_dir().join("gcp-video-editor-update").join("extract");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let ok = Command::new("tar")
+        .arg("-xzf")
+        .arg(archive)
+        .arg("-C")
+        .arg(&dir)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        return Err("falha ao extrair a atualização".into());
+    }
+    let new_bin = std::fs::read_dir(&dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.path().join("gcp-video-editor"))
+        .find(|p| p.is_file())
+        .ok_or("executável não encontrado no pacote")?;
+    // Renomear o binário em execução é permitido no Linux; o novo entra no mesmo caminho.
+    let backup = exe.with_extension("old");
+    let _ = std::fs::remove_file(&backup);
+    let replaced = std::fs::rename(&exe, &backup)
+        .and_then(|_| std::fs::copy(&new_bin, &exe).map(|_| ()))
+        .is_ok();
+    if replaced {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755));
+        }
+        let _ = std::fs::remove_file(&backup);
+        return Ok(());
+    }
+    let _ = std::fs::rename(&backup, &exe);
+    // Instalação de sistema (/usr/local): pede autorização via pkexec.
+    let ok = Command::new("pkexec")
+        .arg("install")
+        .arg("-m755")
+        .arg(&new_bin)
+        .arg(&exe)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        Ok(())
+    } else {
+        Err("sem permissão para substituir o executável".into())
+    }
 }

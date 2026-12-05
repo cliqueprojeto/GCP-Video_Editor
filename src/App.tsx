@@ -8,6 +8,7 @@ import { MobileWorkspace } from './components/MobileWorkspace';
 import { SupportModal } from './components/SupportModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ExportModal } from './components/ExportModal';
+import { ProjectsModal } from './components/ProjectsModal';
 import { AiStudioModal } from './components/AiStudioModal';
 import { VoiceoverModal } from './components/VoiceoverModal';
 import { PermissionsModal } from './components/PermissionsModal';
@@ -15,7 +16,7 @@ import { UpdateBanner } from './components/UpdateBanner';
 import { useEditorStore } from './store/editorStore';
 import { useUiStore, toast } from './store/uiStore';
 import { matchShortcut } from './lib/shortcuts';
-import { getHardwareInfo, isAndroid, isTauri, takeLaunchFiles } from './lib/platform';
+import { isAndroid, isTauri, takeLaunchFiles } from './lib/platform';
 import { checkForUpdates } from './lib/updater';
 import { useT } from './i18n';
 
@@ -29,7 +30,6 @@ export const App: React.FC = () => {
   const { t } = useT();
   const mode = useEditorStore((s) => s.settings.mode);
   const initApp = useEditorStore((s) => s.initApp);
-  const setHardwareDetected = useEditorStore((s) => s.setHardwareDetected);
   const importLocalPaths = useEditorStore((s) => s.importLocalPaths);
 
   const isMobile = useUiStore((s) => s.isMobile);
@@ -41,14 +41,32 @@ export const App: React.FC = () => {
   useEffect(() => {
     initApp();
 
-    void getHardwareInfo().then((hw) => {
-      setHardwareDetected({
-        cpuThreads: hw.cpu_threads,
-        gpuEncoders: hw.gpu_encoders,
-        recommendedEncoder: hw.recommended_encoder,
-        ffmpegAvailable: hw.ffmpeg_available,
+    // Restores the last project (IndexedDB) and rebuilds media URLs that died with the previous session.
+    void useEditorStore
+      .getState()
+      .restoreLastSession()
+      .then(() => {
+        const missing = useEditorStore.getState().project.assets.filter((a) => a.missing);
+        if (missing.length > 0) {
+          toast(
+            `${missing.length} mídia(s) não encontrada(s). Use "Reconectar" na aba Mídia para apontar o arquivo.`,
+            'warn',
+          );
+        }
       });
-    });
+
+    // Hardware detection with automatic GPU/RAM tuning, then 4K/incompatible media check.
+    void useEditorStore
+      .getState()
+      .detectHardware()
+      .then(() => {
+        const st = useEditorStore.getState();
+        for (const a of st.project.assets) {
+          if (a.kind === 'video' && a.localPath && !a.proxyPath && a.transcoded) {
+            void st.ensurePlayable(a.id, 'compat');
+          }
+        }
+      });
 
     // Handle files opened via File Explorer "Abrir com", GCP-Capture-Studio-Desktop, or Android Intent
     void takeLaunchFiles().then(async (paths) => {
@@ -116,7 +134,7 @@ export const App: React.FC = () => {
     return () => {
       if (unlistenOpen) unlistenOpen();
     };
-  }, [initApp, setHardwareDetected, importLocalPaths, setUpdateState, t]);
+  }, [initApp, importLocalPaths, setUpdateState, t]);
 
   // Responsive Portrait/Landscape & Mobile/Android Detection
   useEffect(() => {
@@ -259,6 +277,7 @@ export const App: React.FC = () => {
       <SupportModal />
       <SettingsModal />
       <ExportModal />
+      <ProjectsModal />
       <AiStudioModal />
       <VoiceoverModal />
       <PermissionsModal />

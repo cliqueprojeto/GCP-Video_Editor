@@ -1,3 +1,5 @@
+import { APP_VERSION } from '../lib/version';
+import { HardwareExtras } from './HardwareExtras';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bell,
@@ -56,7 +58,7 @@ import { Logo } from './Logo';
 
 const DEV_URL = 'https://www.gestaoculturalpro.com.br';
 const GITHUB_URL = 'https://github.com/cliqueprojeto/GCP-Video_Editor';
-const APP_VERSION = '1.1.0';
+
 
 type SettingsTabId =
   | 'general'
@@ -791,6 +793,7 @@ export const SettingsModal: React.FC = () => {
             {/* TAB: HARDWARE (GPU & MEMORY) */}
             {activeTab === 'hardware' && (
               <>
+                <HardwareExtras />
                 <div className="prop-group">
                   <div className="prop-group-title">{t('settings.hardwareTitle')}</div>
                   <div

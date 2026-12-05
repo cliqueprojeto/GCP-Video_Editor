@@ -42,7 +42,10 @@ import {
 import { DEFAULT_SHORTCUTS } from '../lib/shortcuts';
 import { applyTheme } from '../lib/themes';
 import { detectSystemLang, setCurrentLang } from '../i18n';
+import { toast } from './uiStore';
 import {
+  isAndroid,
+  isTauri,
   openProjectDialog,
   saveProjectDialog,
   toMediaUrl,
@@ -50,10 +53,17 @@ import {
   type PickedMediaFile,
 } from '../lib/platform';
 import { extractAudioWaveform, renderSfxToBlobUrl } from '../lib/audioEngine';
+import {
+  deleteLibraryProject as dbDeleteLibraryProject,
+  loadProjectFromLibrary,
+  saveProjectToLibrary,
+} from '../lib/localDb';
+import { persistAssetBlob, rememberSessionUrl, resolveProjectMedia } from '../lib/mediaResolver';
 import type { AiTimelineAction } from '../ai/actions';
 
 const SETTINGS_KEY = 'gcp_video_editor_settings_v1';
 const PROJECT_KEY = 'gcp_video_editor_autosave_v1';
+const CURRENT_ID_KEY = 'gcp_video_editor_current_project_v1';
 const MAX_HISTORY = 60;
 
 const uid = (prefix: string) => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -74,6 +84,7 @@ function defaultSettings(): AppSettings {
       ramCacheLimitMb: 2048,
       previewQuality: 'full',
       realtimeWaveforms: true,
+      autoTune: true,
     },
     ai: {
       kind: 'gemini',
@@ -132,13 +143,47 @@ function loadAutosaveProject(): ProjectData {
   return createDefaultProject();
 }
 
+let libraryTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingLibraryProject: ProjectData | null = null;
+
+export function flushLibrarySave(): Promise<unknown> {
+  if (libraryTimer) {
+    clearTimeout(libraryTimer);
+    libraryTimer = null;
+  }
+  const p = pendingLibraryProject;
+  pendingLibraryProject = null;
+  return p ? saveProjectToLibrary(p).catch(() => false) : Promise.resolve(true);
+}
+
 function persistProject(p: ProjectData): void {
   try {
-    // Strip transient blob: URLs only if huge; keep full JSON for quick reload
-    localStorage.setItem(PROJECT_KEY, JSON.stringify(p));
+    localStorage.setItem(CURRENT_ID_KEY, p.id);
   } catch {
     /* ignore */
   }
+  try {
+    localStorage.setItem(PROJECT_KEY, JSON.stringify(p));
+  } catch {
+    // Quota exceeded (large projects): the IndexedDB library below still keeps it safe.
+    try {
+      localStorage.removeItem(PROJECT_KEY);
+    } catch {
+      /* ignore */
+    }
+  }
+  // Debounced write to the IndexedDB project library (no limit, survives restarts).
+  pendingLibraryProject = p;
+  if (libraryTimer) clearTimeout(libraryTimer);
+  libraryTimer = setTimeout(flushLibrarySave, 600);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', flushLibrarySave);
+  window.addEventListener('pagehide', flushLibrarySave);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushLibrarySave();
+  });
 }
 
 function cloneProject(p: ProjectData): ProjectData {
@@ -177,22 +222,29 @@ function createBaseClip(
 async function probeBrowserMedia(
   src: string,
   kind: 'video' | 'image' | 'audio',
-): Promise<{ duration: number; width: number; height: number; thumbnail?: string }> {
+): Promise<{ duration: number; width: number; height: number; thumbnail?: string; decodable: boolean }> {
   if (typeof document === 'undefined') {
-    return { duration: kind === 'image' ? 5 : 10, width: 1920, height: 1080 };
+    return { duration: kind === 'image' ? 5 : 10, width: 1920, height: 1080, decodable: true };
   }
   if (kind === 'image') {
     return new Promise((resolve) => {
       const img = new Image();
       img.crossOrigin = 'anonymous';
-      img.onload = () =>
+      const timer = setTimeout(() => resolve({ duration: 5, width: 1920, height: 1080, decodable: false }), 10000);
+      img.onload = () => {
+        clearTimeout(timer);
         resolve({
           duration: 5,
           width: img.naturalWidth || 1920,
           height: img.naturalHeight || 1080,
-          thumbnail: src,
+          thumbnail: makeImageThumbnail(img) ?? undefined,
+          decodable: true,
         });
-      img.onerror = () => resolve({ duration: 5, width: 1920, height: 1080 });
+      };
+      img.onerror = () => {
+        clearTimeout(timer);
+        resolve({ duration: 5, width: 1920, height: 1080, decodable: false });
+      };
       img.src = src;
     });
   }
@@ -200,49 +252,99 @@ async function probeBrowserMedia(
     return new Promise((resolve) => {
       const el = document.createElement('audio');
       el.preload = 'metadata';
-      el.onloadedmetadata = () =>
+      const timer = setTimeout(() => resolve({ duration: 8, width: 0, height: 0, decodable: false }), 10000);
+      el.onloadedmetadata = () => {
+        clearTimeout(timer);
         resolve({
           duration: Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 8,
           width: 0,
           height: 0,
+          decodable: true,
         });
-      el.onerror = () => resolve({ duration: 8, width: 0, height: 0 });
+      };
+      el.onerror = () => {
+        clearTimeout(timer);
+        resolve({ duration: 8, width: 0, height: 0, decodable: false });
+      };
       el.src = src;
     });
   }
   return new Promise((resolve) => {
     const v = document.createElement('video');
-    v.preload = 'metadata';
+    v.preload = 'auto';
     v.muted = true;
     v.playsInline = true;
     v.crossOrigin = 'anonymous';
-    const done = (thumb?: string) =>
+    let settled = false;
+    const done = (decodable: boolean, thumb?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       resolve({
         duration: Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 10,
         width: v.videoWidth || 1920,
         height: v.videoHeight || 1080,
         thumbnail: thumb,
+        decodable,
       });
-    v.onloadeddata = () => {
+      v.removeAttribute('src');
+      v.load();
+    };
+    // Some WebViews never fire an event for codecs they cannot decode (HEVC, ProRes, WMV...).
+    const timer = setTimeout(() => done(v.videoWidth > 0 && v.readyState >= 2), 12000);
+    v.onloadedmetadata = () => {
+      // Seek a little in so the thumbnail is not a black fade-in frame.
+      try {
+        v.currentTime = Math.min(1, (v.duration || 2) * 0.1);
+      } catch {
+        /* ignore */
+      }
+    };
+    v.onseeked = () => {
+      if (v.videoWidth === 0) {
+        done(false);
+        return;
+      }
       try {
         const c = document.createElement('canvas');
+        const ratio = v.videoWidth / Math.max(1, v.videoHeight);
         c.width = 240;
-        c.height = 135;
+        c.height = Math.max(90, Math.round(240 / Math.max(0.3, ratio)));
         const ctx = c.getContext('2d');
         if (ctx) {
           ctx.drawImage(v, 0, 0, c.width, c.height);
-          done(c.toDataURL('image/jpeg', 0.72));
+          done(true, c.toDataURL('image/jpeg', 0.72));
           return;
         }
       } catch {
         /* fallback */
       }
-      done();
+      done(true);
     };
-    v.onerror = () => done();
+    v.onerror = () => done(false);
     v.src = src;
   });
 }
+
+function makeImageThumbnail(img: HTMLImageElement): string | null {
+  try {
+    const c = document.createElement('canvas');
+    const ratio = (img.naturalWidth || 16) / Math.max(1, img.naturalHeight || 9);
+    c.width = 240;
+    c.height = Math.max(60, Math.round(240 / Math.max(0.3, ratio)));
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.75);
+  } catch {
+    return null;
+  }
+}
+
+export const AUDIO_EXTENSIONS = [
+  'mp3', 'wav', 'ogg', 'oga', 'flac', 'm4a', 'aac', 'opus', 'wma', 'aif', 'aiff', 'ac3', 'amr', 'mka', 'weba',
+];
+export const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'avif', 'ico', 'tif', 'tiff', 'heic', 'heif'];
 
 function guessMediaKind(name: string, mime?: string): 'video' | 'image' | 'audio' {
   const m = (mime ?? '').toLowerCase();
@@ -250,9 +352,66 @@ function guessMediaKind(name: string, mime?: string): 'video' | 'image' | 'audio
   if (m.startsWith('image/')) return 'image';
   if (m.startsWith('video/')) return 'video';
   const ext = name.split('.').pop()?.toLowerCase() ?? '';
-  if (['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus'].includes(ext)) return 'audio';
-  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(ext)) return 'image';
+  if (AUDIO_EXTENSIONS.includes(ext)) return 'audio';
+  if (IMAGE_EXTENSIONS.includes(ext)) return 'image';
   return 'video';
+}
+
+const inFlightProxies = new Set<string>();
+
+interface NativeProbe {
+  duration: number;
+  width: number;
+  height: number;
+  fps: number;
+  has_video: boolean;
+  has_audio: boolean;
+  codec: string;
+  size_bytes: number;
+}
+
+async function probeNative(path: string, ffmpegAvailable: boolean): Promise<NativeProbe | null> {
+  if (!ffmpegAvailable || !isTauri() || isAndroid()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<NativeProbe>('probe_media', { path });
+  } catch {
+    return null;
+  }
+}
+
+const FALLBACK_WAVE = (): number[] =>
+  Array.from({ length: 48 }, (_, i) => 0.25 + Math.abs(Math.sin(i * 0.6)) * 0.55);
+
+/**
+ * Waveform peaks without blowing the RAM: FFmpeg streams the audio natively on desktop;
+ * in the WebView the whole file must be decoded in memory, so very large files get a placeholder.
+ */
+async function buildWaveform(src: string, path: string | undefined, sizeBytes: number, ffmpegAvailable: boolean): Promise<number[]> {
+  if (path && ffmpegAvailable && isTauri() && !isAndroid()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<number[]>('extract_waveform', { path, samples: 96 });
+    } catch {
+      /* fall through */
+    }
+  }
+  const limit = (isAndroid() ? 180 : 450) * 1024 * 1024;
+  if (sizeBytes > limit) return FALLBACK_WAVE();
+  try {
+    return await extractAudioWaveform(src, 96);
+  } catch {
+    return FALLBACK_WAVE();
+  }
+}
+
+/** Container/codec the current WebView decodes natively (WebKitGTK without gst-libav cannot play H.264). */
+function preferredProxyContainer(): 'mp4' | 'webm' {
+  if (typeof document === 'undefined') return 'mp4';
+  const v = document.createElement('video');
+  const h264 = v.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"');
+  if (h264 === 'probably' || h264 === 'maybe') return 'mp4';
+  return 'webm';
 }
 
 export interface EditorState {
@@ -272,11 +431,16 @@ export interface EditorState {
     gpuEncoders: string[];
     recommendedEncoder: string;
     ffmpegAvailable: boolean;
+    totalRamMb?: number;
+    gpuName?: string;
+    ffmpegChecked?: boolean;
   };
 
   // Lifecycle & Settings
   initApp: () => void;
   setHardwareDetected: (hw: EditorState['hardwareDetected']) => void;
+  /** Detects CPU/RAM/GPU/FFmpeg and, when auto-tune is on, adapts the hardware settings. */
+  detectHardware: () => Promise<void>;
   setLang: (lang: Lang, explicit?: boolean) => void;
   setTheme: (theme: ThemeId, accentOverride?: string) => void;
   setMode: (mode: WorkspaceMode) => void;
@@ -293,6 +457,17 @@ export interface EditorState {
   setAspectRatio: (aspect: AspectRatioId) => void;
   saveProjectFile: () => Promise<boolean>;
   openProjectFile: () => Promise<boolean>;
+  /** Rebuilds media URLs (after restart, project open or proxy creation). */
+  rehydrateMedia: () => Promise<number>;
+  /** Restores the last project from the IndexedDB library when localStorage lost it. */
+  restoreLastSession: () => Promise<void>;
+  openLibraryProject: (id: string) => Promise<boolean>;
+  deleteLibraryProject: (id: string) => Promise<boolean>;
+  duplicateLibraryProject: (id: string) => Promise<boolean>;
+  updateAsset: (assetId: string, patch: Partial<MediaAsset>) => void;
+  /** Converts media the WebView cannot decode (HEVC, ProRes, AVI, WMV, MTS...) or 4K into a smooth proxy. */
+  ensurePlayable: (assetId: string, reason?: 'compat' | 'proxy') => Promise<boolean>;
+  removeAsset: (assetId: string) => void;
 
   // History
   undo: () => void;
@@ -314,6 +489,8 @@ export interface EditorState {
 
   // Media Import & "Open With"
   importPickedFiles: (files: PickedMediaFile[], autoPlaceOnTimeline?: boolean) => Promise<number>;
+  /** Points a missing asset at a new file, keeping every clip that uses it. */
+  relinkAsset: (assetId: string, file: PickedMediaFile) => Promise<boolean>;
   importLocalPaths: (paths: string[], autoPlaceOnTimeline?: boolean) => Promise<number>;
   createDemoClip: () => Promise<void>;
   addAssetToTimeline: (assetId: string, atTime?: number) => void;
@@ -394,6 +571,26 @@ export const useEditorStore = create<EditorState>((set, get) => {
     });
   };
 
+  const loadProjectIntoState = (parsed: ProjectData) => {
+    flushLibrarySave();
+    const normalized: ProjectData = {
+      ...parsed,
+      id: parsed.id || uid('proj'),
+      assets: Array.isArray(parsed.assets) ? parsed.assets : [],
+      markers: Array.isArray(parsed.markers) ? parsed.markers : [],
+    };
+    persistProject(normalized);
+    set({
+      project: normalized,
+      past: [],
+      future: [],
+      playhead: 0,
+      playing: false,
+      selectedClipId: normalized.clips[0]?.id ?? null,
+    });
+    void get().rehydrateMedia();
+  };
+
   return {
     project: initialProject,
     settings: initialSettings,
@@ -420,6 +617,27 @@ export const useEditorStore = create<EditorState>((set, get) => {
     },
 
     setHardwareDetected: (hardwareDetected) => set({ hardwareDetected }),
+
+    detectHardware: async () => {
+      const { getHardwareInfo } = await import('../lib/platform');
+      const { computeAutoTune } = await import('../lib/hardwareTuning');
+      const hw = await getHardwareInfo();
+      const detected = {
+        cpuThreads: hw.cpu_threads,
+        gpuEncoders: hw.gpu_encoders,
+        recommendedEncoder: hw.recommended_encoder,
+        ffmpegAvailable: hw.ffmpeg_available,
+        totalRamMb: hw.total_ram_mb,
+        gpuName: hw.gpu_name,
+        ffmpegChecked: true,
+      };
+      set({ hardwareDetected: detected });
+      if (get().settings.hardware.autoTune !== false) {
+        get().updateHardwareSettings(
+          computeAutoTune({ ...detected, isAndroid: isAndroid() }),
+        );
+      }
+    },
 
     setLang: (lang, explicit = true) => {
       setCurrentLang(lang);
@@ -499,6 +717,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       }),
 
     newProject: (aspect = '16:9', name = 'Novo Projeto') => {
+      flushLibrarySave();
       const fresh = createDefaultProject(name, aspect);
       persistProject(fresh);
       set({
@@ -552,20 +771,163 @@ export const useEditorStore = create<EditorState>((set, get) => {
       try {
         const parsed = JSON.parse(opened.content) as ProjectData;
         if (!parsed || !Array.isArray(parsed.tracks) || !Array.isArray(parsed.clips)) return false;
-        persistProject(parsed);
-        set({
-          project: parsed,
-          past: [],
-          future: [],
-          playhead: 0,
-          playing: false,
-          selectedClipId: parsed.clips[0]?.id ?? null,
-        });
+        loadProjectIntoState(parsed);
         return true;
       } catch {
         return false;
       }
     },
+
+    rehydrateMedia: async () => {
+      const before = get().project;
+      const { project: resolved, changed, missing } = await resolveProjectMedia(before);
+      const current = get().project;
+      if (changed && current.id === before.id) {
+        const byId = new Map(resolved.assets.map((a) => [a.id, a]));
+        const merged: ProjectData = {
+          ...current,
+          assets: current.assets.map((a) => {
+            const r = byId.get(a.id);
+            return r ? { ...a, src: r.src, missing: r.missing } : a;
+          }),
+        };
+        persistProject(merged);
+        set({ project: merged });
+      }
+      return missing.length;
+    },
+
+    restoreLastSession: async () => {
+      let currentId = '';
+      try {
+        currentId = localStorage.getItem(CURRENT_ID_KEY) || '';
+      } catch {
+        /* ignore */
+      }
+      const local = get().project;
+      if (currentId && currentId !== local.id) {
+        const fromDb = await loadProjectFromLibrary(currentId);
+        if (fromDb && (fromDb.updatedAt || 0) >= (local.updatedAt || 0)) {
+          set({ project: fromDb, selectedClipId: fromDb.clips[0]?.id ?? null });
+        }
+      } else if (currentId) {
+        const fromDb = await loadProjectFromLibrary(currentId);
+        if (fromDb && (fromDb.updatedAt || 0) > (local.updatedAt || 0)) {
+          set({ project: fromDb });
+        }
+      }
+      await get().rehydrateMedia();
+    },
+
+    openLibraryProject: async (id) => {
+      if (id === get().project.id) return true;
+      const loaded = await loadProjectFromLibrary(id);
+      if (!loaded) return false;
+      loadProjectIntoState(loaded);
+      return true;
+    },
+
+    deleteLibraryProject: async (id) => {
+      const isCurrent = get().project.id === id;
+      if (isCurrent) {
+        // Cancel the pending autosave so the deleted project is not written back.
+        if (libraryTimer) clearTimeout(libraryTimer);
+        libraryTimer = null;
+        pendingLibraryProject = null;
+      }
+      const ok = await dbDeleteLibraryProject(id);
+      if (ok && isCurrent) {
+        const fresh = createDefaultProject('Novo Projeto', get().project.aspectRatio);
+        persistProject(fresh);
+        set({ project: fresh, past: [], future: [], playhead: 0, playing: false, selectedClipId: null });
+      }
+      return ok;
+    },
+
+    duplicateLibraryProject: async (id) => {
+      const source = id === get().project.id ? get().project : await loadProjectFromLibrary(id);
+      if (!source) return false;
+      const copy: ProjectData = {
+        ...cloneProject(source),
+        id: uid('proj'),
+        name: `${source.name} (cópia)`,
+        updatedAt: Date.now(),
+      };
+      return saveProjectToLibrary(copy);
+    },
+
+    updateAsset: (assetId, patch) =>
+      commitProject(
+        (p) => ({ ...p, assets: p.assets.map((a) => (a.id === assetId ? { ...a, ...patch } : a)) }),
+        false,
+      ),
+
+    ensurePlayable: async (assetId, reason = 'compat') => {
+      const asset = get().project.assets.find((a) => a.id === assetId);
+      if (!asset || asset.kind !== 'video') return false;
+      if (inFlightProxies.has(assetId)) return false;
+      // Startup race: hardware/FFmpeg detection runs in the background for a few seconds.
+      for (let i = 0; i < 60 && !get().hardwareDetected.ffmpegChecked && isTauri() && !isAndroid(); i++) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      const canTranscode = isTauri() && !isAndroid() && get().hardwareDetected.ffmpegAvailable && asset.localPath;
+      if (!canTranscode) {
+        if (reason === 'compat') {
+          toast(
+            `"${asset.name}": formato/codec não suportado pela pré-visualização deste dispositivo. Converta para MP4 (H.264) ou instale o FFmpeg.`,
+            'warn',
+          );
+        }
+        return false;
+      }
+      inFlightProxies.add(assetId);
+      const { hardware } = get().settings;
+      const maxHeight = reason === 'proxy' ? hardware.proxyResolution : Math.min(1080, Math.max(720, asset.height || 1080));
+      toast(
+        reason === 'proxy'
+          ? `Gerando proxy ${maxHeight}p para edição fluida: ${asset.name}`
+          : `Convertendo "${asset.name}" para um formato compatível com a pré-visualização...`,
+        'info',
+      );
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const out = await invoke<string>('prepare_media', {
+          inputPath: asset.localPath,
+          maxHeight,
+          container: preferredProxyContainer(),
+          gpu: hardware.gpuAcceleration,
+        });
+        const { diskPathToUrl, forgetSessionUrl } = await import('../lib/mediaResolver');
+        forgetSessionUrl(assetId);
+        const url = (await diskPathToUrl(out)) ?? asset.src;
+        rememberSessionUrl(assetId, url);
+        get().updateAsset(assetId, { proxyPath: out, src: url, transcoded: reason === 'compat', missing: false });
+        // Refresh duration/thumbnail from the now-decodable proxy.
+        const probed = await probeBrowserMedia(url, 'video');
+        if (probed.decodable) {
+          get().updateAsset(assetId, {
+            thumbnail: probed.thumbnail ?? asset.thumbnail,
+            width: asset.width && asset.width > 0 && reason === 'proxy' ? asset.width : probed.width,
+            height: asset.height && asset.height > 0 && reason === 'proxy' ? asset.height : probed.height,
+            duration: asset.duration > 0 && Math.abs(asset.duration - 10) > 0.01 ? asset.duration : probed.duration,
+          });
+        }
+        toast(`Pronto: "${asset.name}" otimizado para edição.`, 'ok');
+        return true;
+      } catch (err) {
+        toast(`Falha ao converter "${asset.name}": ${err instanceof Error ? err.message : String(err)}`, 'error');
+        return false;
+      } finally {
+        inFlightProxies.delete(assetId);
+      }
+    },
+
+    removeAsset: (assetId) =>
+      commitProject((p) => ({
+        ...p,
+        assets: p.assets.filter((a) => a.id !== assetId),
+        clips: p.clips.filter((c) => c.assetId !== assetId),
+      })),
 
     undo: () =>
       set((s) => {
@@ -606,7 +968,14 @@ export const useEditorStore = create<EditorState>((set, get) => {
     },
 
     setPlaying: (playing) => set({ playing }),
-    togglePlay: () => set((s) => ({ playing: !s.playing })),
+    togglePlay: () =>
+      set((s) => {
+        if (s.playing) return { playing: false };
+        const end = s.project.clips.reduce((acc, c) => Math.max(acc, c.start + c.duration), 0);
+        // Pressing play at the end restarts from the beginning (or from the In point).
+        const restart = end > 0 && s.playhead >= end - 0.05;
+        return { playing: end > 0, playhead: restart ? (s.project.inPoint ?? 0) : s.playhead };
+      }),
     setZoom: (pxPerSec) => set({ zoomPxPerSec: Math.max(16, Math.min(260, pxPerSec)) }),
     toggleSnap: () => set((s) => ({ snapEnabled: !s.snapEnabled })),
     toggleMagneticGaps: () => set((s) => ({ magneticGaps: !s.magneticGaps })),
@@ -649,8 +1018,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
             const text = await f.file.text();
             const parsed = JSON.parse(text) as ProjectData;
             if (parsed.tracks && parsed.clips) {
-              persistProject(parsed);
-              set({ project: parsed, playhead: 0, selectedClipId: parsed.clips[0]?.id ?? null });
+              loadProjectIntoState(parsed);
               return 1;
             }
           } catch {
@@ -661,13 +1029,17 @@ export const useEditorStore = create<EditorState>((set, get) => {
         const src = f.url || (f.path ? toMediaUrl(f.path) : '');
         if (!src) continue;
         const probed = await probeBrowserMedia(src, kind);
+        const nativeInfo = f.path ? await probeNative(f.path, get().hardwareDetected.ffmpegAvailable) : null;
+        if (nativeInfo) {
+          if (nativeInfo.duration > 0) probed.duration = nativeInfo.duration;
+          if (nativeInfo.width > 0) {
+            probed.width = nativeInfo.width;
+            probed.height = nativeInfo.height;
+          }
+        }
         let waveform: number[] | undefined;
         if (kind === 'audio' || kind === 'video') {
-          try {
-            waveform = await extractAudioWaveform(src, 96);
-          } catch {
-            waveform = Array.from({ length: 48 }, (_, i) => 0.25 + Math.abs(Math.sin(i * 0.6)) * 0.55);
-          }
+          waveform = await buildWaveform(src, f.path, f.file?.size ?? nativeInfo?.size_bytes ?? 0, get().hardwareDetected.ffmpegAvailable);
         }
         const asset: MediaAsset = {
           id: uid('asset'),
@@ -678,19 +1050,65 @@ export const useEditorStore = create<EditorState>((set, get) => {
           duration: probed.duration,
           width: probed.width,
           height: probed.height,
-          fps: 30,
-          hasAudio: kind === 'audio' || kind === 'video',
+          fps: nativeInfo?.fps ? Math.round(nativeInfo.fps * 100) / 100 : 30,
+          hasAudio: nativeInfo ? nativeInfo.has_audio : kind === 'audio' || kind === 'video',
           thumbnail: probed.thumbnail,
           waveform,
-          sizeBytes: f.file?.size,
+          sizeBytes: f.file?.size ?? nativeInfo?.size_bytes,
+          codec: nativeInfo?.codec,
         };
+        rememberSessionUrl(asset.id, src);
+        if (!f.path && f.file) {
+          // No disk path (Android, browser, drag & drop): keep the bytes so it survives restarts.
+          void persistAssetBlob(asset.id, f.file, f.name);
+        }
         commitProject((p) => ({ ...p, assets: [...p.assets, asset] }));
+        if (kind === 'video' && !probed.decodable) {
+          void get().ensurePlayable(asset.id, 'compat');
+        } else if (
+          kind === 'video' &&
+          get().settings.hardware.autoProxy4k &&
+          Math.max(probed.width, probed.height) >= 2560
+        ) {
+          void get().ensurePlayable(asset.id, 'proxy');
+        }
         if (autoPlaceOnTimeline) {
           get().addAssetToTimeline(asset.id);
         }
         count++;
       }
       return count;
+    },
+
+    relinkAsset: async (assetId, f) => {
+      const asset = get().project.assets.find((a) => a.id === assetId);
+      if (!asset) return false;
+      const src = f.url || (f.path ? toMediaUrl(f.path) : '');
+      if (!src) return false;
+      const probed = await probeBrowserMedia(src, asset.kind);
+      rememberSessionUrl(assetId, src);
+      if (!f.path && f.file) void persistAssetBlob(assetId, f.file, f.name);
+      commitProject(
+        (p) => ({
+          ...p,
+          assets: p.assets.map((a) =>
+            a.id === assetId
+              ? {
+                  ...a,
+                  src,
+                  localPath: f.path,
+                  proxyPath: undefined,
+                  missing: false,
+                  thumbnail: probed.thumbnail || a.thumbnail,
+                  sizeBytes: f.file?.size ?? a.sizeBytes,
+                }
+              : a,
+          ),
+        }),
+        false,
+      );
+      if (asset.kind === 'video' && !probed.decodable) void get().ensurePlayable(assetId, 'compat');
+      return true;
     },
 
     importLocalPaths: async (paths, autoPlaceOnTimeline = true) => {
@@ -705,8 +1123,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
             const text = await readTextFileNative(clean);
             const parsed = JSON.parse(text) as ProjectData;
             if (parsed.tracks && parsed.clips) {
-              persistProject(parsed);
-              set({ project: parsed, playhead: 0, selectedClipId: parsed.clips[0]?.id ?? null });
+              loadProjectIntoState(parsed);
               return 1;
             }
           } catch {
@@ -1079,6 +1496,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
         hasAudio: true,
         waveform,
       };
+      rememberSessionUrl(asset.id, url);
+      void persistAssetBlob(asset.id, url, name);
       const trackId = findTrackByKind(project, 'voiceover');
       const clip = createBaseClip({
         trackId,

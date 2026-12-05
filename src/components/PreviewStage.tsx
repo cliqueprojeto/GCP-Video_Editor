@@ -7,7 +7,11 @@ import {
   ChevronRight,
   Eraser,
   Highlighter,
+  Maximize2,
+  Minimize2,
+  MonitorUp,
   Pause,
+  PanelTopClose,
   Pencil,
   Play,
   Undo2,
@@ -18,11 +22,18 @@ import { useEditorStore } from '../store/editorStore';
 import { useUiStore, toast } from '../store/uiStore';
 import { useT } from '../i18n';
 import { ASPECT_RATIOS } from '../lib/presets';
-import { captureCanvasSnapshot, renderFrame } from '../lib/compositor';
-import { audioEngine } from '../lib/audioEngine';
+import { captureCanvasSnapshot } from '../lib/compositor';
+import { usePlaybackEngine } from '../lib/usePlaybackEngine';
+import {
+  canDetachPreview,
+  closeDetachedPreview,
+  openDetachedPreview,
+  openPreviewChannel,
+  setElementFullscreen,
+} from '../lib/previewSync';
 import type { AspectRatioId, DrawingStroke } from '../types/editor';
 
-function formatTimecode(sec: number, fps = 30): string {
+export function formatTimecode(sec: number, fps = 30): string {
   const safe = Math.max(0, sec);
   const mins = Math.floor(safe / 60);
   const secs = Math.floor(safe % 60);
@@ -36,9 +47,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
   const playhead = useEditorStore((s) => s.playhead);
   const playing = useEditorStore((s) => s.playing);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
-  const previewQuality = useEditorStore((s) => s.settings.hardware.previewQuality);
   const setPlayhead = useEditorStore((s) => s.setPlayhead);
-  const setPlaying = useEditorStore((s) => s.setPlaying);
   const togglePlay = useEditorStore((s) => s.togglePlay);
   const stepFrames = useEditorStore((s) => s.stepFrames);
   const setAspectRatio = useEditorStore((s) => s.setAspectRatio);
@@ -47,12 +56,17 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
   const updateClipTransform = useEditorStore((s) => s.updateClipTransform);
   const updateClipMask = useEditorStore((s) => s.updateClipMask);
   const getTotalDuration = useEditorStore((s) => s.getTotalDuration);
+  const ensurePlayable = useEditorStore((s) => s.ensurePlayable);
 
   const drawBrush = useUiStore((s) => s.drawBrush);
   const setDrawBrush = useUiStore((s) => s.setDrawBrush);
+  const detached = useUiStore((s) => s.previewDetached);
+  const setDetached = useUiStore((s) => s.setPreviewDetached);
+  const fullscreen = useUiStore((s) => s.previewFullscreen);
+  const setFullscreen = useUiStore((s) => s.setPreviewFullscreen);
 
+  const stageRef = useRef<HTMLElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const mediaMapRef = useRef<Map<string, HTMLVideoElement | HTMLImageElement | HTMLAudioElement>>(new Map());
   const activeStrokeRef = useRef<DrawingStroke | null>(null);
   const draggingOverlayRef = useRef<{
     clipId: string;
@@ -63,219 +77,112 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
     origY: number;
   } | null>(null);
   const [, setStrokeTick] = useState(0);
-  const [mediaTick, setMediaTick] = useState(0);
 
-  // Sync HTMLMediaElement / HTMLImageElement cache for all project assets
+  const engine = usePlaybackEngine({
+    canvasRef,
+    isClockMaster: true,
+    withAudio: true,
+    renderEnabled: !detached,
+    selectedClipId,
+    activeStrokeRef,
+    onUndecodable: (assetId) => void ensurePlayable(assetId, 'compat'),
+  });
+
+  // ------------------------------------------- detached preview (2nd monitor)
   useEffect(() => {
-    const map = mediaMapRef.current;
-    const validIds = new Set(project.assets.map((a) => a.id));
-    for (const [id, el] of map.entries()) {
-      if (!validIds.has(id)) {
-        if (el instanceof HTMLMediaElement) {
-          el.pause();
-          el.src = '';
+    if (!detached) return;
+    const channel = openPreviewChannel((msg) => {
+      const st = useEditorStore.getState();
+      if (msg.type === 'hello') {
+        channel.post({ type: 'project', project: st.project });
+        channel.post({ type: 'clock', playhead: st.playhead, playing: st.playing });
+      } else if (msg.type === 'command') {
+        if (msg.cmd === 'togglePlay') st.togglePlay();
+        else if (msg.cmd === 'step') st.stepFrames(msg.value ?? 1);
+        else if (msg.cmd === 'seek' && typeof msg.value === 'number') st.setPlayhead(msg.value);
+        else if (msg.cmd === 'dock') {
+          useUiStore.getState().setPreviewDetached(false);
         }
-        map.delete(id);
+      } else if (msg.type === 'closed') {
+        useUiStore.getState().setPreviewDetached(false);
       }
-    }
-    for (const asset of project.assets) {
-      if (map.has(asset.id)) continue;
-      if (asset.kind === 'image') {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => setMediaTick((n) => n + 1);
-        img.src = asset.src;
-        map.set(asset.id, img);
-      } else if (asset.kind === 'video') {
-        const vid = document.createElement('video');
-        vid.crossOrigin = 'anonymous';
-        vid.playsInline = true;
-        vid.preload = 'auto';
-        vid.muted = true; // Web Audio graph or direct audio handles sound cleanly
-        vid.onloadeddata = () => setMediaTick((n) => n + 1);
-        vid.onseeked = () => setMediaTick((n) => n + 1);
-        vid.src = asset.src;
-        map.set(asset.id, vid);
-      } else if (asset.kind === 'audio') {
-        const aud = document.createElement('audio');
-        aud.crossOrigin = 'anonymous';
-        aud.preload = 'auto';
-        aud.src = asset.src;
-        map.set(asset.id, aud);
+    });
+    let projectTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastProject = useEditorStore.getState().project;
+    const unsub = useEditorStore.subscribe((s) => {
+      channel.post({ type: 'clock', playhead: s.playhead, playing: s.playing });
+      if (s.project !== lastProject) {
+        lastProject = s.project;
+        if (projectTimer) clearTimeout(projectTimer);
+        projectTimer = setTimeout(() => channel.post({ type: 'project', project: lastProject }), 120);
       }
-    }
-  }, [project.assets]);
+    });
+    return () => {
+      unsub();
+      if (projectTimer) clearTimeout(projectTimer);
+      channel.close();
+    };
+  }, [detached]);
 
-  // Offscreen hold cache so Android MediaCodec never flashes a black frame while seeking at a cut boundary
-  const lastFrameCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
-
-  // Real-time playback clock & audio synchronization (prevents split-clip play/pause fighting on Android!)
+  // Tauri: the user may close the external window with the OS button.
   useEffect(() => {
-    if (!playing) {
-      for (const el of mediaMapRef.current.values()) {
-        if (el instanceof HTMLMediaElement && !el.paused) el.pause();
+    if (!detached) return;
+    let unlisten: (() => void) | null = null;
+    void import('../lib/platform').then(async ({ isTauri }) => {
+      if (!isTauri()) return;
+      const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+      const win = await WebviewWindow.getByLabel('preview');
+      if (win) {
+        unlisten = await win.once('tauri://destroyed', () => setDetached(false));
       }
+    });
+    return () => unlisten?.();
+  }, [detached, setDetached]);
+
+  const handleDetach = async () => {
+    if (fullscreen) await toggleFullscreen(false);
+    setDetached(true);
+    const ok = await openDetachedPreview(`${project.name} — Preview`);
+    if (!ok) {
+      setDetached(false);
+      toast('Não foi possível abrir a janela de preview externa.', 'error');
       return;
     }
-
-    let raf = 0;
-    let lastTs = performance.now();
-    const totalDur = getTotalDuration();
-
-    const tick = (now: number) => {
-      const dt = Math.min(0.08, (now - lastTs) / 1000);
-      lastTs = now;
-      const state = useEditorStore.getState();
-      const nextTime = state.playhead + dt;
-      if (nextTime >= totalDur) {
-        state.setPlayhead(0);
-        state.setPlaying(false);
-        return;
-      }
-      state.setPlayhead(nextTime);
-
-      // Deduplicate by assetId FIRST: if a video was split into 2 clips sharing 1 assetId,
-      // only the currently active clip controls the <video> element — inactive sibling clips NEVER pause it!
-      const soloActive = state.project.tracks.some((tr) => tr.solo);
-      const activeByAsset = new Map<
-        string,
-        { clip: (typeof state.project.clips)[number]; trackVol: number; audible: boolean }
-      >();
-
-      for (const clip of state.project.clips) {
-        if (!clip.assetId) continue;
-        if (nextTime < clip.start || nextTime > clip.start + clip.duration) continue;
-        const track = state.project.tracks.find((tr) => tr.id === clip.trackId);
-        if (track?.hidden && clip.kind === 'video') continue;
-        const audible = Boolean(
-          track && !track.muted && (!soloActive || track.solo) && !clip.audio.muted,
-        );
-        activeByAsset.set(clip.assetId, { clip, trackVol: track?.volume ?? 1, audible });
-      }
-
-      for (const [assetId, el] of mediaMapRef.current.entries()) {
-        if (!(el instanceof HTMLMediaElement)) continue;
-        const active = activeByAsset.get(assetId);
-        if (!active) {
-          if (!el.paused) el.pause();
-          continue;
-        }
-        const { clip, trackVol, audible } = active;
-        const targetMediaTime = clip.frozen
-          ? clip.trimStart
-          : Math.max(0, clip.trimStart + (nextTime - clip.start) * (clip.speed || 1));
-
-        // Generous drift tolerance (0.45s) prevents Android MediaCodec seek-flashing across seamless split cuts!
-        if (!el.seeking && Math.abs(el.currentTime - targetMediaTime) > 0.45) {
-          try {
-            el.currentTime = targetMediaTime;
-          } catch {
-            /* ignore seek before metadata */
-          }
-        }
-        const rate = Math.max(0.25, Math.min(4, clip.speed || 1));
-        if (Math.abs(el.playbackRate - rate) > 0.02) el.playbackRate = rate;
-        el.muted = !audible;
-        el.volume = audible ? Math.max(0, Math.min(1, clip.audio.volume * trackVol)) : 0;
-        if (audible) {
-          try {
-            audioEngine.attachMediaElement(clip.id, el, clip.audio);
-            audioEngine.updateClipDsp(clip.id, clip.audio, trackVol);
-          } catch {
-            /* fallback to native volume */
-          }
-        }
-        if (el.paused && !clip.frozen) {
-          void el.play().catch(() => {});
-        }
-      }
-
-      raf = requestAnimationFrame(tick);
-    };
-
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [playing, getTotalDuration]);
-
-  const getVisualMap = (): Map<string, HTMLVideoElement | HTMLImageElement | HTMLCanvasElement> => {
-    const visual = new Map<string, HTMLVideoElement | HTMLImageElement | HTMLCanvasElement>();
-    for (const [k, v] of mediaMapRef.current.entries()) {
-      if (v instanceof HTMLImageElement) {
-        visual.set(k, v);
-      } else if (v instanceof HTMLVideoElement) {
-        if (v.readyState >= 2 && v.videoWidth > 0 && !v.seeking) {
-          // Snapshot current decoded frame into hold buffer so seeking/splitting never flashes black
-          let hold = lastFrameCacheRef.current.get(k);
-          if (!hold) {
-            hold = document.createElement('canvas');
-            lastFrameCacheRef.current.set(k, hold);
-          }
-          if (hold.width !== v.videoWidth || hold.height !== v.videoHeight) {
-            hold.width = v.videoWidth;
-            hold.height = v.videoHeight;
-          }
-          const hctx = hold.getContext('2d');
-          if (hctx) {
-            try {
-              hctx.drawImage(v, 0, 0);
-            } catch {
-              /* ignore */
-            }
-          }
-          visual.set(k, v);
-        } else {
-          const hold = lastFrameCacheRef.current.get(k);
-          visual.set(k, hold ?? v);
-        }
-      }
-    }
-    return visual;
+    toast('Preview destacado: arraste a janela para o outro monitor (tela cheia automática com 2 monitores).', 'ok');
   };
 
-  // Render composite frame whenever playhead, project, or active drawing stroke changes
+  const handleDock = async () => {
+    setDetached(false);
+    await closeDetachedPreview();
+  };
+
+  // ------------------------------------------------------------ fullscreen
+  const toggleFullscreen = async (next = !fullscreen) => {
+    setFullscreen(next);
+    await setElementFullscreen(stageRef.current, next);
+  };
+
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const scaleFactor = previewQuality === 'quarter' ? 0.45 : previewQuality === 'half' ? 0.65 : 0.85;
-    const w = Math.max(320, Math.round(project.width * scaleFactor));
-    const h = Math.max(180, Math.round(project.height * scaleFactor));
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
-    }
-
-    // When scrubbed while paused, seek ONLY the single active clip per assetId cleanly (no seek loops!)
-    if (!playing) {
-      const sought = new Set<string>();
-      for (const clip of project.clips) {
-        if (clip.kind !== 'video' || !clip.assetId || sought.has(clip.assetId)) continue;
-        if (playhead >= clip.start && playhead <= clip.start + clip.duration) {
-          sought.add(clip.assetId);
-          const el = mediaMapRef.current.get(clip.assetId);
-          if (el instanceof HTMLVideoElement && !el.seeking && el.readyState >= 1) {
-            const target = clip.frozen
-              ? clip.trimStart
-              : Math.max(0, clip.trimStart + (playhead - clip.start) * clip.speed);
-            if (Math.abs(el.currentTime - target) > 0.14) {
-              try {
-                el.currentTime = target;
-              } catch {
-                /* ignore */
-              }
-            }
-          }
-        }
+    if (!fullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') void toggleFullscreen(false);
+    };
+    const onFsChange = () => {
+      if (!document.fullscreenElement && useUiStore.getState().previewFullscreen) {
+        // Browser exited (Esc): keep app state consistent
+        void toggleFullscreen(false);
       }
-    }
+    };
+    window.addEventListener('keydown', onKey);
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('fullscreenchange', onFsChange);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fullscreen]);
 
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    renderFrame(ctx, project, playhead, getVisualMap(), {
-      selectedClipId: selectedClipId ?? undefined,
-      activeStroke: activeStrokeRef.current ?? undefined,
-    });
-  }, [project, playhead, playing, selectedClipId, previewQuality, drawBrush, mediaTick]);
-
+  // ------------------------------------------------------ pointer handling
   const toNormalizedPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     return {
@@ -295,11 +202,11 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
         width: drawBrush.width,
         points: [pt],
       };
+      engine.markDirty();
       setStrokeTick((n) => n + 1);
       return;
     }
 
-    // Direct canvas drag for selected overlay clip OR active mask (auto-keyframes live!)
     if (selectedClipId) {
       const clip = project.clips.find((c) => c.id === selectedClipId);
       if (clip && ['text', 'subtitle', 'sticker', 'icon', 'shape'].includes(clip.kind)) {
@@ -328,32 +235,24 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (activeStrokeRef.current) {
-      const pt = toNormalizedPoint(e);
-      activeStrokeRef.current.points.push(pt);
-      const canvas = canvasRef.current;
-      const ctx = canvas?.getContext('2d');
-      if (ctx) {
-        renderFrame(ctx, project, playhead, getVisualMap(), {
-          selectedClipId: selectedClipId ?? undefined,
-          activeStroke: activeStrokeRef.current,
-        });
-      }
+      activeStrokeRef.current.points.push(toNormalizedPoint(e));
+      engine.markDirty();
       return;
     }
-
-    if (draggingOverlayRef.current && canvasRef.current) {
+    const drag = draggingOverlayRef.current;
+    if (drag && canvasRef.current) {
       const rect = canvasRef.current.getBoundingClientRect();
-      const dxPct = ((e.clientX - draggingOverlayRef.current.startClientX) / rect.width) * 100;
-      const dyPct = ((e.clientY - draggingOverlayRef.current.startClientY) / rect.height) * 100;
-      if (draggingOverlayRef.current.mode === 'mask') {
-        updateClipMask(draggingOverlayRef.current.clipId, {
-          x: Math.round(Math.max(0, Math.min(100, draggingOverlayRef.current.origX + dxPct))),
-          y: Math.round(Math.max(0, Math.min(100, draggingOverlayRef.current.origY + dyPct))),
+      const dxPct = ((e.clientX - drag.startClientX) / rect.width) * 100;
+      const dyPct = ((e.clientY - drag.startClientY) / rect.height) * 100;
+      if (drag.mode === 'mask') {
+        updateClipMask(drag.clipId, {
+          x: Math.round(Math.max(0, Math.min(100, drag.origX + dxPct))),
+          y: Math.round(Math.max(0, Math.min(100, drag.origY + dyPct))),
         });
       } else {
-        updateClipTransform(draggingOverlayRef.current.clipId, {
-          x: Math.round(Math.max(-90, Math.min(90, draggingOverlayRef.current.origX + dxPct))),
-          y: Math.round(Math.max(-90, Math.min(90, draggingOverlayRef.current.origY + dyPct))),
+        updateClipTransform(drag.clipId, {
+          x: Math.round(Math.max(-90, Math.min(90, drag.origX + dxPct))),
+          y: Math.round(Math.max(-90, Math.min(90, drag.origY + dyPct))),
         });
       }
     }
@@ -363,9 +262,8 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
     if (activeStrokeRef.current) {
       const finished = activeStrokeRef.current;
       activeStrokeRef.current = null;
-      if (finished.points.length > 0) {
-        addDrawingStroke(finished);
-      }
+      if (finished.points.length > 0) addDrawingStroke(finished);
+      engine.markDirty();
       setStrokeTick((n) => n + 1);
     }
     draggingOverlayRef.current = null;
@@ -374,19 +272,24 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
   const handleSnapshot = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const dataUrl = captureCanvasSnapshot(canvas);
-    const a = document.createElement('a');
-    a.href = dataUrl;
-    a.download = `${project.name || 'frame'}_${Math.round(playhead * 100)}.png`;
-    a.click();
-    toast(t('toast.snapshotSaved'), 'ok');
+    try {
+      const dataUrl = captureCanvasSnapshot(canvas);
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `${project.name || 'frame'}_${Math.round(playhead * 100)}.png`;
+      a.click();
+      toast(t('toast.snapshotSaved'), 'ok');
+    } catch (err) {
+      toast(t('toast.errorGeneric', { error: String(err) }), 'error');
+    }
   };
 
   const totalDuration = getTotalDuration();
+  const missingCount = project.assets.filter((a) => a.missing).length;
 
   return (
-    <section className="preview-stage">
-      {!compact && (
+    <section ref={stageRef} className={`preview-stage ${fullscreen ? 'preview-fullscreen' : ''}`}>
+      {!compact && !fullscreen && (
         <div className="preview-toolbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <select
@@ -402,9 +305,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
                 </option>
               ))}
             </select>
-            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              {project.fps} FPS
-            </span>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{project.fps} FPS</span>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -412,6 +313,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
               className={`tl-tool-btn ${drawBrush.active ? 'active' : ''}`}
               onClick={() => setDrawBrush({ active: !drawBrush.active })}
               title={t('draw.toggle')}
+              disabled={detached}
             >
               <Pencil size={13} /> {t('draw.title')}
             </button>
@@ -420,74 +322,122 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
               style={{ width: 28, height: 28 }}
               onClick={handleSnapshot}
               title={t('utilities.snapshot')}
+              disabled={detached}
             >
               <Camera size={14} />
+            </button>
+            {canDetachPreview() && (
+              <button
+                className={`icon-btn ${detached ? 'active' : ''}`}
+                style={{ width: 28, height: 28 }}
+                onClick={() => void (detached ? handleDock() : handleDetach())}
+                title={detached ? 'Recolher preview para o editor' : 'Destacar preview (2º monitor)'}
+              >
+                {detached ? <PanelTopClose size={14} /> : <MonitorUp size={14} />}
+              </button>
+            )}
+            <button
+              className="icon-btn"
+              style={{ width: 28, height: 28 }}
+              onClick={() => void toggleFullscreen()}
+              title="Tela cheia (Esc para sair)"
+              disabled={detached}
+            >
+              <Maximize2 size={14} />
             </button>
           </div>
         </div>
       )}
 
       <div className="canvas-viewport">
-        {drawBrush.active && (
-          <div className="draw-floating-bar">
-            {(['pen', 'highlighter', 'neon', 'eraser'] as const).map((tool) => (
-              <button
-                key={tool}
-                className={`icon-btn ${drawBrush.tool === tool ? 'active' : ''}`}
-                style={{ width: 28, height: 28 }}
-                onClick={() => setDrawBrush({ tool })}
-                title={tool}
-              >
-                {tool === 'pen' && <Pencil size={13} />}
-                {tool === 'highlighter' && <Highlighter size={13} />}
-                {tool === 'neon' && <Zap size={13} />}
-                {tool === 'eraser' && <Eraser size={13} />}
-              </button>
-            ))}
-            <input
-              type="color"
-              value={drawBrush.color}
-              onChange={(e) => setDrawBrush({ color: e.target.value })}
-              style={{ width: 24, height: 24, border: 'none', background: 'transparent', cursor: 'pointer' }}
-            />
-            <input
-              type="range"
-              min={2}
-              max={28}
-              value={drawBrush.width}
-              onChange={(e) => setDrawBrush({ width: Number(e.target.value) })}
-              style={{ width: 64 }}
-            />
-            <button
-              className="icon-btn"
-              style={{ width: 26, height: 26 }}
-              onClick={undoLastDrawingStroke}
-              title={t('topbar.undo')}
-            >
-              <Undo2 size={13} />
-            </button>
-            <button
-              className="icon-btn"
-              style={{ width: 26, height: 26 }}
-              onClick={() => setDrawBrush({ active: false })}
-              title={t('common.close')}
-            >
-              <X size={13} />
+        {detached ? (
+          <div className="preview-detached-placeholder">
+            <MonitorUp size={34} color="var(--accent)" />
+            <strong>Preview em janela externa</strong>
+            <span>O vídeo está sendo exibido na janela destacada (ideal no segundo monitor).</span>
+            <button className="btn primary sm" onClick={() => void handleDock()}>
+              <PanelTopClose size={13} /> Recolher para o editor
             </button>
           </div>
-        )}
+        ) : (
+          <>
+            {drawBrush.active && (
+              <div className="draw-floating-bar">
+                {(['pen', 'highlighter', 'neon', 'eraser'] as const).map((tool) => (
+                  <button
+                    key={tool}
+                    className={`icon-btn ${drawBrush.tool === tool ? 'active' : ''}`}
+                    style={{ width: 28, height: 28 }}
+                    onClick={() => setDrawBrush({ tool })}
+                    title={tool}
+                  >
+                    {tool === 'pen' && <Pencil size={13} />}
+                    {tool === 'highlighter' && <Highlighter size={13} />}
+                    {tool === 'neon' && <Zap size={13} />}
+                    {tool === 'eraser' && <Eraser size={13} />}
+                  </button>
+                ))}
+                <input
+                  type="color"
+                  value={drawBrush.color}
+                  onChange={(e) => setDrawBrush({ color: e.target.value })}
+                  style={{ width: 24, height: 24, border: 'none', background: 'transparent', cursor: 'pointer' }}
+                />
+                <input
+                  type="range"
+                  min={2}
+                  max={28}
+                  value={drawBrush.width}
+                  onChange={(e) => setDrawBrush({ width: Number(e.target.value) })}
+                  style={{ width: 64 }}
+                />
+                <button className="icon-btn" style={{ width: 26, height: 26 }} onClick={undoLastDrawingStroke} title={t('topbar.undo')}>
+                  <Undo2 size={13} />
+                </button>
+                <button
+                  className="icon-btn"
+                  style={{ width: 26, height: 26 }}
+                  onClick={() => setDrawBrush({ active: false })}
+                  title={t('common.close')}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
 
-        <div
-          className={`stage-canvas-wrap ${drawBrush.active ? 'drawing-active' : ''}`}
-          style={{ aspectRatio: `${project.width} / ${project.height}` }}
-        >
-          <canvas
-            ref={canvasRef}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-          />
-        </div>
+            {missingCount > 0 && !fullscreen && (
+              <div className="preview-missing-chip" title="Abra a aba Mídia e use Reconectar">
+                {missingCount} mídia(s) offline
+              </div>
+            )}
+
+            {(compact || fullscreen) && (
+              <button
+                className="icon-btn preview-fs-btn"
+                onClick={() => void toggleFullscreen()}
+                title={fullscreen ? 'Sair da tela cheia (Esc)' : 'Tela cheia'}
+              >
+                {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+              </button>
+            )}
+
+            <div
+              className={`stage-canvas-wrap ${drawBrush.active ? 'drawing-active' : ''}`}
+              style={{ aspectRatio: `${project.width} / ${project.height}` }}
+              onDoubleClick={() => {
+                if (!drawBrush.active) void toggleFullscreen();
+              }}
+            >
+              <canvas
+                ref={canvasRef}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerUp}
+              />
+            </div>
+          </>
+        )}
       </div>
 
       <div className="transport-bar">

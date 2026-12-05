@@ -15,27 +15,27 @@ import {
   Layers,
   Share2,
   SlidersHorizontal,
+  Tv,
   X,
 } from 'lucide-react';
-import type { ExportPreset, MediaAsset } from '../types/editor';
+import type { ExportPreset } from '../types/editor';
 import {
   calculateTargetBitrate,
   estimateFileSizeMb,
   EXPORT_PRESETS,
 } from '../lib/presets';
-import {
-  exportCanvasVideo,
-  type MediaSource,
-} from '../lib/compositor';
+import { exportCanvasVideo } from '../lib/compositor';
+import { loadVisualSources, renderWithFfmpeg } from '../lib/nativeRender';
 import {
   isAndroid,
   isTauri,
   saveExportDialog,
-  writeBinaryFileNative,
+  writeBlobNative,
 } from '../lib/platform';
 import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore } from '../store/uiStore';
 import { useT } from '../i18n';
+import { PlatformBadge } from './PlatformBadge';
 
 type ExportCategory = ExportPreset['category'];
 
@@ -47,6 +47,7 @@ const CATEGORY_TABS: Array<{
   { id: 'social', labelKey: 'export.catSocial', icon: <Share2 size={13} /> },
   { id: 'messenger', labelKey: 'export.catMessenger', icon: <MessageCircle size={13} /> },
   { id: 'cinema', labelKey: 'export.catCinema', icon: <Clapperboard size={13} /> },
+  { id: 'streaming', labelKey: 'export.catStreaming', icon: <Tv size={13} /> },
   { id: 'web', labelKey: 'export.catWeb', icon: <Globe size={13} /> },
   { id: 'audio', labelKey: 'export.catAudio', icon: <Music size={13} /> },
 ];
@@ -84,64 +85,6 @@ function encoderLabel(enc: string): string {
     default:
       return enc;
   }
-}
-
-async function preloadVisualAssets(assets: MediaAsset[]): Promise<Map<string, MediaSource>> {
-  const map = new Map<string, MediaSource>();
-  const visualAssets = assets.filter(
-    (a) => (a.kind === 'video' || a.kind === 'image') && Boolean(a.src),
-  );
-
-  await Promise.all(
-    visualAssets.map(
-      (asset) =>
-        new Promise<void>((resolve) => {
-          const timeout = window.setTimeout(() => resolve(), 5000);
-          const finish = () => {
-            window.clearTimeout(timeout);
-            resolve();
-          };
-          if (asset.kind === 'image') {
-            const img = new Image();
-            img.crossOrigin = 'anonymous';
-            img.onload = () => {
-              map.set(asset.id, img);
-              finish();
-            };
-            img.onerror = finish;
-            img.src = asset.src;
-          } else {
-            const vid = document.createElement('video');
-            vid.crossOrigin = 'anonymous';
-            vid.muted = true;
-            vid.playsInline = true;
-            vid.preload = 'auto';
-            vid.onloadeddata = () => {
-              map.set(asset.id, vid);
-              finish();
-            };
-            vid.onerror = finish;
-            vid.src = asset.src;
-            vid.load();
-          }
-        }),
-    ),
-  );
-
-  return map;
-}
-
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const str = typeof reader.result === 'string' ? reader.result : '';
-      const idx = str.indexOf(',');
-      resolve(idx >= 0 ? str.slice(idx + 1) : str);
-    };
-    reader.onerror = () => reject(new Error('Failed to encode exported video.'));
-    reader.readAsDataURL(blob);
-  });
 }
 
 export const ExportModal: React.FC = () => {
@@ -256,21 +199,8 @@ export const ExportModal: React.FC = () => {
     audioOnly,
   );
 
-  // Determine whether Tauri FFmpeg pipeline can handle the timeline clips directly
-  const assetMap = new Map(project.assets.map((a) => [a.id, a]));
-  const localMediaClips = project.clips
-    .filter((c) => {
-      if (c.kind !== 'video' && c.kind !== 'audio') return false;
-      const a = c.assetId ? assetMap.get(c.assetId) : undefined;
-      return Boolean(a?.localPath);
-    })
-    .sort((a, b) => a.start - b.start);
-
-  const canUseFfmpeg =
-    isTauri() &&
-    !isAndroid() &&
-    hardwareDetected.ffmpegAvailable &&
-    localMediaClips.length > 0;
+  // Desktop with FFmpeg: every frame comes from the compositor (all effects) and FFmpeg encodes with GPU.
+  const canUseFfmpeg = isTauri() && !isAndroid() && hardwareDetected.ffmpegAvailable;
 
   const availableEncoders = Array.from(
     new Set([
@@ -306,83 +236,51 @@ export const ExportModal: React.FC = () => {
           return;
         }
 
-        const [{ invoke }, { listen }] = await Promise.all([
-          import('@tauri-apps/api/core'),
-          import('@tauri-apps/api/event'),
-        ]);
-
-        const unlisten = await listen<{
-          percent: number;
-          time_sec: number;
-          stage: string;
-        }>('export-progress', (ev) => {
-          setProgressPct(Math.round(ev.payload.percent));
-          if (ev.payload.stage === 'done') {
-            setProgressStage(t('export.stageDone'));
-          } else {
-            setProgressStage(
-              `${t('export.stageEncoding')} (${ev.payload.time_sec.toFixed(1)}s)`,
-            );
-          }
+        const controller = new AbortController();
+        abortRef.current = controller;
+        const savedPath = await renderWithFfmpeg(
+          project,
+          {
+            outputPath,
+            width,
+            height,
+            fps,
+            format,
+            encoder: hardwareSettings.gpuAcceleration ? encoder : 'libx264',
+            videoBitrateKbps: effectiveVideoBitrateKbps,
+            audioBitrateKbps,
+            audioOnly,
+            startTime: exportStartTime,
+            endTime: exportEndTime,
+          },
+          (info) => {
+            setProgressPct(Math.round(info.progress * 100));
+            if (info.stage === 'audio' || info.stage === 'preparing') {
+              setProgressStage(t('export.stagePreparing'));
+            } else if (info.stage === 'rendering') {
+              setProgressStage(`${t('export.stageEncoding')} (${info.frame}/${info.totalFrames})`);
+            } else {
+              setProgressStage(t('export.stageFinalizing'));
+            }
+          },
+          controller.signal,
+        );
+        setProgressPct(100);
+        setProgressStage(t('export.stageDone'));
+        setCompletedFile({
+          name: savedPath.split(/[\\/]/).pop() || `${safeBaseName}.${format}`,
+          path: savedPath,
+          sizeMb: estimatedSizeMb,
         });
-
-        try {
-          const clipsPayload = localMediaClips.map((c) => {
-            const a = c.assetId ? assetMap.get(c.assetId) : undefined;
-            return {
-              path: a?.localPath ?? '',
-              trim_start: c.trimStart || 0,
-              duration: c.duration,
-              speed: c.speed || 1,
-              volume: c.audio.volume ?? 1,
-              muted: Boolean(c.audio.muted),
-              brightness: (c.color.exposure || 0) / 100,
-              contrast: 1 + (c.color.contrast || 0) / 100,
-              saturation: 1 + (c.color.saturation || 0) / 100,
-              noise_reduction: (c.audio.noiseReduction || 0) / 100,
-              reverb: (c.audio.reverbMix || 0) / 100,
-              eq_low: c.audio.eqBands?.[0] ?? 0,
-              eq_mid: c.audio.eqBands?.[2] ?? 0,
-              eq_high: c.audio.eqBands?.[4] ?? 0,
-            };
-          });
-
-          const savedPath = await invoke<string>('export_video', {
-            req: {
-              output_path: outputPath,
-              width: audioOnly ? 0 : width,
-              height: audioOnly ? 0 : height,
-              fps: audioOnly ? 0 : fps,
-              format,
-              encoder,
-              video_bitrate_kbps: audioOnly ? 0 : effectiveVideoBitrateKbps,
-              audio_bitrate_kbps: audioBitrateKbps,
-              audio_only: audioOnly,
-              total_duration: exportDuration,
-              clips: clipsPayload,
-              subtitle_srt_path: null,
-              overlay_png_path: null,
-            },
-          });
-
-          setProgressPct(100);
-          setProgressStage(t('export.stageDone'));
-          setCompletedFile({
-            name: savedPath.split(/[\\/]/).pop() || `${safeBaseName}.${format}`,
-            path: savedPath,
-            sizeMb: estimatedSizeMb,
-          });
-          toast(t('toast.exported'), 'ok');
-        } finally {
-          unlisten();
-        }
+        toast(t('toast.exported'), 'ok');
       } else {
         // Seamless Canvas + Web Audio MediaRecorder export (Web / Android / pure canvas projects)
         usingFfmpegRef.current = false;
         const controller = new AbortController();
         abortRef.current = controller;
 
-        const mediaMap = await preloadVisualAssets(project.assets);
+        const loaded = await loadVisualSources(project.assets);
+        const mediaMap = loaded.map;
         const canvasFmt: 'mp4' | 'webm' = format === 'mp4' ? 'mp4' : 'webm';
         const targetW = audioOnly ? 640 : Math.max(320, width);
         const targetH = audioOnly ? 360 : Math.max(240, height);
@@ -414,7 +312,7 @@ export const ExportModal: React.FC = () => {
             }
           },
           controller.signal,
-        );
+        ).finally(() => loaded.dispose());
 
         const ext = result.mimeType.includes('mp4') ? 'mp4' : 'webm';
         const outName = `${safeBaseName}.${ext}`;
@@ -424,8 +322,7 @@ export const ExportModal: React.FC = () => {
         if (isTauri() && !isAndroid()) {
           const dest = await saveExportDialog(safeBaseName, ext);
           if (dest) {
-            const b64 = await blobToBase64(result.blob);
-            await writeBinaryFileNative(dest, b64);
+            await writeBlobNative(dest, result.blob);
             savedDiskPath = dest;
           }
         }
@@ -603,7 +500,10 @@ export const ExportModal: React.FC = () => {
                       gap: 6,
                     }}
                   >
-                    <strong style={{ fontSize: 12.5 }}>{preset.name}</strong>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <PlatformBadge presetId={preset.id} />
+                      <strong style={{ fontSize: 12.5 }}>{preset.name}</strong>
+                    </span>
                     {preset.badge && (
                       <span
                         style={{

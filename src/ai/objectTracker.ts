@@ -6,7 +6,25 @@ import type {
   MediaAsset,
   TimelineClip,
 } from '../types/editor';
-import { PROVIDERS } from './providers';
+import {
+  geminiGenerationConfig,
+  isOpenAiReasoningModel,
+  PROVIDERS,
+  universalFetch,
+} from './providers';
+
+async function readApiError(resp: Response): Promise<string> {
+  const text = await resp.text().catch(() => '');
+  try {
+    const parsed = JSON.parse(text) as { error?: { message?: string } | string; message?: string };
+    if (typeof parsed.error === 'string') return parsed.error;
+    if (parsed.error?.message) return parsed.error.message;
+    if (parsed.message) return parsed.message;
+  } catch {
+    /* raw text */
+  }
+  return text.slice(0, 240) || `HTTP ${resp.status}`;
+}
 import { useEditorStore } from '../store/editorStore';
 
 export type TrackingMode = 'track-focus' | 'track-blur' | 'remove-object';
@@ -100,41 +118,6 @@ const clamp = (v: number, min: number, max: number): number =>
 
 function trimTrailingSlash(url: string): string {
   return url.trim().replace(/\/+$/, '');
-}
-
-async function universalFetch(
-  input: string,
-  init?: RequestInit & { timeoutMs?: number },
-): Promise<Response> {
-  const timeoutMs = init?.timeoutMs ?? 28000;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  const mergedInit: RequestInit = {
-    ...init,
-    signal: init?.signal ?? controller.signal,
-  };
-
-  try {
-    const isTauri =
-      typeof window !== 'undefined' &&
-      ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
-
-    if (isTauri) {
-      try {
-        const mod = await import('@tauri-apps/plugin-http');
-        if (typeof mod.fetch === 'function') {
-          return await mod.fetch(input, mergedInit);
-        }
-      } catch {
-        // Fallback to native fetch
-      }
-    }
-
-    return await fetch(input, mergedInit);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function buildSampleTimes(duration: number): number[] {
@@ -464,13 +447,10 @@ async function callVisionTrackingApi(
       body: JSON.stringify({
         system_instruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: 'user', parts }],
-        generationConfig: {
-          maxOutputTokens: 1024,
-          temperature: 0.15,
-        },
+        generationConfig: geminiGenerationConfig(cleanModel, 2048, 0.15),
       }),
     });
-    if (!resp.ok) return null;
+    if (!resp.ok) throw new Error(await readApiError(resp));
     const json = (await resp.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
     };
@@ -502,12 +482,12 @@ async function callVisionTrackingApi(
       },
       body: JSON.stringify({
         model,
-        max_tokens: 1024,
+        max_tokens: 2048,
         system: systemPrompt,
         messages: [{ role: 'user', content }],
       }),
     });
-    if (!resp.ok) return null;
+    if (!resp.ok) throw new Error(await readApiError(resp));
     const json = (await resp.json()) as {
       content?: Array<{ type?: string; text?: string }>;
     };
@@ -532,7 +512,7 @@ async function callVisionTrackingApi(
         ],
       }),
     });
-    if (!resp.ok) return null;
+    if (!resp.ok) throw new Error(await readApiError(resp));
     const json = (await resp.json()) as {
       message?: { content?: string };
       response?: string;
@@ -566,15 +546,16 @@ async function callVisionTrackingApi(
       headers,
       body: JSON.stringify({
         model,
-        max_tokens: 1024,
-        temperature: 0.15,
+        ...(isOpenAiReasoningModel(model)
+          ? { max_completion_tokens: 4096 }
+          : { max_tokens: 2048, temperature: 0.15 }),
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content },
         ],
       }),
     });
-    if (!resp.ok) return null;
+    if (!resp.ok) throw new Error(await readApiError(resp));
     const json = (await resp.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
     };
@@ -895,6 +876,7 @@ export async function trackOrRemoveObject(
   const meta = PROVIDERS[config.kind];
   const hasCredentials = config.kind === 'ollama' || Boolean(config.apiKey?.trim());
 
+  let visionError = '';
   if (hasCredentials && frames.length > 0) {
     try {
       const visionRes = await callVisionTrackingApi(
@@ -922,8 +904,9 @@ export async function trackOrRemoveObject(
           ),
         };
       }
-    } catch {
-      // Seamless fallback to local visual saliency tracker
+    } catch (err) {
+      // Local saliency tracker keeps working; the real API error is reported in the summary.
+      visionError = err instanceof Error ? err.message : String(err);
     }
   }
 
@@ -941,14 +924,9 @@ export async function trackOrRemoveObject(
     points: localPoints,
     usedVisionApi: false,
     providerLabel: localLabel,
-    summary: buildSummary(
-      lang,
-      cleanQuery,
-      mode,
-      localPoints.length,
-      false,
-      localLabel,
-    ),
+    summary:
+      buildSummary(lang, cleanQuery, mode, localPoints.length, false, localLabel) +
+      (visionError ? ` — API: ${visionError}` : ''),
   };
 }
 

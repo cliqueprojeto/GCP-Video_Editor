@@ -6,7 +6,7 @@
 
 **Editor de vídeo completo, gratuito, sem marca d'água e com aceleração de GPU — simples como iMovie, poderoso como CapCut.**
 
-[![Versão](https://img.shields.io/badge/versão-1.1.0-e11d48?style=for-the-badge)](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest)
+[![Versão](https://img.shields.io/badge/versão-1.2.0-e11d48?style=for-the-badge)](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest)
 [![Licença GNU GPL v3](https://img.shields.io/badge/licença-GNU%20GPL--3.0-0ea5e9?style=for-the-badge)](LICENSE)
 [![Linux](https://img.shields.io/badge/Linux-Arch%2FBigLinux%20%7C%20deb%20%7C%20rpm%20%7C%20tar.gz-f59e0b?style=for-the-badge)](#-download-e-instalação)
 [![Android](https://img.shields.io/badge/Android-APK%20Assinado%20(Retrato%20%26%20Paisagem)-334155?style=for-the-badge)](#-android-celulares-e-tablets)
@@ -41,8 +41,10 @@ O **GCP-Video Editor** combina a leveza intuitiva do **iMovie** (no **Modo Simpl
 | 🎚️ | **Áudio DSP, 11 Efeitos de Voz + 46 SFX & Paisagens Sonoras** | **11 presets de voz em 1 clique** (**Megafone**, **Rádio Antigo**, **Caverna**, Telefone, Robô/Cyber, Estádio/Arena, Estúdio Podcast, Voz Grave Épica, Voz Aguda/Cartoon, Subaquático) · Redutor de Ruído customizável + Isolamento de Voz, EQ 5 Bandas, Reverb, Compressor, Eco, Pitch, Auto-Ducking, `-14 LUFS` + **46 SFX e Paisagens Sonoras 100% offline** (Cartoon, Terror & Suspense, Esporte & Ação, Natureza, UI/Mouse, Cinema e Retrô) |
 | 🎙️ | **Narração ao vivo com Interfaces Externas** | Grava narração direto na pista `VO` enquanto assiste ao vídeo sincronizado, com **seleção de interfaces de áudio USB/XLR e microfones externos** (Focusrite, Behringer, M-Audio, Fifine, Shure etc.), medidor VU em dB e contagem regressiva 3-2-1 |
 | 🤖 | **Estúdio IA: Rastreamento/Remoção de Objetos + Modelos Gratuitos** | **Configuração rápida de provedores com cotas gratuitas generosas** (**Google Gemini 2.5 Flash**, **Groq**, **OpenRouter `:free`** e **Ollama Local**) além de OpenAI, Anthropic, Mistral, DeepSeek e xAI · **Detectar, Seguir (Máscara de Foco/Desfoque) e Remover Objetos quadro a quadro**, legendas automáticas, cortes, títulos, cor/áudio e descrições/capítulos para YouTube/Reels |
-| 📤 | **19 Templates de Exportação + Compactador de Tamanho** | YouTube 4K/1080p/Shorts, Instagram Reels/Feed/Stories, TikTok, **WhatsApp Compacto (≤ 16 MB)** e **WhatsApp HD (≤ 64 MB)**, Discord (8 MB / 25 MB), LinkedIn, X, Cinema Master H.265, GIF e Áudio (MP3/WAV/FLAC) · **Compactador de tamanho exato em MB** com cálculo automático de bitrate |
-| ⚡ | **Aceleração de GPU e Otimização de Memória** | Detecção automática de encoders de hardware (**NVIDIA NVENC, Linux VAAPI, Intel QSV, AMD AMF e Apple VideoToolbox**), geração automática de **proxies 720p** para edição fluida em 4K, limite configurável de cache RAM e qualidade de prévia ajustável |
+| 📤 | **33 Templates de Exportação com Selos das Plataformas + Compactador** | Selos de cada rede social e serviço de streaming em cada modelo · YouTube 4K/1080p/Shorts/Live Replay, Instagram Reels/Feed/Stories, TikTok, Facebook Feed/Reels, Kwai, Pinterest, Threads, Snapchat, X, LinkedIn, **WhatsApp Compacto (≤ 16 MB)** e **HD (≤ 64 MB)**, Telegram, Discord (8 MB / 25 MB), aba **Streaming** (Twitch, Kick, Vimeo 4K, Streaming 4K H.265, Spotify Video Podcast), Cinema H.265, GIF e áudio (MP3/WAV/FLAC) · **renderização nativa com todos os clipes, textos, efeitos, transições e mixagem de áudio aplicados** |
+| ⚡ | **Aceleração de GPU e Otimização Automática de GPU/RAM** | Detecção automática de encoders de hardware (**NVIDIA NVENC, Linux VAAPI, Intel QSV, AMD AMF e Apple VideoToolbox**), geração automática de **proxies 720p** para edição fluida em 4K, limite configurável de cache RAM e qualidade de prévia ajustável |
+| 🖥️ | **Prévia em Tela Cheia e no 2º Monitor** | Prévia em tela cheia (botão ou duplo clique; <kbd>F</kbd>/<kbd>F11</kbd> na janela destacada) e **prévia destacável**: 1 clique envia a imagem para o outro monitor já em tela cheia (ou janela flutuante com um só monitor) e outro clique recolhe de volta ao editor |
+| 🗂️ | **Meus Projetos** | Todos os projetos salvos automaticamente no dispositivo: abrir, duplicar, buscar e **excluir**, com as mídias recuperadas automaticamente ao reabrir e opção **Reconectar mídia** para arquivos movidos |
 | 📂 | **"Abrir com" + Integração GCP Capture Studio** | Abra qualquer vídeo pelo explorador de arquivos (Dolphin, Nautilus, Thunar, Windows Explorer, Finder ou Galeria Android) diretamente na linha do tempo · pronto para embarcar nativamente no **[GCP-Capture-Studio-Desktop](https://github.com/cliqueprojeto/GCP-Capture-Studio-Desktop)** |
 | 📱 | **100% Nativo no Android (Retrato e Paisagem)** | Interface responsiva dedicada para **Retrato** e **Paisagem**, reprodução sem piscar após cortes, gavetas e configurações totalmente roláveis por toque, áreas seguras para *notch*/gestos, permissões unificadas e **APK assinado** |
 | 🔄 | **Atualizações diretas no aplicativo** | Verifica novas versões nas [Releases do GitHub](https://github.com/cliqueprojeto/GCP-Video_Editor/releases), confere o **SHA-256** e atualiza **por cima da versão instalada, sem desinstalar e sem perder projetos** |
@@ -75,6 +77,7 @@ Todos os **23 atalhos** abaixo são **100% personalizáveis** em **Configuraçõ
 | <kbd>Ctrl</kbd> + <kbd>I</kbd> | Abrir **Estúdio IA** | Inteligência Artificial |
 | <kbd>Ctrl</kbd> + <kbd>E</kbd> | Abrir **Estúdio de Exportação e Compactação** | Exportação |
 | <kbd>Ctrl</kbd> + <kbd>S</kbd> | Salvar projeto (`.gcpvid`) | Projeto |
+| <kbd>F</kbd> / <kbd>F11</kbd> (na prévia destacada) · <kbd>Esc</kbd> | Tela cheia da prévia / sair da tela cheia | Visualização |
 
 ---
 
@@ -84,14 +87,14 @@ Baixe o instalador para o seu sistema na [página da última versão](https://gi
 
 | Prioridade | Sistema | Arquivo | Como instalar |
 |---|---|---|---|
-| **1º** | **BigLinux, Arch Linux, Manjaro, CachyOS** | [`gcp-video-editor-bin-1.1.0-1-x86_64.pkg.tar.zst`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/gcp-video-editor-bin-1.1.0-1-x86_64.pkg.tar.zst) | **2 cliques** no arquivo (abre no gerenciador de pacotes do BigLinux/Pamac/Octopi) e confirme. |
-| **2º** | **Debian, Ubuntu, Linux Mint, Pop!_OS** | [`gcp-video-editor_1.1.0_amd64.deb`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/gcp-video-editor_1.1.0_amd64.deb) | Dê dois cliques e escolha **Instalar**. |
-| **3º** | **Fedora, openSUSE, RHEL** | [`gcp-video-editor-1.1.0-1.x86_64.rpm`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/gcp-video-editor-1.1.0-1.x86_64.rpm) | Dê dois cliques e escolha **Instalar**. |
-| **4º** | **Qualquer distribuição Linux (Universal)** | [`gcp-video-editor-1.1.0-linux-x86_64.tar.gz`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/gcp-video-editor-1.1.0-linux-x86_64.tar.gz) | Extraia e execute `./install-linux.sh` (instala app, ícones e menu "Abrir com"). |
-| **5º** | **📱 Android (Celulares e Tablets)** | [`GCP-Video-Editor-1.1.0-Android.apk`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/GCP-Video-Editor-1.1.0-Android.apk) | APK **assinado** universal (`arm64` + `armv7` + `x86_64`). Baixe, toque e confirme **Instalar**. |
-| **6º** | **Windows 10 / 11 (x64)** | [`GCP-Video-Editor-1.1.0-Windows-x64-Setup.exe`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/GCP-Video-Editor-1.1.0-Windows-x64-Setup.exe) | Dê dois cliques para instalar com integração ao menu "Abrir com". |
-| **7º** | **macOS Apple Silicon (M1–M4)** | [`GCP-Video-Editor-1.1.0-macOS-arm64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/GCP-Video-Editor-1.1.0-macOS-arm64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
-| **8º** | **macOS Intel (x86_64)** | [`GCP-Video-Editor-1.1.0-macOS-x86_64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/GCP-Video-Editor-1.1.0-macOS-x86_64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
+| **1º** | **BigLinux, Arch Linux, Manjaro, CachyOS** | [`gcp-video-editor-bin-1.2.0-1-x86_64.pkg.tar.zst`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/gcp-video-editor-bin-1.2.0-1-x86_64.pkg.tar.zst) | **2 cliques** no arquivo (abre no gerenciador de pacotes do BigLinux/Pamac/Octopi) e confirme. |
+| **2º** | **Debian, Ubuntu, Linux Mint, Pop!_OS** | [`gcp-video-editor_1.2.0_amd64.deb`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/gcp-video-editor_1.2.0_amd64.deb) | Dê dois cliques e escolha **Instalar**. |
+| **3º** | **Fedora, openSUSE, RHEL** | [`gcp-video-editor-1.2.0-1.x86_64.rpm`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/gcp-video-editor-1.2.0-1.x86_64.rpm) | Dê dois cliques e escolha **Instalar**. |
+| **4º** | **Qualquer distribuição Linux (Universal)** | [`gcp-video-editor-1.2.0-linux-x86_64.tar.gz`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/gcp-video-editor-1.2.0-linux-x86_64.tar.gz) | Extraia e execute `./install-linux.sh` (instala app, ícones e menu "Abrir com"). |
+| **5º** | **📱 Android (Celulares e Tablets)** | [`GCP-Video-Editor-1.2.0-Android.apk`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/GCP-Video-Editor-1.2.0-Android.apk) | APK **assinado** universal (`arm64` + `armv7` + `x86_64`). Baixe, toque e confirme **Instalar**. |
+| **6º** | **Windows 10 / 11 (x64)** | [`GCP-Video-Editor-1.2.0-Windows-x64-Setup.exe`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/GCP-Video-Editor-1.2.0-Windows-x64-Setup.exe) | Dê dois cliques para instalar com integração ao menu "Abrir com". |
+| **7º** | **macOS Apple Silicon (M1–M4)** | [`GCP-Video-Editor-1.2.0-macOS-arm64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/GCP-Video-Editor-1.2.0-macOS-arm64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
+| **8º** | **macOS Intel (x86_64)** | [`GCP-Video-Editor-1.2.0-macOS-x86_64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/GCP-Video-Editor-1.2.0-macOS-x86_64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
 
 ### 📱 Android (celulares e tablets)
 
@@ -184,10 +187,11 @@ Qualquer vídeo, áudio, imagem ou projeto `.gcpvid` passado por linha de comand
 
 | Versão | Plataforma | Destaques |
 |---|---|---|
+| **1.2.0** (05/12/2026) | 💻 Linux · 📱 Android · 🪟 Windows · 🍎 macOS | **Estabilidade e desempenho**: prévia sem tela escura e mídias recuperadas ao reabrir; **exportação nativa com todos os recursos aplicados** (clipes, textos, efeitos, transições e mixagem de áudio); **GPU verificada + otimização automática de GPU/RAM**; conversão automática de qualquer formato de vídeo; **prévia em tela cheia e destacável para o 2º monitor**; **Meus Projetos** com exclusão de projetos; **selos de redes sociais e streaming** + 14 novos modelos de exportação; **IA corrigida** (Gemini, OpenAI, DeepSeek, servidores locais); FFmpeg em 1 clique. |
 | **1.1.0** (05/12/2026) | 💻 Linux · 📱 Android · 🪟 Windows · 🍎 macOS | **Keyframes dinâmicos automáticos/manuais em máscaras** (arraste direto na prévia + diamantes na timeline) + **4 Máscaras de Foco** (incluindo Lupa); **Pan & Zoom inteligente** (11 templates + manual); **Magnetismo de espaços** + **Juntar Espaços**; **seleção múltipla de mídias em sequência**; **mouse, cliques animados, botões e teclas 3D combinadas**; **46 SFX & paisagens sonoras** + **11 efeitos de voz** (Megafone, Rádio, Caverna etc.); **IA para detectar, seguir e remover objetos** + configuração rápida de modelos gratuitos; **novo ícone grafite/carmim premium** sem gradientes roxos de IA; **correções Android** (fim do vídeo piscando após cortes, rolagem/responsividade total, título responsivo e separação real entre Modo Simples e Modo Pro). |
 | **1.0.0** (05/12/2026) | 💻 Linux · 📱 Android · 🪟 Windows · 🍎 macOS | Lançamento inicial completo: linha do tempo multipista com agulha precisa, 21 transições animadas, 24 filtros de cor, 18 VFX, 10 máscaras, 16 textos, 8 legendas (SRT/VTT), 127 ícones customizáveis, desenhos em tela, rack de áudio DSP + 16 SFX, narração ao vivo com interfaces externas, Estúdio IA multi-provedor, 19 templates de exportação + compactador de tamanho, GPU, 8 temas, PT/EN/ES, Android retrato/paisagem assinado e auto-updater direto no app. |
 
-Notas detalhadas em [CHANGELOG.md](CHANGELOG.md) e [docs/release-notes/v1.1.0.md](docs/release-notes/v1.1.0.md).
+Notas detalhadas em [CHANGELOG.md](CHANGELOG.md) e [docs/release-notes/v1.2.0.md](docs/release-notes/v1.2.0.md).
 
 ---
 
@@ -268,6 +272,8 @@ As marcas citadas (YouTube, Instagram, TikTok, WhatsApp, Discord, iMovie, CapCut
 - **Pro Audio DSP, 11 Voice FX & 46 Offline SFX:** 1-click **Voice FX** (Megaphone, Vintage Radio, Cave, Phone, Robot, Arena, Podcast), Noise Reducer, 5-Band EQ, Reverb, Compressor, Auto-Ducking, **46 offline SFX & soundscapes** (Cartoon, Horror, Sports, Nature, UI, Cinema, Retro), and live voiceover with external USB/XLR interfaces.
 - **Multi-Provider AI Studio (Free Generous Quotas + Object Tracking):** 1-click quick setup for **Gemini 2.5 Flash Free, Groq Free, OpenRouter `:free`, and Ollama Local**, live API verification, **AI Object Detection, Tracking & Removal**, plus 19 export templates with **GPU acceleration** and **SHA-256 verified in-app updates**.
 
+- **New in 1.2.0:** stable preview (no more black screen), native export with every effect applied, verified GPU encoding with automatic GPU/RAM tuning, any video format, **full-screen and second-monitor preview**, **My Projects** with project deletion, platform badges + 14 new export templates, and fixed AI providers.
+
 **Download:** grab your installer from the [latest release](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest).
 
 ## 🇪🇸 Español
@@ -279,6 +285,8 @@ As marcas citadas (YouTube, Instagram, TikTok, WhatsApp, Discord, iMovie, CapCut
 - **Superposiciones de Tutorial y Bibliotecas Animadas:** **punteros de ratón, clics animados, botones y teclas 3D combinadas**, 21 transiciones, 24 filtros de color, 18 VFX, 16 plantillas de texto, 8 estilos de subtítulos (SRT/VTT), **127 íconos personalizables** y dibujo libre en pantalla.
 - **Audio DSP, 11 Efectos de Voz y 46 SFX Offline:** efectos de voz en 1 clic (**Megáfono, Radio Antigua, Cueva**, Teléfono, Robot, Estadio), Reductor de Ruido, EQ de 5 bandas, Reverb, Compresor, **46 SFX y paisajes sonoros offline** (Caricaturas, Terror, Deporte, Naturaleza, UI) y narración en vivo con interfaces USB/XLR.
 - **Estudio IA (Modelos Gratuitos + Rastreo/Eliminación de Objetos):** configuración rápida para **Gemini 2.5 Flash, Groq, OpenRouter `:free` y Ollama Local**, detección, seguimiento y eliminación de objetos, más 19 plantillas de exportación con **GPU** y actualizaciones automáticas sin desinstalar.
+
+- **Novedades 1.2.0:** vista previa estable (sin pantalla negra), exportación nativa con todos los efectos, GPU verificada con ajuste automático de GPU/RAM, cualquier formato de video, **vista previa en pantalla completa y en el segundo monitor**, **Mis Proyectos** con eliminación de proyectos, insignias de plataformas + 14 nuevas plantillas y proveedores de IA corregidos.
 
 **Descarga:** obtén el instalador en la [última versión](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest).
 

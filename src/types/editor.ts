@@ -299,6 +299,10 @@ export interface MediaAsset {
   sizeBytes?: number;
   codec?: string;
   sfxId?: string;
+  /** True when the media file could not be found in this session (relink needed). */
+  missing?: boolean;
+  /** True when the WebView cannot decode the original and a compatibility proxy is in use. */
+  transcoded?: boolean;
 }
 
 export interface PanZoomConfig {
@@ -453,6 +457,8 @@ export interface HardwareSettings {
   ramCacheLimitMb: number;
   previewQuality: 'full' | 'half' | 'quarter';
   realtimeWaveforms: boolean;
+  /** Adjusts preview quality, RAM cache and proxies to the detected RAM/GPU automatically. */
+  autoTune?: boolean;
 }
 
 export interface PermissionSettings {
@@ -480,7 +486,7 @@ export interface AppSettings {
 export interface ExportPreset {
   id: string;
   name: string;
-  category: 'social' | 'messenger' | 'cinema' | 'web' | 'audio';
+  category: 'social' | 'messenger' | 'streaming' | 'cinema' | 'web' | 'audio';
   icon: string;
   width: number;
   height: number;

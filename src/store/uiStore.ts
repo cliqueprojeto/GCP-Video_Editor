@@ -61,7 +61,13 @@ interface UiState {
   isMobile: boolean;
   isLandscape: boolean;
   fpsEstimate: number;
+  previewDetached: boolean;
+  previewFullscreen: boolean;
+  projectsOpen: boolean;
 
+  setPreviewDetached: (v: boolean) => void;
+  setPreviewFullscreen: (v: boolean) => void;
+  setProjectsOpen: (v: boolean) => void;
   setAssetTab: (tab: AssetTab) => void;
   setInspectorTab: (tab: InspectorTab) => void;
   openModal: (modal: 'support' | 'settings' | 'export' | 'ai' | 'voiceover', open?: boolean) => void;
@@ -98,6 +104,13 @@ export const useUiStore = create<UiState>((set) => ({
   isMobile: typeof window !== 'undefined' ? window.innerWidth < 900 : false,
   isLandscape: typeof window !== 'undefined' ? window.innerWidth > window.innerHeight : true,
   fpsEstimate: 60,
+  previewDetached: false,
+  previewFullscreen: false,
+  projectsOpen: false,
+
+  setPreviewDetached: (previewDetached) => set({ previewDetached }),
+  setPreviewFullscreen: (previewFullscreen) => set({ previewFullscreen }),
+  setProjectsOpen: (projectsOpen) => set({ projectsOpen }),
 
   setAssetTab: (assetTab) => set({ assetTab }),
   setInspectorTab: (inspectorTab) => set({ inspectorTab }),

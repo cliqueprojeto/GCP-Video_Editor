@@ -54,7 +54,12 @@ pub fn run() {
         .manage(media::ExportCancel(std::sync::Arc::new(
             std::sync::atomic::AtomicBool::new(false),
         )))
+        .manage(media::RenderState(Mutex::new(None)))
         .setup(|app| {
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                let _ = std::fs::create_dir_all(&dir);
+                media::set_app_data_dir(dir);
+            }
             // Linux (WebKitGTK): libera microfone e dispositivos externos de áudio para narração ao vivo.
             #[cfg(target_os = "linux")]
             {
@@ -81,8 +86,6 @@ pub fn run() {
                     });
                 }
             }
-            #[cfg(not(target_os = "linux"))]
-            let _ = app;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -92,13 +95,19 @@ pub fn run() {
             system::read_text_file,
             system::write_text_file,
             system::write_binary_file,
+            system::write_binary_raw,
             system::update_download,
             system::update_install,
             media::detect_ffmpeg,
             media::probe_media,
             media::extract_waveform,
             media::generate_proxy,
-            media::export_video,
+            media::prepare_media,
+            media::install_ffmpeg,
+            media::render_begin,
+            media::render_frame,
+            media::render_finish,
+            media::write_temp_media,
             media::cancel_export,
         ])
         .build(tauri::generate_context!())
