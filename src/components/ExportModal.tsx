@@ -12,9 +12,9 @@ import {
   Loader2,
   MessageCircle,
   Music,
+  Layers,
   Share2,
   SlidersHorizontal,
-  Sparkles,
   X,
 } from 'lucide-react';
 import type { ExportPreset, MediaAsset } from '../types/editor';
@@ -910,7 +910,7 @@ export const ExportModal: React.FC = () => {
                     border: '1px solid var(--border)',
                   }}
                 >
-                  <Sparkles size={13} color="var(--accent)" />
+                  <Layers size={13} color="var(--accent)" />
                   <span>
                     Renderização integrada Canvas + Web Audio (inclui textos, stickers, desenhos, filtros e efeitos).
                   </span>

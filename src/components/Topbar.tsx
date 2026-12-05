@@ -9,9 +9,9 @@ import {
   Moon,
   Plus,
   Redo2,
+  BrainCircuit,
   Save,
   Settings,
-  Sparkles,
   Sun,
   Undo2,
   Wand2,
@@ -157,7 +157,7 @@ export const Topbar: React.FC = () => {
 
       <div className="topbar-right">
         <button className="btn sm ai-glow" onClick={() => openModal('ai', true)}>
-          <Sparkles size={14} color="var(--gold)" />
+          <BrainCircuit size={14} color="var(--gold)" />
           <span className="hide-sm">{t('topbar.aiStudio')}</span>
         </button>
 

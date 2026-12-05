@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   Film,
+  FoldHorizontal,
   Lock,
   Magnet,
   Maximize2,
@@ -12,7 +13,6 @@ import {
   Music,
   Plus,
   Scissors,
-  Sparkles,
   Subtitles,
   Trash2,
   Type,
@@ -184,7 +184,7 @@ export const Timeline: React.FC = () => {
             onClick={() => rippleDeleteClip()}
             title={t('timeline.rippleDelete')}
           >
-            <Sparkles size={13} /> {t('timeline.ripple')}
+            <FoldHorizontal size={13} /> {t('timeline.ripple')}
           </button>
 
           <button

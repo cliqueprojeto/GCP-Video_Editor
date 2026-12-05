@@ -14,9 +14,9 @@ import {
   Palette,
   RotateCcw,
   Scissors,
+  Clapperboard,
   Sliders,
   Snowflake,
-  Sparkles,
   Trash2,
   Type,
   Volume2,
@@ -420,7 +420,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
           <div className="prop-group">
             <div className="prop-group-title">
               <span>{tl('tipsTitle')}</span>
-              <Sparkles size={12} style={{ color: 'var(--gold)' }} />
+              <Clapperboard size={12} style={{ color: 'var(--gold)' }} />
             </div>
             <p style={{ margin: 0, fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.45 }}>
               • {tl('tip1')}

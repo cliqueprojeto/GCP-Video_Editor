@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
 import {
   Film,
+  Flame,
   Layers,
   Mic,
   Music,
   Palette,
   Scissors,
   Sliders,
-  Sparkles,
   Sticker,
   Subtitles,
   Type,
@@ -177,7 +177,7 @@ export const MobileWorkspace: React.FC = () => {
           className={`mobile-nav-btn ${mobileSheetOpen && drawerMode === 'assets' && assetTab === 'vfx' ? 'active' : ''}`}
           onClick={() => openAssetDrawer('vfx')}
         >
-          <Sparkles size={17} />
+          <Flame size={17} />
           <span>{t('tabs.vfx')}</span>
         </button>
         <button

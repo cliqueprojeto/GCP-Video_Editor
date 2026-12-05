@@ -26,10 +26,12 @@ import {
   Search,
   Shapes,
   Sliders,
+  BrainCircuit,
+  LayoutGrid,
   Smile,
   Snowflake,
-  Sparkles,
   Square,
+  Sun,
   Type,
   Undo2,
   Upload,
@@ -193,7 +195,7 @@ const ALL_TABS: Array<{ id: AssetTab; labelKey: string; icon: LucideIconComponen
   { id: 'text', labelKey: 'tabs.text', icon: Type, simple: true },
   { id: 'subtitles', labelKey: 'tabs.subtitles', icon: Captions, simple: true },
   { id: 'stickers', labelKey: 'tabs.stickers', icon: Smile, simple: true },
-  { id: 'icons', labelKey: 'tabs.icons', icon: Sparkles, simple: false },
+  { id: 'icons', labelKey: 'tabs.icons', icon: LayoutGrid, simple: false },
   { id: 'shapes', labelKey: 'tabs.shapes', icon: Shapes, simple: false },
   { id: 'draw', labelKey: 'tabs.draw', icon: Brush, simple: false },
   { id: 'filters', labelKey: 'tabs.filters', icon: Sliders, simple: true },
@@ -715,7 +717,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
           )}
           {effectiveTab === 'subtitles' && (
             <button className="btn sm ai-glow" onClick={() => openModal('ai', true)}>
-              <Sparkles size={12} /> IA
+              <BrainCircuit size={12} /> IA
             </button>
           )}
           {effectiveTab === 'audio' && (
@@ -1110,7 +1112,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                   className="btn sm ai-glow block"
                   onClick={() => openModal('ai', true)}
                 >
-                  <Sparkles size={13} /> {tl('aiAutoSubtitles')}
+                  <BrainCircuit size={13} /> {tl('aiAutoSubtitles')}
                 </button>
               </div>
 
@@ -1347,7 +1349,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                     className={`btn sm ${iconGlow ? 'primary' : ''}`}
                     onClick={() => setIconGlow((v) => !v)}
                   >
-                    <Sparkles size={12} /> {tl('glow')}
+                    <Sun size={12} /> {tl('glow')}
                   </button>
                   <select
                     className="select"
@@ -2155,7 +2157,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                   disabled={analyzingSilence}
                   onClick={handleAutoRemoveSilences}
                 >
-                  <Sparkles size={13} />
+                  <BrainCircuit size={13} />
                   {analyzingSilence ? t('utilities.analyzing') : tl('removeSilencesAi')}
                 </button>
               </div>

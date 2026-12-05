@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, ExternalLink, RefreshCw, Sparkles, X } from 'lucide-react';
+import { ArrowUpCircle, Download, ExternalLink, RefreshCw, X } from 'lucide-react';
 import { useUiStore, toast } from '../store/uiStore';
 import { downloadAndInstallUpdate, RELEASES_PAGE_URL } from '../lib/updater';
 import { openUrl } from '../lib/platform';
@@ -51,7 +51,7 @@ export const UpdateBanner: React.FC = () => {
   return (
     <div className="update-banner">
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Sparkles size={15} color="var(--gold)" />
+        <ArrowUpCircle size={15} color="var(--gold)" />
         <strong>
           {t('update.available')} v{release.version}
         </strong>

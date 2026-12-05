@@ -15,9 +15,9 @@ import {
   Palette,
   Scissors,
   Search,
+  BrainCircuit,
   Send,
   Settings2,
-  Sparkles,
   Subtitles,
   Wand2,
   X,
@@ -358,7 +358,7 @@ export const AiStudioModal: React.FC = () => {
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <h2>
-              <Sparkles size={18} color="var(--gold)" /> {t('ai.title')}
+              <BrainCircuit size={18} color="var(--gold)" /> {t('ai.title')}
             </h2>
             <span
               className="gpu-chip"
@@ -584,7 +584,7 @@ export const AiStudioModal: React.FC = () => {
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <Sparkles size={15} color="var(--gold)" />
+                      <BrainCircuit size={15} color="var(--gold)" />
                       <strong>{t('ai.result')}</strong>
                       {directorResult.usedLocalFallback && (
                         <span
@@ -1154,7 +1154,7 @@ export const AiStudioModal: React.FC = () => {
                                   border: '1px solid rgba(34, 211, 238, 0.45)',
                                 }}
                               >
-                                <Sparkles size={10} /> Melhor Qualidade
+                                <Award size={10} /> Melhor Qualidade
                               </span>
                             )}
                             {m.verified && (

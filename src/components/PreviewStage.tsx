@@ -10,9 +10,9 @@ import {
   Pause,
   Pencil,
   Play,
-  Sparkles,
   Undo2,
   X,
+  Zap,
 } from 'lucide-react';
 import { useEditorStore } from '../store/editorStore';
 import { useUiStore, toast } from '../store/uiStore';
@@ -380,7 +380,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
               >
                 {tool === 'pen' && <Pencil size={13} />}
                 {tool === 'highlighter' && <Highlighter size={13} />}
-                {tool === 'neon' && <Sparkles size={13} />}
+                {tool === 'neon' && <Zap size={13} />}
                 {tool === 'eraser' && <Eraser size={13} />}
               </button>
             ))}

@@ -20,9 +20,9 @@ import {
   RotateCcw,
   Search,
   Settings,
+  ArrowUpCircle,
   ShieldCheck,
   Sliders,
-  Sparkles,
   X,
 } from 'lucide-react';
 import type { Lang, ShortcutAction, ThemeId } from '../types/editor';
@@ -1192,7 +1192,7 @@ export const SettingsModal: React.FC = () => {
                     >
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                         <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 14 }}>
-                          <Sparkles size={15} color="var(--gold)" />{' '}
+                          <ArrowUpCircle size={15} color="var(--gold)" />{' '}
                           {t('settings.updateAvailable', { version: updateResult.latestVersion })}
                         </strong>
                         <button
