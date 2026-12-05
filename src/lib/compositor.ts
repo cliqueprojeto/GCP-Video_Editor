@@ -3300,7 +3300,7 @@ async function seekVideoElement(
     } catch {
       finish();
     }
-    setTimeout(finish, 180);
+    setTimeout(finish, 1500);
   });
 }
 
@@ -3346,7 +3346,14 @@ export async function exportCanvasVideo(
     throw new Error('Failed to create 2D context for export canvas.');
   }
 
-  const videoStream = exportCanvas.captureStream(fps);
+  // Manual frame pushing (captureStream(0) + requestFrame) keeps video and audio aligned even
+  // when seeking/decoding is slower than real time (Android, large files).
+  const manualFrames = typeof (globalThis as { CanvasCaptureMediaStreamTrack?: unknown })
+    .CanvasCaptureMediaStreamTrack !== 'undefined';
+  const videoStream = exportCanvas.captureStream(manualFrames ? 0 : fps);
+  const captureTrack = videoStream.getVideoTracks()[0] as MediaStreamTrack & {
+    requestFrame?: () => void;
+  };
   const combinedTracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
 
   // Mix all playable audio clips (audio, voiceover, sfx, and video clips with audio) into a Web Audio stream
@@ -3482,6 +3489,7 @@ export async function exportCanvasVideo(
   });
 
   recorder.start(250);
+  const canPause = typeof recorder.pause === 'function' && typeof recorder.resume === 'function';
 
   const frameIntervalMs = 1000 / fps;
   const exportStartedAt = performance.now();
@@ -3493,6 +3501,17 @@ export async function exportCanvasVideo(
       }
 
       const currentTime = startTime + frame / fps;
+      const frameStartedAt = performance.now();
+
+      // Freeze the recording clock (video + audio) while this frame is being prepared.
+      if (frame > 0 && canPause) {
+        try {
+          recorder.pause();
+        } catch {
+          /* ignore */
+        }
+        await audioCtx?.suspend().catch(() => {});
+      }
 
       // Synchronize active video elements to exact frame timestamp
       const activeVideos = project.clips.filter(
@@ -3518,6 +3537,16 @@ export async function exportCanvasVideo(
 
       renderFrame(ctx, project, currentTime, mediaMap);
 
+      if (frame > 0 && canPause) {
+        await audioCtx?.resume().catch(() => {});
+        try {
+          recorder.resume();
+        } catch {
+          /* ignore */
+        }
+      }
+      if (manualFrames && captureTrack?.requestFrame) captureTrack.requestFrame();
+
       onProgress?.({
         progress: clamp((frame + 1) / totalFrames, 0, 0.99),
         currentFrame: frame + 1,
@@ -3526,14 +3555,15 @@ export async function exportCanvasVideo(
         stage: 'rendering',
       });
 
-      // Pace recording smoothly against real-time clock so captureStream timestamps match audio
-      const targetElapsed = (frame + 1) * frameIntervalMs;
-      const waitMs = targetElapsed - (performance.now() - exportStartedAt);
-      if (waitMs > 2) {
-        await new Promise((r) => setTimeout(r, Math.min(waitMs, frameIntervalMs)));
+      // Each frame occupies exactly one frame interval of recorded time.
+      if (canPause) {
+        await new Promise((r) => setTimeout(r, frameIntervalMs));
       } else {
-        await new Promise((r) => setTimeout(r, 0));
+        const targetElapsed = (frame + 1) * frameIntervalMs;
+        const waitMs = targetElapsed - (performance.now() - exportStartedAt);
+        await new Promise((r) => setTimeout(r, Math.max(0, Math.min(waitMs, frameIntervalMs))));
       }
+      void frameStartedAt;
     }
   } finally {
     onProgress?.({

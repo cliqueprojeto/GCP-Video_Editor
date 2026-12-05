@@ -1,3 +1,4 @@
+import { APP_VERSION } from '../lib/version';
 import React, { useState } from 'react';
 import { ArrowUpCircle, Download, ExternalLink, RefreshCw, X } from 'lucide-react';
 import { useUiStore, toast } from '../store/uiStore';
@@ -24,12 +25,12 @@ export const UpdateBanner: React.FC = () => {
     setPct(5);
     try {
       const checkPayload = release.rawResult ?? {
-        currentVersion: '1.1.0',
+        currentVersion: APP_VERSION,
         latestVersion: release.version,
         hasUpdate: true,
         releaseUrl: release.htmlUrl || RELEASES_PAGE_URL,
         releaseNotes: release.notes,
-        platform: { os: 'linux', arch: 'x86_64', package: release.packageKind || 'arch', version: '1.1.0' },
+        platform: { os: 'linux', arch: 'x86_64', package: release.packageKind || 'arch', version: APP_VERSION },
         asset: { name: release.fileName, browser_download_url: release.downloadUrl, size: 0 },
         sha256Asset: release.sha256Url
           ? { name: `${release.fileName}.sha256`, browser_download_url: release.sha256Url, size: 0 }

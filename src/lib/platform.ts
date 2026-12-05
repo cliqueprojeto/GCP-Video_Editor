@@ -1,3 +1,4 @@
+import { APP_VERSION } from './version';
 export interface PlatformInfo {
   os: string;
   arch: string;
@@ -11,6 +12,8 @@ export interface HardwareInfo {
   recommended_encoder: string;
   ffmpeg_available: boolean;
   ffprobe_available: boolean;
+  total_ram_mb?: number;
+  gpu_name?: string;
 }
 
 export interface PickedMediaFile {
@@ -209,22 +212,62 @@ export async function pickMediaFiles(options?: {
             name: 'Media',
             extensions: [
               'mp4',
+              'm4v',
               'mov',
               'mkv',
               'webm',
               'avi',
-              'm4v',
+              'wmv',
+              'flv',
+              'f4v',
+              '3gp',
+              '3g2',
+              'mpg',
+              'mpeg',
+              'm2v',
+              'mts',
+              'm2ts',
+              'ts',
+              'vob',
+              'ogv',
+              'mxf',
+              'dv',
+              'hevc',
+              'h264',
+              '264',
+              '265',
+              'y4m',
+              'asf',
+              'rm',
+              'rmvb',
+              'divx',
               'png',
               'jpg',
               'jpeg',
               'webp',
               'gif',
+              'bmp',
+              'svg',
+              'avif',
+              'tif',
+              'tiff',
+              'heic',
+              'heif',
               'mp3',
               'wav',
               'ogg',
+              'oga',
               'flac',
               'm4a',
               'aac',
+              'opus',
+              'wma',
+              'aif',
+              'aiff',
+              'ac3',
+              'amr',
+              'mka',
+              'weba',
             ],
           },
         ],
@@ -274,6 +317,15 @@ export async function writeBinaryFileNative(path: string, dataBase64: string): P
   }
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke('write_binary_file', { path, dataBase64 });
+}
+
+/** Writes a Blob to disk through raw IPC (no base64 copy of large exported videos). */
+export async function writeBlobNative(path: string, blob: Blob): Promise<void> {
+  if (!isTauri()) throw new Error('Native binary write is only available in Tauri');
+  const { invoke } = await import('@tauri-apps/api/core');
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const encodedPath = btoa(String.fromCharCode(...new TextEncoder().encode(path)));
+  await invoke('write_binary_raw', bytes, { headers: { 'x-path': encodedPath } });
 }
 
 export async function saveProjectDialog(defaultName = 'projeto.gcpvid'): Promise<string | null> {
@@ -346,7 +398,7 @@ export async function saveExportDialog(defaultName: string, ext: string): Promis
 
 export async function getPlatformInfo(): Promise<PlatformInfo> {
   if (isAndroid()) {
-    const nativeVersion = getGcpNative()?.getVersion?.() || '1.1.0';
+    const nativeVersion = getGcpNative()?.getVersion?.() || APP_VERSION;
     return {
       os: 'android',
       arch: 'aarch64',
@@ -372,7 +424,7 @@ export async function getPlatformInfo(): Promise<PlatformInfo> {
     os,
     arch: /arm64|aarch64/i.test(ua) ? 'aarch64' : 'x86_64',
     package: 'web',
-    version: '1.1.0',
+    version: APP_VERSION,
   };
 }
 
@@ -391,12 +443,18 @@ export async function getHardwareInfo(): Promise<HardwareInfo> {
     }
   }
 
+  const deviceMemoryGb =
+    typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+      : undefined;
   return {
     cpu_threads: fallbackThreads,
     gpu_encoders: [],
     recommended_encoder: 'libx264',
     ffmpeg_available: false,
     ffprobe_available: false,
+    total_ram_mb: deviceMemoryGb ? deviceMemoryGb * 1024 : 0,
+    gpu_name: webglRendererName(),
   };
 }
 
@@ -418,5 +476,21 @@ export async function takeLaunchFiles(): Promise<string[]> {
     return await invoke<string[]>('take_launch_files');
   } catch {
     return [];
+  }
+}
+
+/** GPU name reported by WebGL (used on Android/browser where no native probe exists). */
+export function webglRendererName(): string {
+  if (typeof document === 'undefined') return '';
+  try {
+    const c = document.createElement('canvas');
+    const gl = (c.getContext('webgl') || c.getContext('experimental-webgl')) as WebGLRenderingContext | null;
+    if (!gl) return '';
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const name = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return String(name || '').slice(0, 90);
+  } catch {
+    return '';
   }
 }

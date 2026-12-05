@@ -5,6 +5,33 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.2.0] — 2026-12-05
+
+### Adicionado
+- **Prévia em tela cheia** e **prévia destacável para o 2º monitor** (abre direto em tela cheia no outro monitor; 1 clique para recolher).
+- **Meus Projetos**: abrir, duplicar, buscar e **excluir projetos** (remove também as mídias internas exclusivas do projeto).
+- **Selos das plataformas** nos modelos de exportação e nova aba **Streaming** com 14 novos modelos (Facebook, Kwai, Pinterest, Threads, Snapchat, Telegram, YouTube Live, Twitch, Kick, Vimeo 4K, Streaming 4K H.265, Spotify Video Podcast).
+- **Otimização automática de GPU e RAM** com detecção de memória e placa de vídeo; **instalação do FFmpeg em 1 clique**.
+- **Reconectar mídia** para arquivos movidos ou apagados.
+- Importação de WMV, FLV, 3GP, MPG, MTS/M2TS, TS, VOB, OGV, MXF, DV, HEVC, HEIC/AVIF, Opus, WMA, AIFF, AC3 e outros.
+- Exportação em MOV, WebM (VP9), GIF otimizado, MP3, WAV, FLAC, OGG e M4A.
+
+### Corrigido
+- Prévia escura e vídeos que não tocavam na timeline (novo motor de reprodução, mídias recuperadas ao reabrir o app).
+- Salvamento automático falhando em projetos grandes (limite de 5 MB do armazenamento local).
+- Exportação por FFmpeg que ignorava clipes, textos, efeitos, filtros e transições.
+- Encoders de GPU listados mas inutilizáveis (agora testados antes do uso, com troca automática para CPU).
+- Áudio fora de sincronia na exportação pelo Android e pelo navegador.
+- Recursos de IA sem resposta mesmo com chave de API (Gemini 2.5/3, OpenAI o-series/GPT-5, DeepSeek, servidores locais).
+- FFmpeg não encontrado no macOS ao abrir pelo Finder; janelas de console piscando no Windows.
+- Consumo excessivo de RAM ao gerar ondas sonoras de arquivos grandes.
+- Atualização pelo app no pacote universal Linux `.tar.gz`.
+
+### Alterado
+- Pacote `.deb` passa a depender dos codecs GStreamer necessários para a prévia (`gstreamer1.0-libav`, `gstreamer1.0-plugins-good`).
+
+---
+
 ## [1.1.0] — 2026-12-05
 
 ### Adicionado

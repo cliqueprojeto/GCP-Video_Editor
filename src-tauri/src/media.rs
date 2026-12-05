@@ -1,16 +1,66 @@
+//! Camada nativa de mídia do GCP-Video Editor: localização do FFmpeg em todos os sistemas,
+//! detecção *verificada* de encoders de GPU, conversão de formatos que a WebView não decodifica,
+//! proxies para 4K e o pipeline de renderização final (quadros compostos + mixagem de áudio).
+
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 type R<T> = Result<T, String>;
 
 pub struct ExportCancel(pub Arc<AtomicBool>);
 
-pub fn has_binary(bin: &str) -> bool {
-    Command::new(bin)
+/// Sessão de renderização ativa (FFmpeg recebendo quadros pelo stdin).
+pub struct RenderState(pub Mutex<Option<RenderSession>>);
+
+pub struct RenderSession {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    output_path: String,
+    frames: u64,
+    temp_files: Vec<PathBuf>,
+}
+
+// ------------------------------------------------------------------ binários
+
+static APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+static TOOL_CACHE: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
+static VERIFIED_ENCODERS: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+pub fn set_app_data_dir(dir: PathBuf) {
+    let _ = APP_DATA_DIR.set(dir);
+}
+
+fn exe_name(base: &str) -> String {
+    if cfg!(windows) {
+        format!("{base}.exe")
+    } else {
+        base.to_string()
+    }
+}
+
+/// Cria um `Command` sem abrir janela de console no Windows.
+pub fn quiet_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn runs(bin: &Path) -> bool {
+    quiet_command(bin)
         .arg("-version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -19,32 +69,180 @@ pub fn has_binary(bin: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn candidate_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(d) = APP_DATA_DIR.get() {
+        dirs.push(d.join("ffmpeg").join("bin"));
+        dirs.push(d.join("ffmpeg"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.to_path_buf());
+            dirs.push(parent.join("ffmpeg"));
+            // macOS: GCP-Video Editor.app/Contents/MacOS -> Contents/Resources
+            dirs.push(parent.join("../Resources"));
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    if cfg!(target_os = "macos") {
+        // Apps abertos pelo Finder não herdam o PATH do Homebrew/MacPorts.
+        for d in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin"] {
+            dirs.push(PathBuf::from(d));
+        }
+    } else if cfg!(windows) {
+        dirs.push(PathBuf::from(r"C:\ffmpeg\bin"));
+        dirs.push(PathBuf::from(r"C:\Program Files\ffmpeg\bin"));
+        dirs.push(PathBuf::from(r"C:\ProgramData\chocolatey\bin"));
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(&local).join(r"Microsoft\WinGet\Links"));
+        }
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            dirs.push(PathBuf::from(home).join(r"scoop\shims"));
+        }
+    } else {
+        for d in ["/usr/bin", "/usr/local/bin", "/snap/bin", "/var/lib/flatpak/exports/bin"] {
+            dirs.push(PathBuf::from(d));
+        }
+    }
+    dirs
+}
+
+fn find_tool(base: &str) -> Option<PathBuf> {
+    let name = exe_name(base);
+    for dir in candidate_dirs() {
+        let p = dir.join(&name);
+        if p.is_file() && runs(&p) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Caminhos resolvidos de ffmpeg e ffprobe (em cache).
+pub fn tools() -> Option<(PathBuf, PathBuf)> {
+    if let Ok(cache) = TOOL_CACHE.lock() {
+        if let Some(t) = cache.as_ref() {
+            return Some(t.clone());
+        }
+    }
+    let ffmpeg = find_tool("ffmpeg")?;
+    let ffprobe = ffmpeg
+        .parent()
+        .map(|d| d.join(exe_name("ffprobe")))
+        .filter(|p| p.is_file())
+        .or_else(|| find_tool("ffprobe"))
+        .unwrap_or_else(|| PathBuf::from(exe_name("ffprobe")));
+    let pair = (ffmpeg, ffprobe);
+    if let Ok(mut cache) = TOOL_CACHE.lock() {
+        *cache = Some(pair.clone());
+    }
+    Some(pair)
+}
+
+fn reset_tool_cache() {
+    if let Ok(mut c) = TOOL_CACHE.lock() {
+        *c = None;
+    }
+    if let Ok(mut c) = VERIFIED_ENCODERS.lock() {
+        *c = None;
+    }
+}
+
+fn ffmpeg_cmd() -> R<Command> {
+    let (ffmpeg, _) = tools().ok_or_else(|| {
+        "FFmpeg não encontrado. Instale pelo botão em Configurações › Hardware ou pelo gerenciador de pacotes do sistema.".to_string()
+    })?;
+    Ok(quiet_command(ffmpeg))
+}
+
+pub fn has_ffprobe() -> bool {
+    tools().map(|(_, p)| runs(&p)).unwrap_or(false)
+}
+
+// --------------------------------------------------------- encoders de GPU
+
+const GPU_CANDIDATES: [&str; 10] = [
+    "h264_nvenc",
+    "hevc_nvenc",
+    "h264_videotoolbox",
+    "hevc_videotoolbox",
+    "h264_qsv",
+    "hevc_qsv",
+    "h264_amf",
+    "hevc_amf",
+    "h264_vaapi",
+    "hevc_vaapi",
+];
+
+fn vaapi_device() -> Option<String> {
+    for n in 128..136 {
+        let p = format!("/dev/dri/renderD{n}");
+        if Path::new(&p).exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Faz um encode real de 0,2 s: um encoder só é oferecido se a GPU de fato o suportar
+/// (builds do FFmpeg listam NVENC/AMF mesmo em máquinas sem a placa correspondente).
+fn encoder_works(enc: &str) -> bool {
+    let Ok(mut cmd) = ffmpeg_cmd() else { return false };
+    cmd.args(["-hide_banner", "-loglevel", "error"]);
+    if enc.ends_with("_vaapi") {
+        let Some(dev) = vaapi_device() else { return false };
+        cmd.args(["-vaapi_device", &dev]);
+    }
+    cmd.args(["-f", "lavfi", "-i", "color=c=black:s=320x240:r=30:d=0.2"]);
+    if enc.ends_with("_vaapi") {
+        cmd.args(["-vf", "format=nv12,hwupload"]);
+    } else if enc.ends_with("_qsv") {
+        cmd.args(["-pix_fmt", "nv12"]);
+    } else {
+        cmd.args(["-pix_fmt", "yuv420p"]);
+    }
+    cmd.args(["-c:v", enc, "-frames:v", "4", "-f", "null", "-"]);
+    let Ok(mut child) = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
+        return false;
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if started.elapsed() > Duration::from_secs(8) => {
+                let _ = child.kill();
+                return false;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Err(_) => return false,
+        }
+    }
+}
+
+/// (ffmpeg disponível, encoders de GPU verificados em ordem de preferência)
 pub fn detect_gpu_encoders() -> (bool, Vec<String>) {
-    let out = match Command::new("ffmpeg")
-        .args(["-hide_banner", "-encoders"])
-        .output()
-    {
+    let Ok(mut cmd) = ffmpeg_cmd() else {
+        return (false, Vec::new());
+    };
+    if let Ok(cache) = VERIFIED_ENCODERS.lock() {
+        if let Some(list) = cache.as_ref() {
+            return (true, list.clone());
+        }
+    }
+    let listed = match cmd.args(["-hide_banner", "-encoders"]).output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
         _ => return (false, Vec::new()),
     };
-
-    let candidates = [
-        "h264_nvenc",
-        "hevc_nvenc",
-        "h264_vaapi",
-        "hevc_vaapi",
-        "h264_qsv",
-        "hevc_qsv",
-        "h264_amf",
-        "hevc_amf",
-        "h264_videotoolbox",
-        "hevc_videotoolbox",
-    ];
-    let mut found = Vec::new();
-    for enc in candidates {
-        if out.contains(enc) {
-            found.push(enc.to_string());
-        }
+    let found: Vec<String> = GPU_CANDIDATES
+        .iter()
+        .filter(|enc| listed.contains(*enc))
+        .filter(|enc| encoder_works(enc))
+        .map(|s| s.to_string())
+        .collect();
+    if let Ok(mut cache) = VERIFIED_ENCODERS.lock() {
+        *cache = Some(found.clone());
     }
     (true, found)
 }
@@ -53,33 +251,185 @@ pub fn detect_gpu_encoders() -> (bool, Vec<String>) {
 pub struct FfmpegInfo {
     pub available: bool,
     pub version: String,
+    pub path: String,
     pub gpu_encoders: Vec<String>,
 }
 
 #[tauri::command]
-pub fn detect_ffmpeg() -> FfmpegInfo {
-    let (available, gpu_encoders) = detect_gpu_encoders();
-    let version = if available {
-        Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .ok()
-            .and_then(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .next()
-                    .map(|s| s.to_string())
-            })
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-    FfmpegInfo {
-        available,
-        version,
-        gpu_encoders,
-    }
+pub async fn detect_ffmpeg() -> FfmpegInfo {
+    tauri::async_runtime::spawn_blocking(|| {
+        reset_tool_cache();
+        let (available, gpu_encoders) = detect_gpu_encoders();
+        let path = tools()
+            .map(|(p, _)| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let version = if available {
+            ffmpeg_cmd()
+                .ok()
+                .and_then(|mut c| c.arg("-version").output().ok())
+                .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().map(|s| s.to_string()))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        FfmpegInfo {
+            available,
+            version,
+            path,
+            gpu_encoders,
+        }
+    })
+    .await
+    .unwrap_or(FfmpegInfo {
+        available: false,
+        version: String::new(),
+        path: String::new(),
+        gpu_encoders: Vec::new(),
+    })
 }
+
+// --------------------------------------------------------- instalação FFmpeg
+
+#[derive(Clone, Serialize)]
+struct InstallProgress {
+    received: u64,
+    total: u64,
+    stage: String,
+}
+
+/// Baixa uma build estática do FFmpeg para a pasta do aplicativo (Windows, macOS e Linux),
+/// sem exigir privilégios de administrador.
+#[tauri::command]
+pub async fn install_ffmpeg(app: AppHandle) -> R<String> {
+    use tauri_plugin_http::reqwest;
+    let base = APP_DATA_DIR
+        .get()
+        .cloned()
+        .ok_or("pasta de dados do aplicativo indisponível")?;
+    let target = base.join("ffmpeg");
+    let _ = std::fs::remove_dir_all(&target);
+    std::fs::create_dir_all(target.join("bin")).map_err(|e| e.to_string())?;
+
+    let downloads: Vec<(&str, &str)> = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", _) => vec![(
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+            "ffmpeg.zip",
+        )],
+        ("linux", "aarch64") => vec![(
+            "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-arm64-static.tar.xz",
+            "ffmpeg.tar.xz",
+        )],
+        ("linux", _) => vec![(
+            "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz",
+            "ffmpeg.tar.xz",
+        )],
+        ("macos", _) => vec![
+            ("https://evermeet.cx/ffmpeg/getrelease/ffmpeg/zip", "ffmpeg.zip"),
+            ("https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip", "ffprobe.zip"),
+        ],
+        _ => return Err("Instalação automática indisponível neste sistema.".into()),
+    };
+
+    let client = reqwest::Client::builder()
+        .user_agent("GCP-Video-Editor")
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    for (url, file_name) in downloads {
+        let mut resp = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .error_for_status()
+            .map_err(|e| e.to_string())?;
+        let total = resp.content_length().unwrap_or(0);
+        let archive = target.join(file_name);
+        let mut file = std::fs::File::create(&archive).map_err(|e| e.to_string())?;
+        let mut received = 0u64;
+        let mut last = Instant::now();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+            file.write_all(&chunk).map_err(|e| e.to_string())?;
+            received += chunk.len() as u64;
+            if last.elapsed() > Duration::from_millis(150) {
+                let _ = app.emit(
+                    "ffmpeg-install-progress",
+                    InstallProgress {
+                        received,
+                        total,
+                        stage: "downloading".into(),
+                    },
+                );
+                last = Instant::now();
+            }
+        }
+        drop(file);
+        let _ = app.emit(
+            "ffmpeg-install-progress",
+            InstallProgress {
+                received,
+                total,
+                stage: "extracting".into(),
+            },
+        );
+        let status = if cfg!(target_os = "macos") {
+            quiet_command("ditto").arg("-x").arg("-k").arg(&archive).arg(&target).status()
+        } else {
+            // Windows 10+ inclui o bsdtar (tar.exe), que também extrai .zip.
+            quiet_command("tar").arg("-xf").arg(&archive).arg("-C").arg(&target).status()
+        };
+        if !status.map(|s| s.success()).unwrap_or(false) {
+            return Err("Falha ao extrair o FFmpeg baixado.".into());
+        }
+        let _ = std::fs::remove_file(&archive);
+    }
+
+    // Move ffmpeg/ffprobe encontrados em subpastas para ffmpeg/bin.
+    for tool in ["ffmpeg", "ffprobe"] {
+        let name = exe_name(tool);
+        if let Some(found) = find_file(&target, &name, 4) {
+            let dest = target.join("bin").join(&name);
+            if found != dest {
+                let _ = std::fs::rename(&found, &dest).or_else(|_| std::fs::copy(&found, &dest).map(|_| ()));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = quiet_command("xattr").args(["-dr", "com.apple.quarantine"]).arg(&target).status();
+    }
+    reset_tool_cache();
+    let (ok, _) = detect_gpu_encoders();
+    if !ok {
+        return Err("O FFmpeg foi baixado, mas não pôde ser executado neste sistema.".into());
+    }
+    Ok(target.join("bin").join(exe_name("ffmpeg")).to_string_lossy().to_string())
+}
+
+fn find_file(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut subdirs = Vec::new();
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_file() && p.file_name().map(|n| n == name).unwrap_or(false) {
+            return Some(p);
+        }
+        if p.is_dir() {
+            subdirs.push(p);
+        }
+    }
+    if depth == 0 {
+        return None;
+    }
+    subdirs.into_iter().find_map(|d| find_file(&d, name, depth - 1))
+}
+
+// ----------------------------------------------------------------- probe
 
 #[derive(Serialize)]
 pub struct MediaProbe {
@@ -95,27 +445,24 @@ pub struct MediaProbe {
 }
 
 #[tauri::command]
-pub fn probe_media(path: String) -> R<MediaProbe> {
+pub async fn probe_media(path: String) -> R<MediaProbe> {
+    tauri::async_runtime::spawn_blocking(move || probe_media_sync(path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn probe_media_sync(path: String) -> R<MediaProbe> {
     let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-    let out = Command::new("ffprobe")
-        .args([
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-            &path,
-        ])
+    let (_, ffprobe) = tools().ok_or("ffprobe indisponível")?;
+    let out = quiet_command(ffprobe)
+        .args(["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams"])
+        .arg(&path)
         .output()
         .map_err(|e| format!("ffprobe indisponível: {e}"))?;
-
     if !out.status.success() {
         return Err("Falha ao inspecionar arquivo de mídia".into());
     }
-
-    let val: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
     let duration = val["format"]["duration"]
         .as_str()
         .and_then(|s| s.parse::<f64>().ok())
@@ -132,16 +479,31 @@ pub fn probe_media(path: String) -> R<MediaProbe> {
         for s in streams {
             match s["codec_type"].as_str() {
                 Some("video") if !has_video => {
+                    // Capas embutidas (MP3/M4A) não são vídeo.
+                    if s["disposition"]["attached_pic"].as_i64() == Some(1) {
+                        continue;
+                    }
                     has_video = true;
                     width = s["width"].as_u64().unwrap_or(0) as u32;
                     height = s["height"].as_u64().unwrap_or(0) as u32;
+                    // Vídeos de celular gravados em retrato trazem rotação nos metadados.
+                    let rotation = s["tags"]["rotate"]
+                        .as_str()
+                        .and_then(|r| r.parse::<i64>().ok())
+                        .or_else(|| {
+                            s["side_data_list"].as_array().and_then(|l| {
+                                l.iter().find_map(|d| d["rotation"].as_i64())
+                            })
+                        })
+                        .unwrap_or(0);
+                    if rotation.abs() % 180 == 90 {
+                        std::mem::swap(&mut width, &mut height);
+                    }
                     codec = s["codec_name"].as_str().unwrap_or("").to_string();
-                    if let Some(rate) = s["r_frame_rate"].as_str() {
+                    if let Some(rate) = s["avg_frame_rate"].as_str().or(s["r_frame_rate"].as_str()) {
                         let parts: Vec<&str> = rate.split('/').collect();
                         if parts.len() == 2 {
-                            if let (Ok(num), Ok(den)) =
-                                (parts[0].parse::<f64>(), parts[1].parse::<f64>())
-                            {
+                            if let (Ok(num), Ok(den)) = (parts[0].parse::<f64>(), parts[1].parse::<f64>()) {
                                 if den > 0.0 && num > 0.0 {
                                     fps = (num / den).clamp(1.0, 240.0);
                                 }
@@ -173,337 +535,227 @@ pub fn probe_media(path: String) -> R<MediaProbe> {
     })
 }
 
-/// Extrai picos normalizados de forma de onda (0.0..1.0) para exibir na linha do tempo.
+/// Extrai picos normalizados de forma de onda (0.0..1.0) sem carregar o arquivo na RAM.
 #[tauri::command]
-pub fn extract_waveform(path: String, samples: Option<usize>) -> R<Vec<f32>> {
-    let target = samples.unwrap_or(160).clamp(32, 800);
-    let out = Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-i",
-            &path,
-            "-ac",
-            "1",
-            "-ar",
-            "4000",
-            "-f",
-            "s16le",
-            "pipe:1",
-        ])
-        .output()
-        .map_err(|e| format!("ffmpeg indisponível: {e}"))?;
-
-    if !out.status.success() || out.stdout.len() < 4 {
-        return Ok(vec![0.25; target]);
-    }
-
-    let pcm: Vec<i16> = out
-        .stdout
-        .chunks_exact(2)
-        .map(|c| i16::from_le_bytes([c[0], c[1]]))
-        .collect();
-    let chunk_size = (pcm.len() / target).max(1);
-    let mut peaks = Vec::with_capacity(target);
-    for chunk in pcm.chunks(chunk_size).take(target) {
-        let max_val = chunk
-            .iter()
-            .map(|&s| (s as i32).unsigned_abs())
-            .max()
-            .unwrap_or(0) as f32;
-        peaks.push((max_val / 32768.0).clamp(0.03, 1.0));
-    }
-    Ok(peaks)
+pub async fn extract_waveform(path: String, samples: Option<usize>) -> R<Vec<f32>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = samples.unwrap_or(160).clamp(32, 800);
+        let mut child = ffmpeg_cmd()?
+            .args(["-v", "error", "-i"])
+            .arg(&path)
+            .args(["-vn", "-ac", "1", "-ar", "2000", "-f", "s16le", "pipe:1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("ffmpeg indisponível: {e}"))?;
+        let mut raw = Vec::new();
+        if let Some(mut out) = child.stdout.take() {
+            let _ = out.read_to_end(&mut raw);
+        }
+        let _ = child.wait();
+        if raw.len() < 4 {
+            return Ok(vec![0.25; target]);
+        }
+        let pcm: Vec<i16> = raw.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        let chunk_size = (pcm.len() / target).max(1);
+        let peaks = pcm
+            .chunks(chunk_size)
+            .take(target)
+            .map(|chunk| {
+                let m = chunk.iter().map(|&s| (s as i32).unsigned_abs()).max().unwrap_or(0) as f32;
+                (m / 32768.0).clamp(0.03, 1.0)
+            })
+            .collect();
+        Ok(peaks)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-/// Gera vídeo proxy otimizado (720p ultrarrápido) para edição fluida de arquivos 4K com economia de RAM.
+// ------------------------------------------------- proxy / compatibilidade
+
+fn cache_dir(sub: &str) -> R<PathBuf> {
+    let base = APP_DATA_DIR
+        .get()
+        .cloned()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(sub);
+    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    Ok(base)
+}
+
+fn stable_key(path: &str, extra: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let meta = std::fs::metadata(path).ok();
+    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let mtime = meta
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut h = Sha256::new();
+    h.update(format!("{path}|{size}|{mtime}|{extra}"));
+    hex::encode(&h.finalize()[..10])
+}
+
+/// Converte qualquer vídeo (HEVC, ProRes, DNxHD, AVI, WMV, FLV, MTS, MPEG-2, VOB, 3GP...) em um
+/// arquivo que a WebView reproduz: H.264/AAC em MP4 ou, onde não houver H.264 (WebKitGTK sem
+/// gst-libav), VP8/Opus em WebM. Também gera proxies leves para 4K. O resultado fica em cache.
 #[tauri::command]
-pub async fn generate_proxy(input_path: String, max_height: Option<u32>) -> R<String> {
-    let h = max_height.unwrap_or(720).clamp(360, 1080);
-    let dir = std::env::temp_dir().join("gcp-video-editor-proxies");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let stem = std::path::Path::new(&input_path)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("clip");
-    let out_path = dir.join(format!("{stem}_proxy_{h}p.mp4"));
-    let out_str = out_path.to_string_lossy().to_string();
+pub async fn prepare_media(
+    app: AppHandle,
+    input_path: String,
+    max_height: Option<u32>,
+    container: Option<String>,
+    gpu: Option<bool>,
+) -> R<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let h = max_height.unwrap_or(720).clamp(240, 2160);
+        let webm = container.as_deref() == Some("webm");
+        let ext = if webm { "webm" } else { "mp4" };
+        let dir = cache_dir("proxies")?;
+        let stem: String = Path::new(&input_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("clip")
+            .chars()
+            .filter(|c| c.is_alphanumeric() || "-_".contains(*c))
+            .take(40)
+            .collect();
+        let out_path = dir.join(format!("{stem}_{}_{h}p.{ext}", stable_key(&input_path, ext)));
+        if out_path.is_file() && std::fs::metadata(&out_path).map(|m| m.len() > 1024).unwrap_or(false) {
+            return Ok(out_path.to_string_lossy().to_string());
+        }
+        let tmp = out_path.with_extension(format!("part.{ext}"));
+        let total = probe_media_sync(input_path.clone()).map(|p| p.duration).unwrap_or(0.0);
 
-    let status = Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-i",
-            &input_path,
-            "-vf",
-            &format!("scale=-2:{h}"),
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-crf",
-            "26",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "128k",
-            "-movflags",
-            "+faststart",
-            &out_str,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| e.to_string())?;
+        let scale = format!("scale=-2:'min({h},ih)':flags=bicubic,format=yuv420p");
+        let mut attempts: Vec<Vec<String>> = Vec::new();
+        if webm {
+            attempts.push(
+                [
+                    "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "0", "-crf", "12",
+                    "-qmin", "4", "-qmax", "40", "-row-mt", "1", "-c:a", "libopus", "-b:a", "128k",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            );
+        } else {
+            if gpu.unwrap_or(true) {
+                let (_, encs) = detect_gpu_encoders();
+                for enc in encs.iter().filter(|e| e.starts_with("h264_") && !e.ends_with("_vaapi")) {
+                    attempts.push(vec![
+                        "-c:v".into(), enc.clone(), "-b:v".into(), "8M".into(),
+                        "-c:a".into(), "aac".into(), "-b:a".into(), "160k".into(),
+                    ]);
+                }
+            }
+            attempts.push(
+                [
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-tune", "fastdecode",
+                    "-c:a", "aac", "-b:a", "160k",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            );
+        }
 
-    if !status.success() {
-        return Err("Falha ao gerar mídia proxy".into());
-    }
-    Ok(out_str)
+        let mut last_err = String::from("falha desconhecida");
+        for codec_args in attempts {
+            let mut cmd = ffmpeg_cmd()?;
+            cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-i"])
+                .arg(&input_path)
+                .args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &scale, "-g", "30"])
+                .args(&codec_args)
+                .args(["-ac", "2", "-ar", "48000"]);
+            if !webm {
+                cmd.args(["-movflags", "+faststart"]);
+            }
+            cmd.arg(&tmp);
+            match run_with_progress(&app, cmd, total, "proxy-progress", None) {
+                Ok(()) => {
+                    std::fs::rename(&tmp, &out_path).map_err(|e| e.to_string())?;
+                    return Ok(out_path.to_string_lossy().to_string());
+                }
+                Err(e) => {
+                    last_err = e;
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+        }
+        Err(format!("Não foi possível converter o arquivo: {last_err}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-#[derive(Deserialize)]
-pub struct ExportClipSpec {
-    pub path: String,
-    pub trim_start: f64,
-    pub duration: f64,
-    pub speed: f64,
-    pub volume: f64,
-    pub muted: bool,
-    pub brightness: f64,
-    pub contrast: f64,
-    pub saturation: f64,
-    pub noise_reduction: f64,
-    pub reverb: f64,
-    pub eq_low: f64,
-    pub eq_mid: f64,
-    pub eq_high: f64,
-}
-
-#[derive(Deserialize)]
-pub struct ExportRequest {
-    pub output_path: String,
-    pub width: u32,
-    pub height: u32,
-    pub fps: u32,
-    pub format: String,
-    pub encoder: String,
-    pub video_bitrate_kbps: u32,
-    pub audio_bitrate_kbps: u32,
-    pub audio_only: bool,
-    pub total_duration: f64,
-    pub clips: Vec<ExportClipSpec>,
-    pub subtitle_srt_path: Option<String>,
-    pub overlay_png_path: Option<String>,
+/// Mantido por compatibilidade com versões anteriores da interface.
+#[tauri::command]
+pub async fn generate_proxy(app: AppHandle, input_path: String, max_height: Option<u32>) -> R<String> {
+    prepare_media(app, input_path, max_height, Some("mp4".into()), Some(true)).await
 }
 
 #[derive(Clone, Serialize)]
-struct ExportProgress {
+struct JobProgress {
     percent: f64,
     time_sec: f64,
     stage: String,
 }
 
-#[tauri::command]
-pub fn cancel_export(state: tauri::State<ExportCancel>) {
-    state.0.store(true, Ordering::SeqCst);
+fn spawn_stderr_tail(child: &mut Child) -> Arc<Mutex<VecDeque<String>>> {
+    let tail = Arc::new(Mutex::new(VecDeque::with_capacity(24)));
+    if let Some(stderr) = child.stderr.take() {
+        let t = tail.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if let Ok(mut q) = t.lock() {
+                    if q.len() >= 20 {
+                        q.pop_front();
+                    }
+                    q.push_back(line);
+                }
+            }
+        });
+    }
+    tail
 }
 
-#[tauri::command]
-pub async fn export_video(
-    app: AppHandle,
-    cancel: tauri::State<'_, ExportCancel>,
-    req: ExportRequest,
-) -> R<String> {
-    cancel.0.store(false, Ordering::SeqCst);
-    let cancel_flag = cancel.0.clone();
+fn tail_text(tail: &Arc<Mutex<VecDeque<String>>>) -> String {
+    tail.lock()
+        .map(|q| q.iter().rev().take(4).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | "))
+        .unwrap_or_default()
+}
 
-    if req.clips.is_empty() {
-        return Err("Adicione pelo menos um clipe de mídia com arquivo local para exportar via FFmpeg.".into());
-    }
-
-    let first = &req.clips[0];
-    let mut args: Vec<String> = vec!["-y".into(), "-progress".into(), "pipe:1".into()];
-
-    for clip in &req.clips {
-        if clip.trim_start > 0.0 {
-            args.push("-ss".into());
-            args.push(format!("{:.3}", clip.trim_start));
-        }
-        if clip.duration > 0.0 {
-            args.push("-t".into());
-            args.push(format!("{:.3}", clip.duration));
-        }
-        args.push("-i".into());
-        args.push(clip.path.clone());
-    }
-
-    if let Some(ref png) = req.overlay_png_path {
-        if std::path::Path::new(png).exists() {
-            args.push("-i".into());
-            args.push(png.clone());
-        }
-    }
-
-    if req.audio_only {
-        let mut af: Vec<String> = Vec::new();
-        if first.noise_reduction > 0.05 {
-            let nr = (first.noise_reduction * 40.0).clamp(5.0, 45.0);
-            af.push(format!("afftdn=nr={nr:.1}"));
-        }
-        if first.eq_low.abs() > 0.5 {
-            af.push(format!("equalizer=f=120:width_type=o:width=1.5:g={:.1}", first.eq_low));
-        }
-        if first.eq_mid.abs() > 0.5 {
-            af.push(format!("equalizer=f=1000:width_type=o:width=1.5:g={:.1}", first.eq_mid));
-        }
-        if first.eq_high.abs() > 0.5 {
-            af.push(format!("equalizer=f=6000:width_type=o:width=1.5:g={:.1}", first.eq_high));
-        }
-        if first.reverb > 0.05 {
-            let decay = (0.2 + first.reverb * 0.55).min(0.8);
-            af.push(format!("aecho=0.8:0.88:60:{decay:.2}"));
-        }
-        af.push(format!("volume={:.2}", if first.muted { 0.0 } else { first.volume }));
-        args.push("-vn".into());
-        args.push("-af".into());
-        args.push(af.join(","));
-        match req.format.as_str() {
-            "wav" => {
-                args.extend(["-c:a".into(), "pcm_s16le".into()]);
-            }
-            "flac" => {
-                args.extend(["-c:a".into(), "flac".into()]);
-            }
-            _ => {
-                args.extend([
-                    "-c:a".into(),
-                    "libmp3lame".into(),
-                    "-b:a".into(),
-                    format!("{}k", req.audio_bitrate_kbps.max(96)),
-                ]);
-            }
-        }
-        args.push(req.output_path.clone());
-    } else {
-        let mut vf: Vec<String> = vec![format!(
-            "scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2:black,setsar=1",
-            req.width, req.height, req.width, req.height
-        )];
-
-        if (first.brightness.abs() > 0.01)
-            || ((first.contrast - 1.0).abs() > 0.01)
-            || ((first.saturation - 1.0).abs() > 0.01)
-        {
-            vf.push(format!(
-                "eq=brightness={:.2}:contrast={:.2}:saturation={:.2}",
-                first.brightness.clamp(-0.8, 0.8),
-                first.contrast.clamp(0.2, 2.5),
-                first.saturation.clamp(0.0, 3.0)
-            ));
-        }
-
-        if (first.speed - 1.0).abs() > 0.02 {
-            let pts = (1.0 / first.speed.clamp(0.25, 8.0)).clamp(0.125, 4.0);
-            vf.push(format!("setpts={pts:.4}*PTS"));
-        }
-
-        if let Some(ref srt) = req.subtitle_srt_path {
-            if std::path::Path::new(srt).exists() {
-                let escaped = srt.replace('\\', "/").replace(':', "\\:");
-                vf.push(format!("subtitles='{escaped}'"));
-            }
-        }
-
-        args.push("-vf".into());
-        args.push(vf.join(","));
-        args.push("-r".into());
-        args.push(req.fps.clamp(15, 120).to_string());
-
-        let mut af: Vec<String> = Vec::new();
-        if first.noise_reduction > 0.05 {
-            let nr = (first.noise_reduction * 40.0).clamp(5.0, 45.0);
-            af.push(format!("afftdn=nr={nr:.1}"));
-        }
-        if first.eq_low.abs() > 0.5 {
-            af.push(format!("equalizer=f=120:width_type=o:width=1.5:g={:.1}", first.eq_low));
-        }
-        if first.eq_mid.abs() > 0.5 {
-            af.push(format!("equalizer=f=1000:width_type=o:width=1.5:g={:.1}", first.eq_mid));
-        }
-        if first.eq_high.abs() > 0.5 {
-            af.push(format!("equalizer=f=6000:width_type=o:width=1.5:g={:.1}", first.eq_high));
-        }
-        if first.reverb > 0.05 {
-            let decay = (0.2 + first.reverb * 0.55).min(0.8);
-            af.push(format!("aecho=0.8:0.88:60:{decay:.2}"));
-        }
-        if (first.speed - 1.0).abs() > 0.02 {
-            af.push(format!("atempo={:.2}", first.speed.clamp(0.5, 2.0)));
-        }
-        af.push(format!("volume={:.2}", if first.muted { 0.0 } else { first.volume }));
-        args.push("-af".into());
-        args.push(af.join(","));
-
-        if req.format == "gif" {
-            args.extend(["-loop".into(), "0".into()]);
-        } else {
-            let vcodec = if req.encoder.is_empty() || req.encoder == "auto" {
-                let (_, gpus) = detect_gpu_encoders();
-                gpus.first().cloned().unwrap_or_else(|| "libx264".into())
-            } else {
-                req.encoder.clone()
-            };
-            args.extend(["-c:v".into(), vcodec.clone()]);
-            if vcodec == "libx264" || vcodec == "libx265" {
-                args.extend(["-preset".into(), "medium".into(), "-pix_fmt".into(), "yuv420p".into()]);
-            }
-            if req.video_bitrate_kbps > 0 {
-                args.extend([
-                    "-b:v".into(),
-                    format!("{}k", req.video_bitrate_kbps),
-                    "-maxrate".into(),
-                    format!("{}k", (req.video_bitrate_kbps as f64 * 1.25) as u32),
-                    "-bufsize".into(),
-                    format!("{}k", req.video_bitrate_kbps * 2),
-                ]);
-            }
-            let acodec = if req.format == "webm" { "libopus" } else { "aac" };
-            args.extend([
-                "-c:a".into(),
-                acodec.into(),
-                "-b:a".into(),
-                format!("{}k", req.audio_bitrate_kbps.max(64)),
-            ]);
-            if req.format == "mp4" || req.format == "mov" {
-                args.extend(["-movflags".into(), "+faststart".into()]);
-            }
-        }
-        args.push(req.output_path.clone());
-    }
-
-    let mut child = Command::new("ffmpeg")
-        .args(&args)
+fn run_with_progress(
+    app: &AppHandle,
+    mut cmd: Command,
+    total: f64,
+    event: &str,
+    cancel: Option<Arc<AtomicBool>>,
+) -> R<()> {
+    let mut child = cmd
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Não foi possível iniciar o FFmpeg: {e}"))?;
-
-    let total = req.total_duration.max(0.5);
+    let tail = spawn_stderr_tail(&mut child);
     if let Some(stdout) = child.stdout.take() {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines().map_while(Result::ok) {
-            if cancel_flag.load(Ordering::SeqCst) {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if cancel.as_ref().map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
                 let _ = child.kill();
-                return Err("Exportação cancelada pelo usuário.".into());
+                let _ = child.wait();
+                return Err("Operação cancelada pelo usuário.".into());
             }
             if let Some(rest) = line.strip_prefix("out_time_us=") {
                 if let Ok(us) = rest.trim().parse::<f64>() {
                     let sec = us / 1_000_000.0;
-                    let pct = ((sec / total) * 100.0).clamp(0.0, 99.5);
+                    let percent = if total > 0.0 { (sec / total * 100.0).clamp(0.0, 99.5) } else { 0.0 };
                     let _ = app.emit(
-                        "export-progress",
-                        ExportProgress {
-                            percent: pct,
+                        event,
+                        JobProgress {
+                            percent,
                             time_sec: sec,
                             stage: "encoding".into(),
                         },
@@ -512,19 +764,431 @@ pub async fn export_video(
             }
         }
     }
-
     let status = child.wait().map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err("O FFmpeg encerrou com erro durante a renderização.".into());
+    if status.success() {
+        Ok(())
+    } else {
+        Err(tail_text(&tail))
+    }
+}
+
+// --------------------------------------------------- renderização final
+
+#[derive(Deserialize, Clone)]
+pub struct AudioClipSpec {
+    pub path: String,
+    /// Início na linha do tempo, relativo ao início da exportação (s)
+    pub start: f64,
+    /// Ponto de entrada no arquivo de origem (s)
+    pub trim_start: f64,
+    /// Duração visível na linha do tempo (s)
+    pub duration: f64,
+    pub speed: f64,
+    pub volume: f64,
+    pub pan: f64,
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub noise_reduction: f64,
+    pub reverb: f64,
+    pub eq_low: f64,
+    pub eq_mid: f64,
+    pub eq_high: f64,
+    pub reversed: bool,
+}
+
+#[derive(Deserialize)]
+pub struct RenderRequest {
+    pub output_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub format: String,
+    pub encoder: String,
+    pub video_bitrate_kbps: u32,
+    pub audio_bitrate_kbps: u32,
+    pub audio_only: bool,
+    pub total_duration: f64,
+    pub audio_clips: Vec<AudioClipSpec>,
+}
+
+fn atempo_chain(speed: f64) -> Vec<String> {
+    let mut s = speed.clamp(0.0625, 16.0);
+    let mut out = Vec::new();
+    while s > 2.0 {
+        out.push("atempo=2.0".to_string());
+        s /= 2.0;
+    }
+    while s < 0.5 {
+        out.push("atempo=0.5".to_string());
+        s /= 0.5;
+    }
+    if (s - 1.0).abs() > 0.001 {
+        out.push(format!("atempo={s:.4}"));
+    }
+    out
+}
+
+fn build_audio_graph(clips: &[AudioClipSpec], first_input: usize, total: f64) -> Option<(String, String)> {
+    if clips.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut labels = Vec::new();
+    for (i, c) in clips.iter().enumerate() {
+        let idx = first_input + i;
+        let speed = if c.speed > 0.0 { c.speed } else { 1.0 };
+        let src_len = (c.duration * speed).max(0.02);
+        let mut f: Vec<String> = vec![
+            format!("atrim=start={:.4}:duration={:.4}", c.trim_start.max(0.0), src_len),
+            "asetpts=PTS-STARTPTS".into(),
+            "aformat=sample_rates=48000:channel_layouts=stereo".into(),
+        ];
+        if c.reversed {
+            f.push("areverse".into());
+        }
+        f.extend(atempo_chain(speed));
+        if c.noise_reduction > 0.05 {
+            f.push(format!("afftdn=nr={:.1}", (c.noise_reduction * 40.0).clamp(5.0, 45.0)));
+        }
+        if c.eq_low.abs() > 0.5 {
+            f.push(format!("equalizer=f=120:t=o:w=1.5:g={:.1}", c.eq_low));
+        }
+        if c.eq_mid.abs() > 0.5 {
+            f.push(format!("equalizer=f=1000:t=o:w=1.5:g={:.1}", c.eq_mid));
+        }
+        if c.eq_high.abs() > 0.5 {
+            f.push(format!("equalizer=f=6000:t=o:w=1.5:g={:.1}", c.eq_high));
+        }
+        if c.reverb > 0.05 {
+            f.push(format!("aecho=0.8:0.88:60:{:.2}", (0.2 + c.reverb * 0.55).min(0.8)));
+        }
+        if c.pan.abs() > 0.01 {
+            let p = c.pan.clamp(-1.0, 1.0);
+            let l = (1.0 - p).min(1.0);
+            let r = (1.0 + p).min(1.0);
+            f.push(format!("pan=stereo|c0={l:.3}*c0|c1={r:.3}*c1"));
+        }
+        f.push(format!("volume={:.3}", c.volume.clamp(0.0, 4.0)));
+        if c.fade_in > 0.02 {
+            f.push(format!("afade=t=in:st=0:d={:.3}", c.fade_in.min(c.duration)));
+        }
+        if c.fade_out > 0.02 {
+            let st = (c.duration - c.fade_out).max(0.0);
+            f.push(format!("afade=t=out:st={st:.3}:d={:.3}", c.fade_out.min(c.duration)));
+        }
+        let delay_ms = (c.start.max(0.0) * 1000.0).round() as u64;
+        if delay_ms > 0 {
+            f.push(format!("adelay={delay_ms}|{delay_ms}"));
+        }
+        let label = format!("a{i}");
+        parts.push(format!("[{idx}:a]{}[{label}]", f.join(",")));
+        labels.push(format!("[{label}]"));
+    }
+    let mix = format!(
+        "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,apad,atrim=duration={:.3},alimiter=limit=0.97[aout]",
+        labels.join(""),
+        clips.len(),
+        total.max(0.1)
+    );
+    parts.push(mix);
+    Some((parts.join(";"), "[aout]".into()))
+}
+
+fn video_codec_args(req: &RenderRequest) -> (Vec<String>, Vec<String>, String) {
+    // (args antes das entradas, args de codec, filtro final de pixel)
+    let fmt = req.format.as_str();
+    let mut pre = Vec::new();
+    let mut codec = Vec::new();
+    let mut pix = "format=yuv420p".to_string();
+    let bitrate = req.video_bitrate_kbps.max(300);
+
+    match fmt {
+        "webm" => {
+            codec.extend(
+                ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "6", "-row-mt", "1"]
+                    .iter()
+                    .map(|s| s.to_string()),
+            );
+            codec.extend(["-b:v".into(), format!("{bitrate}k")]);
+        }
+        "gif" => {
+            pix = "split[g0][g1];[g0]palettegen=stats_mode=diff[pal];[g1][pal]paletteuse=dither=bayer:bayer_scale=4".into();
+        }
+        _ => {
+            let mut enc = req.encoder.clone();
+            if enc.is_empty() || enc == "auto" {
+                let (_, gpus) = detect_gpu_encoders();
+                enc = gpus
+                    .iter()
+                    .find(|e| e.starts_with("h264_"))
+                    .cloned()
+                    .unwrap_or_else(|| "libx264".into());
+            }
+            if enc.ends_with("_vaapi") {
+                if let Some(dev) = vaapi_device() {
+                    pre.extend(["-vaapi_device".into(), dev]);
+                    pix = "format=nv12,hwupload".into();
+                } else {
+                    enc = "libx264".into();
+                }
+            } else if enc.ends_with("_qsv") {
+                pix = "format=nv12".into();
+            }
+            codec.extend(["-c:v".into(), enc.clone()]);
+            if enc == "libx264" || enc == "libx265" {
+                codec.extend(["-preset".into(), "medium".into()]);
+            }
+            if enc.contains("hevc") || enc == "libx265" {
+                codec.extend(["-tag:v".into(), "hvc1".into()]);
+            }
+            codec.extend([
+                "-b:v".into(),
+                format!("{bitrate}k"),
+                "-maxrate".into(),
+                format!("{}k", (bitrate as f64 * 1.3) as u32),
+                "-bufsize".into(),
+                format!("{}k", bitrate * 2),
+            ]);
+        }
+    }
+    (pre, codec, pix)
+}
+
+fn audio_codec_args(req: &RenderRequest) -> Vec<String> {
+    let br = format!("{}k", req.audio_bitrate_kbps.max(64));
+    match req.format.as_str() {
+        "wav" => vec!["-c:a".into(), "pcm_s16le".into()],
+        "flac" => vec!["-c:a".into(), "flac".into()],
+        "mp3" => vec!["-c:a".into(), "libmp3lame".into(), "-b:a".into(), br],
+        "ogg" => vec!["-c:a".into(), "libvorbis".into(), "-b:a".into(), br],
+        "webm" => vec!["-c:a".into(), "libopus".into(), "-b:a".into(), br],
+        _ => vec!["-c:a".into(), "aac".into(), "-b:a".into(), br],
+    }
+}
+
+/// Inicia a renderização: o FFmpeg recebe os quadros já compostos (todos os efeitos, textos,
+/// transições, máscaras, stickers e desenhos) por `render_frame` e mistura o áudio nativamente.
+#[tauri::command]
+pub async fn render_begin(
+    state: tauri::State<'_, RenderState>,
+    cancel: tauri::State<'_, ExportCancel>,
+    req: RenderRequest,
+) -> R<()> {
+    cancel.0.store(false, Ordering::SeqCst);
+    if let Ok(mut guard) = state.0.lock() {
+        if let Some(mut old) = guard.take() {
+            drop(old.stdin.take());
+            let _ = old.child.kill();
+        }
     }
 
-    let _ = app.emit(
-        "export-progress",
-        ExportProgress {
-            percent: 100.0,
-            time_sec: total,
-            stage: "done".into(),
-        },
-    );
-    Ok(req.output_path)
+    let total = req.total_duration.max(0.1);
+    let mut args: Vec<String> = vec!["-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into()];
+    let (pre, vcodec, pix) = video_codec_args(&req);
+    args.extend(pre);
+
+    let mut input_count = 0usize;
+    if !req.audio_only {
+        args.extend([
+            "-f".into(),
+            "image2pipe".into(),
+            "-c:v".into(),
+            "mjpeg".into(),
+            "-framerate".into(),
+            format!("{:.3}", req.fps.clamp(1.0, 120.0)),
+            "-i".into(),
+            "pipe:0".into(),
+        ]);
+        input_count += 1;
+    }
+
+    let valid_audio: Vec<AudioClipSpec> = req
+        .audio_clips
+        .iter()
+        .filter(|c| Path::new(&c.path).is_file() && c.duration > 0.0)
+        .cloned()
+        .collect();
+    for c in &valid_audio {
+        args.extend(["-i".into(), c.path.clone()]);
+    }
+    let audio_graph = build_audio_graph(&valid_audio, input_count, total);
+
+    let mut filters: Vec<String> = Vec::new();
+    if !req.audio_only {
+        let w = req.width.max(16) / 2 * 2;
+        let h = req.height.max(16) / 2 * 2;
+        filters.push(format!("[0:v]scale={w}:{h}:flags=lanczos,setsar=1,{pix}[vout]"));
+    }
+    let audio_label = match &audio_graph {
+        Some((g, label)) => {
+            filters.push(g.clone());
+            Some(label.clone())
+        }
+        None => None,
+    };
+    if !filters.is_empty() {
+        args.extend(["-filter_complex".into(), filters.join(";")]);
+    }
+    if !req.audio_only {
+        args.extend(["-map".into(), "[vout]".into()]);
+        if req.format == "gif" {
+            args.extend(["-loop".into(), "0".into()]);
+        } else {
+            args.extend(vcodec);
+            args.extend(["-r".into(), format!("{:.3}", req.fps.clamp(1.0, 120.0))]);
+        }
+    }
+    if let Some(label) = audio_label {
+        if req.format != "gif" {
+            args.extend(["-map".into(), label]);
+            args.extend(audio_codec_args(&req));
+            args.extend(["-ar".into(), "48000".into()]);
+        }
+    } else if req.audio_only {
+        // Exportação somente áudio sem nenhum clipe audível: gera silêncio na duração do projeto.
+        args.extend([
+            "-f".into(),
+            "lavfi".into(),
+            "-t".into(),
+            format!("{total:.3}"),
+            "-i".into(),
+            "anullsrc=r=48000:cl=stereo".into(),
+        ]);
+        args.extend(audio_codec_args(&req));
+    }
+    if matches!(req.format.as_str(), "mp4" | "mov" | "m4a") {
+        args.extend(["-movflags".into(), "+faststart".into()]);
+    }
+    if req.audio_only {
+        args.push("-vn".into());
+    }
+    args.extend(["-t".into(), format!("{total:.3}")]);
+    args.push(req.output_path.clone());
+
+    let mut child = ffmpeg_cmd()?
+        .args(&args)
+        .stdin(if req.audio_only { Stdio::null() } else { Stdio::piped() })
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Não foi possível iniciar o FFmpeg: {e}"))?;
+    let stdin = child.stdin.take();
+    let stderr_tail = spawn_stderr_tail(&mut child);
+
+    let session = RenderSession {
+        child,
+        stdin,
+        stderr_tail,
+        output_path: req.output_path.clone(),
+        frames: 0,
+        temp_files: Vec::new(),
+    };
+    state
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .replace(session);
+    Ok(())
+}
+
+/// Recebe um quadro JPEG (corpo binário cru do IPC) e o envia ao FFmpeg.
+#[tauri::command]
+pub async fn render_frame(
+    request: tauri::ipc::Request<'_>,
+    state: tauri::State<'_, RenderState>,
+    cancel: tauri::State<'_, ExportCancel>,
+) -> R<u64> {
+    if cancel.0.load(Ordering::SeqCst) {
+        return Err("Exportação cancelada pelo usuário.".into());
+    }
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("quadro inválido".into());
+    };
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    let session = guard.as_mut().ok_or("nenhuma renderização ativa")?;
+    if let Ok(Some(_)) = session.child.try_wait() {
+        return Err(format!("O FFmpeg encerrou: {}", tail_text(&session.stderr_tail)));
+    }
+    let stdin = session.stdin.as_mut().ok_or("entrada do FFmpeg fechada")?;
+    stdin
+        .write_all(bytes)
+        .map_err(|e| format!("Falha ao enviar quadro ao FFmpeg ({e}): {}", tail_text(&session.stderr_tail)))?;
+    session.frames += 1;
+    Ok(session.frames)
+}
+
+/// Fecha a entrada de quadros e aguarda o FFmpeg finalizar o arquivo.
+#[tauri::command]
+pub async fn render_finish(app: AppHandle, state: tauri::State<'_, RenderState>) -> R<String> {
+    let session = state.0.lock().map_err(|e| e.to_string())?.take();
+    let Some(mut session) = session else {
+        return Err("nenhuma renderização ativa".into());
+    };
+    drop(session.stdin.take());
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let status = session.child.wait();
+        for f in &session.temp_files {
+            let _ = std::fs::remove_file(f);
+        }
+        match status {
+            Ok(s) if s.success() => Ok(session.output_path.clone()),
+            Ok(_) => Err(format!(
+                "O FFmpeg encerrou com erro: {}",
+                tail_text(&session.stderr_tail)
+            )),
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if result.is_ok() {
+        let _ = app.emit(
+            "export-progress",
+            JobProgress {
+                percent: 100.0,
+                time_sec: 0.0,
+                stage: "done".into(),
+            },
+        );
+    }
+    result
+}
+
+#[tauri::command]
+pub fn cancel_export(state: tauri::State<ExportCancel>, render: tauri::State<RenderState>) {
+    state.0.store(true, Ordering::SeqCst);
+    if let Ok(mut guard) = render.0.lock() {
+        if let Some(mut s) = guard.take() {
+            drop(s.stdin.take());
+            let _ = s.child.kill();
+            let _ = s.child.wait();
+            let _ = std::fs::remove_file(&s.output_path);
+        }
+    }
+}
+
+/// Grava um arquivo temporário (áudio de narração, efeitos sonoros ou mídia sem caminho em disco)
+/// para que o FFmpeg possa mixá-lo na exportação.
+#[tauri::command]
+pub async fn write_temp_media(request: tauri::ipc::Request<'_>) -> R<String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("conteúdo inválido".into());
+    };
+    let ext = request
+        .headers()
+        .get("x-ext")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("bin")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(5)
+        .collect::<String>();
+    let dir = cache_dir("render-temp")?;
+    use sha2::{Digest, Sha256};
+    let name = format!("{}.{ext}", hex::encode(&Sha256::digest(bytes)[..12]));
+    let path = dir.join(name);
+    if !path.is_file() {
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(path.to_string_lossy().to_string())
 }

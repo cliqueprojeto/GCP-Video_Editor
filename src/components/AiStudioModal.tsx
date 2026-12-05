@@ -312,6 +312,21 @@ export const AiStudioModal: React.FC = () => {
       }
     } else if (!value.trim()) {
       setDetectedProvider(null);
+    } else if (
+      value.trim().startsWith('sk-') &&
+      !['openai', 'deepseek', 'custom', 'mistral'].includes(aiConfig.kind)
+    ) {
+      // Generic "sk-" key pasted while a provider with a different key format is active.
+      const nextMeta = PROVIDERS.openai;
+      setDetectedProvider('openai');
+      updateAiSettings({
+        kind: 'openai',
+        apiKey: value,
+        baseUrl: nextMeta.baseUrl,
+        selectedModel: nextMeta.defaultModel,
+        lastError: undefined,
+      });
+      return;
     }
     updateAiSettings({ apiKey: value, lastError: undefined });
   };
@@ -372,6 +387,10 @@ export const AiStudioModal: React.FC = () => {
         result.descriptionPack = generateVideoDescription(project, lang);
       }
       setDirectorResult(result);
+      if (result.error) {
+        updateAiSettings({ lastStatus: 'error', lastError: result.error });
+        toast(t('ai.failed', { error: result.error }), 'error');
+      }
     } catch (err) {
       toast(
         t('toast.errorGeneric', {
@@ -987,6 +1006,25 @@ export const AiStudioModal: React.FC = () => {
                           }}
                         >
                           Diretor Local
+                        </span>
+                      )}
+                      {directorResult.error && (
+                        <span
+                          title={directorResult.error}
+                          style={{
+                            fontSize: 10.5,
+                            padding: '2px 7px',
+                            borderRadius: 99,
+                            background: 'color-mix(in srgb, var(--danger) 16%, var(--bg))',
+                            color: 'var(--danger)',
+                            border: '1px solid color-mix(in srgb, var(--danger) 45%, transparent)',
+                            maxWidth: 420,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          API: {directorResult.error}
                         </span>
                       )}
                     </div>

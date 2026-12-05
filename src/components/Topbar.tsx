@@ -4,6 +4,7 @@ import {
   Cpu,
   Download,
   FolderOpen,
+  LayoutGrid,
   Heart,
   Layers,
   Moon,
@@ -68,6 +69,15 @@ export const Topbar: React.FC = () => {
           aria-label={t('topbar.projectName')}
           title={t('topbar.projectName')}
         />
+
+        <button
+          className="icon-btn"
+          title={t('projects.button')}
+          aria-label={t('projects.button')}
+          onClick={() => useUiStore.getState().setProjectsOpen(true)}
+        >
+          <LayoutGrid size={15} />
+        </button>
 
         {settings.mode === 'pro' && (
           <div className="hide-sm" style={{ display: 'flex', gap: 4 }}>
