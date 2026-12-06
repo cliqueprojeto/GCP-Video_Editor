@@ -354,6 +354,7 @@ export interface VfxConfig {
 }
 
 export interface MediaAsset {
+  hiddenFromLibrary?: boolean;
   id: string;
   name: string;
   kind: 'video' | 'image' | 'audio';

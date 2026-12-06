@@ -28,11 +28,10 @@ declare global {
   }
 }
 
-/** Resolve whether a viewport coordinate lands over the timeline and compute drop time & track. */
+/** Resolve whether a viewport coordinate lands over the timeline and identify the destination track. */
 function resolveDropCoordinates(clientX: number, clientY: number): {
   zone: 'timeline' | 'media';
   trackId?: string;
-  startTime?: number;
 } {
   const tl = document.querySelector('.timeline-dock');
   if (tl) {
@@ -44,16 +43,7 @@ function resolveDropCoordinates(clientX: number, clientY: number): {
       if (lane?.dataset.trackId) {
         trackId = lane.dataset.trackId;
       }
-      let startTime: number | undefined;
-      const scrollEl = document.querySelector('.timeline-scroll') as HTMLElement | null;
-      if (scrollEl) {
-        const sr = scrollEl.getBoundingClientRect();
-        if (clientX >= sr.left && clientX <= sr.right) {
-          const zoom = useEditorStore.getState().zoomPxPerSec || 68;
-          startTime = Math.max(0, Number(((clientX - sr.left + scrollEl.scrollLeft) / zoom).toFixed(2)));
-        }
-      }
-      return { zone: 'timeline', trackId, startTime };
+      return { zone: 'timeline', trackId };
     }
   }
   return { zone: 'media' };
@@ -171,7 +161,7 @@ export const App: React.FC = () => {
                 void importLocalPaths(
                   paths,
                   toTimeline,
-                  toTimeline ? { trackId: info.trackId, startTime: info.startTime } : undefined,
+                  toTimeline ? { trackId: info.trackId } : undefined,
                 ).then((count) => {
                   if (count > 0) {
                     toast(
@@ -488,7 +478,7 @@ export const App: React.FC = () => {
     void importPickedFiles(
       picked,
       toTimeline,
-      toTimeline ? { trackId: info.trackId, startTime: info.startTime } : undefined,
+      toTimeline ? { trackId: info.trackId } : undefined,
     ).then((count) => {
       if (count > 0) {
         toast(

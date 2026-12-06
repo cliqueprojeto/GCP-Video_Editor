@@ -37,3 +37,8 @@ strip = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "2.0", features = ["v2_4"] }
+axum = "0.8"
+tower-http = { version = "0.6", features = ["fs"] }
+tower = { version = "0.5", features = ["util"] }
+tokio = { version = "1", features = ["net", "sync"] }
+uuid = { version = "1", features = ["v4"] }

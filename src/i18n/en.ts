@@ -138,6 +138,7 @@ export const en: TranslationDict = {
   'media.video': 'Videos',
   'media.image': 'Images',
   'media.audio': 'Audio',
+  'media.clearLibrary': 'Clear media library',
   'media.search': 'Search media...',
   'media.addToTimeline': 'Add to timeline',
   'media.deleteAsset': 'Remove from library',

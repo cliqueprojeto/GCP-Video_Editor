@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as LucideIcons from 'lucide-react';
 import {
   ArrowLeftRight,
@@ -550,9 +550,12 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   }, [selectedClip, project.clips]);
 
   // Filtered lists
+  useEffect(() => { setSelectedMediaIds([]); }, [project.id]);
+
   const filteredAssets = useMemo(() => {
     const q = mediaQuery.trim().toLowerCase();
     return project.assets.filter((a) => {
+      if (a.hiddenFromLibrary) return false;
       if (mediaFilter !== 'all' && a.kind !== mediaFilter) return false;
       if (q && !a.name.toLowerCase().includes(q)) return false;
       return true;
@@ -1033,6 +1036,13 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                   </button>
                 ))}
               </div>
+
+              {project.assets.some((asset) => !asset.hiddenFromLibrary) && (
+                <button type="button" className="btn sm" onClick={() => {
+                  useEditorStore.getState().clearMediaLibrary();
+                  setSelectedMediaIds([]);
+                }}>{t('media.clearLibrary')}</button>
+              )}
 
               {/* Multi-Select & Sequence to Timeline Bar */}
               {filteredAssets.length > 0 && (

@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod linux_media;
 mod media;
 mod system;
 
@@ -91,6 +93,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             take_launch_files,
             system::platform_info,
+            #[cfg(target_os = "linux")]
+            linux_media::linux_media_url,
             system::hardware_info,
             system::read_text_file,
             system::write_text_file,

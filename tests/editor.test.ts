@@ -39,6 +39,29 @@ describe('GCP-Video Editor — Presets, Bitrate Compressor & Timeline Engine', (
     expect(EXPORT_PRESETS.length).toBeGreaterThanOrEqual(16);
   });
 
+  it('appends imported videos independently of the playhead and clears only the current library', async () => {
+    const store = useEditorStore.getState();
+    store.newProject();
+    store.setPlayhead(42);
+    const files = ['a.mp4', 'b.mp4', 'c.mp4'].map((name) => ({ name, url: 'blob:' + name }));
+    await store.importPickedFiles(files.slice(0, 2), true);
+    store.setPlayhead(1);
+    await store.importPickedFiles(files.slice(2), true);
+    const current = () => useEditorStore.getState().project;
+    expect(current().clips.map((clip) => [clip.name, clip.start])).toEqual([
+      ['a.mp4', 0], ['b.mp4', 10], ['c.mp4', 20],
+    ]);
+    await store.importPickedFiles([{ name: 'unused.mp4', url: 'blob:unused' }]);
+    store.clearMediaLibrary();
+    expect(current().assets.filter((asset) => !asset.hiddenFromLibrary)).toHaveLength(0);
+    expect(current().assets.map((asset) => asset.id)).toEqual(current().clips.map((clip) => clip.assetId));
+    store.undo();
+    expect(current().assets.filter((asset) => !asset.hiddenFromLibrary)).toHaveLength(4);
+    store.newProject();
+    expect(current().clips).toHaveLength(0);
+    expect(current().assets).toHaveLength(0);
+  });
+
   it('calculates optimal bitrate for target file size compressor (WhatsApp 16MB / Discord 8MB)', () => {
     const whatsappBitrate = calculateTargetBitrate(60, 16, 128);
     expect(whatsappBitrate).toBeGreaterThan(500);

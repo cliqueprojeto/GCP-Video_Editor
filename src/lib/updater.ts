@@ -10,9 +10,9 @@ import {
 } from './platform';
 
 export const RELEASES_API_URL =
-  'https://api.github.com/repos/cliqueprojeto/GCP-Video_Editor/releases/latest';
+  'https://api.github.com/repos/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest';
 export const RELEASES_PAGE_URL =
-  'https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest';
+  'https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest';
 
 export interface GitHubReleaseAsset {
   name: string;

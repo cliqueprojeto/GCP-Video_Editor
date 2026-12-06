@@ -9,7 +9,7 @@
  */
 import type { MediaAsset, ProjectData } from '../types/editor';
 import { loadMediaBlob, saveMediaBlob } from './localDb';
-import { isTauri } from './platform';
+import { isAndroid, isTauri } from './platform';
 
 const sessionUrls = new Map<string, string>();
 let convertFileSrcFn: ((p: string) => string) | null = null;
@@ -28,6 +28,14 @@ async function getConvertFileSrc(): Promise<((p: string) => string) | null> {
 
 /** URL for a file on disk inside the app (asset protocol), or null outside Tauri. */
 export async function diskPathToUrl(path: string): Promise<string | null> {
+  if (isTauri() && !isAndroid() && /Linux/i.test(navigator.userAgent)) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return await invoke<string>('linux_media_url', { path });
+    } catch {
+      return null;
+    }
+  }
   const fn = await getConvertFileSrc();
   return fn ? fn(path) : null;
 }
@@ -46,8 +54,8 @@ async function resolveOne(asset: MediaAsset): Promise<MediaAsset> {
   const cached = sessionUrls.get(asset.id);
   if (cached) return { ...asset, src: cached, missing: false };
 
-  const diskPath = asset.proxyPath || asset.localPath;
-  if (diskPath) {
+  for (const diskPath of [asset.proxyPath, asset.localPath]) {
+    if (!diskPath) continue;
     const url = await diskPathToUrl(diskPath);
     if (url) {
       sessionUrls.set(asset.id, url);
@@ -76,7 +84,7 @@ async function resolveOne(asset: MediaAsset): Promise<MediaAsset> {
   }
 
   // http(s) sources and blob URLs created in this very session are still valid.
-  if (/^https?:/i.test(asset.src)) return { ...asset, missing: false };
+  if (!asset.localPath && /^https?:/i.test(asset.src)) return { ...asset, missing: false };
   if (asset.src.startsWith('blob:')) {
     const alive = await isBlobUrlAlive(asset.src);
     if (alive) {

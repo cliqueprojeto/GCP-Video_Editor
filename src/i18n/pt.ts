@@ -136,6 +136,7 @@ export const pt = {
   'media.video': 'Vídeos',
   'media.image': 'Imagens',
   'media.audio': 'Áudios',
+  'media.clearLibrary': 'Limpar biblioteca de mídia',
   'media.search': 'Buscar mídia...',
   'media.addToTimeline': 'Adicionar à linha do tempo',
   'media.deleteAsset': 'Remover da biblioteca',

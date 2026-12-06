@@ -62,7 +62,7 @@ import {
   loadProjectFromLibrary,
   saveProjectToLibrary,
 } from '../lib/localDb';
-import { persistAssetBlob, rememberSessionUrl, resolveProjectMedia } from '../lib/mediaResolver';
+import { diskPathToUrl, persistAssetBlob, rememberSessionUrl, resolveProjectMedia } from '../lib/mediaResolver';
 import type { AiTimelineAction } from '../ai/actions';
 import { DEFAULT_MOTION } from '../lib/motion';
 import { DEFAULT_KEY } from '../lib/chromaKey';
@@ -419,8 +419,8 @@ interface NativeProbe {
   size_bytes: number;
 }
 
-async function probeNative(path: string, ffmpegAvailable: boolean): Promise<NativeProbe | null> {
-  if (!ffmpegAvailable || !isTauri() || isAndroid()) return null;
+async function probeNative(path: string): Promise<NativeProbe | null> {
+  if (!isTauri() || isAndroid()) return null;
   try {
     const { invoke } = await import('@tauri-apps/api/core');
     return await invoke<NativeProbe>('probe_media', { path });
@@ -521,6 +521,7 @@ export interface EditorState {
   updateAsset: (assetId: string, patch: Partial<MediaAsset>) => void;
   /** Converts media the WebView cannot decode (HEVC, ProRes, AVI, WMV, MTS...) or 4K into a smooth proxy. */
   ensurePlayable: (assetId: string, reason?: 'compat' | 'proxy') => Promise<boolean>;
+  clearMediaLibrary: () => void;
   removeAsset: (assetId: string) => void;
 
   // History
@@ -883,12 +884,12 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const local = get().project;
       if (currentId && currentId !== local.id) {
         const fromDb = await loadProjectFromLibrary(currentId);
-        if (fromDb && (fromDb.updatedAt || 0) >= (local.updatedAt || 0)) {
+        if (get().project === local && fromDb && (fromDb.updatedAt || 0) >= (local.updatedAt || 0)) {
           set({ project: fromDb, selectedClipId: fromDb.clips[0]?.id ?? null });
         }
       } else if (currentId) {
         const fromDb = await loadProjectFromLibrary(currentId);
-        if (fromDb && (fromDb.updatedAt || 0) > (local.updatedAt || 0)) {
+        if (get().project === local && fromDb && (fromDb.updatedAt || 0) > (local.updatedAt || 0)) {
           set({ project: fromDb });
         }
       }
@@ -1006,7 +1007,6 @@ export const useEditorStore = create<EditorState>((set, get) => {
           /* ignore */
         }
 
-        const { diskPathToUrl } = await import('../lib/mediaResolver');
         const pref = preferredProxyContainer();
         // When `compat` runs on a Linux/WebKitGTK MP4/H.264 that ALREADY failed to decode or rendered black,
         // try MP4 baseline first only if codec wasn't already standard h264 — and ALWAYS verify decodability
@@ -1084,6 +1084,15 @@ export const useEditorStore = create<EditorState>((set, get) => {
           return { transcodingAssets: next };
         });
       }
+    },
+
+    clearMediaLibrary: () => {
+      const used = new Set(get().project.clips.map((clip) => clip.assetId));
+      commitProject((p) => ({
+        ...p,
+        assets: p.assets.filter((asset) => used.has(asset.id))
+          .map((asset) => ({ ...asset, hiddenFromLibrary: true })),
+      }));
     },
 
     removeAsset: (assetId) =>
@@ -1341,6 +1350,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
     importPickedFiles: async (files, autoPlaceOnTimeline = false, dropTarget) => {
       let count = 0;
+      const projectId = get().project.id;
       let cursorTime = dropTarget?.startTime;
       for (const f of files) {
         if (f.name.toLowerCase().endsWith('.gcpvid') && f.file) {
@@ -1356,10 +1366,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
           }
         }
         const kind = guessMediaKind(f.name, f.file?.type);
-        const src = f.url || (f.path ? toMediaUrl(f.path) : '');
+        const src = (f.path && await diskPathToUrl(f.path)) || f.url;
         if (!src) continue;
         const probed = await probeBrowserMedia(src, kind);
-        const nativeInfo = f.path ? await probeNative(f.path, get().hardwareDetected.ffmpegAvailable) : null;
+        const nativeInfo = f.path ? await probeNative(f.path) : null;
         if (nativeInfo) {
           if (nativeInfo.duration > 0) probed.duration = nativeInfo.duration;
           if (nativeInfo.width > 0) {
@@ -1386,6 +1396,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
           sizeBytes: f.file?.size ?? nativeInfo?.size_bytes,
           codec: nativeInfo?.codec,
         };
+        if (get().project.id !== projectId) break;
         rememberSessionUrl(asset.id, src);
         if (!f.path && f.file) {
           // No disk path (Android, browser, HTML5 drag & drop): keep the bytes so it survives restarts.
@@ -1420,7 +1431,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
     relinkAsset: async (assetId, f) => {
       const asset = get().project.assets.find((a) => a.id === assetId);
       if (!asset) return false;
-      const src = f.url || (f.path ? toMediaUrl(f.path) : '');
+      const src = (f.path && await diskPathToUrl(f.path)) || f.url;
       if (!src) return false;
       const probed = await probeBrowserMedia(src, asset.kind);
       let thumb = probed.thumbnail;
@@ -1586,7 +1597,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
     },
 
     addAssetToTimeline: (assetId, atTime, targetTrackId) => {
-      const { project, playhead } = get();
+      const { project } = get();
       const asset = project.assets.find((a) => a.id === assetId);
       if (!asset) return;
       const trackKind: TrackKind = asset.kind === 'audio' ? 'audio' : 'video';
@@ -1602,7 +1613,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const laneEnd = project.clips
         .filter((c) => c.trackId === trackId)
         .reduce((acc, c) => Math.max(acc, c.start + c.duration), 0);
-      const start = atTime !== undefined ? Math.max(0, atTime) : laneEnd > 0 ? laneEnd : playhead;
+      const start = atTime !== undefined ? Math.max(0, atTime) : laneEnd;
       const clip = createBaseClip({
         trackId,
         assetId: asset.id,

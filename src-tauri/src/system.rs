@@ -352,6 +352,7 @@ pub fn update_install(app: AppHandle, path: String, kind: String) -> R<()> {
                 app.exit(0);
                 return Ok(());
             }
+            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
             let ok = !args.is_empty()
                 && Command::new("pkexec")
                     .args(&args)
@@ -359,15 +360,10 @@ pub fn update_install(app: AppHandle, path: String, kind: String) -> R<()> {
                     .map(|s| s.success())
                     .unwrap_or(false);
             if ok {
-                if let Ok(exe) = std::env::current_exe() {
-                    let _ = Command::new(exe).spawn();
-                }
+                Command::new(executable).spawn().map_err(|e| e.to_string())?;
                 app.exit(0);
             } else {
-                Command::new("xdg-open")
-                    .arg(&path)
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
+                return Err("O gerenciador de pacotes não concluiu a instalação. Confira a autorização do sistema e tente novamente.".into());
             }
         }
     }
