@@ -6,7 +6,7 @@
 
 **Editor de vídeo completo, gratuito, sem marca d'água e com aceleração de GPU — simples como iMovie, poderoso como CapCut.**
 
-[![Versão](https://img.shields.io/badge/versão-1.7.2-e11d48?style=for-the-badge)](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest)
+[![Versão](https://img.shields.io/badge/versão-1.7.3-e11d48?style=for-the-badge)](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest)
 [![Licença GNU GPL v3](https://img.shields.io/badge/licença-GNU%20GPL--3.0-0ea5e9?style=for-the-badge)](LICENSE)
 [![Linux](https://img.shields.io/badge/Linux-Arch%2FBigLinux%20%7C%20deb%20%7C%20rpm%20%7C%20tar.gz-f59e0b?style=for-the-badge)](#-download-e-instalação)
 [![Android](https://img.shields.io/badge/Android-APK%20Assinado%20(Retrato%20%26%20Paisagem)-334155?style=for-the-badge)](#-android-celulares-e-tablets)
@@ -101,14 +101,14 @@ Baixe o instalador para o seu sistema na [página da última versão](https://gi
 
 | Prioridade | Sistema | Arquivo | Como instalar |
 |---|---|---|---|
-| **1º** | **BigLinux, Arch Linux, Manjaro, CachyOS** | [`gcp-video-editor-bin-1.7.2-1-x86_64.pkg.tar.zst`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-bin-1.7.2-1-x86_64.pkg.tar.zst) | **2 cliques** no arquivo (abre no gerenciador de pacotes do BigLinux/Pamac/Octopi) e confirme. |
-| **2º** | **Debian, Ubuntu, Linux Mint, Pop!_OS** | [`gcp-video-editor_1.7.2_amd64.deb`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor_1.7.2_amd64.deb) | Dê dois cliques e escolha **Instalar**. |
-| **3º** | **Fedora, openSUSE, RHEL** | [`gcp-video-editor-1.7.2-1.x86_64.rpm`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-1.7.2-1.x86_64.rpm) | Dê dois cliques e escolha **Instalar**. |
-| **4º** | **Qualquer distribuição Linux (Universal)** | [`gcp-video-editor-1.7.2-linux-x86_64.tar.gz`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-1.7.2-linux-x86_64.tar.gz) | Extraia e execute `./install-linux.sh` (instala app, ícones e menu "Abrir com"). |
-| **5º** | **📱 Android (Celulares e Tablets)** | [`GCP-Video-Editor-1.7.2-Android.apk`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.2-Android.apk) | APK **assinado com chave permanente** (`arm64` + `armv7` + `x86_64`). Baixe, toque e confirme **Instalar**. |
-| **6º** | **Windows 10 / 11 (x64)** | [`GCP-Video-Editor-1.7.2-Windows-x64-Setup.exe`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.2-Windows-x64-Setup.exe) | Dê dois cliques para instalar com integração ao menu "Abrir com". |
-| **7º** | **macOS Apple Silicon (M1–M4)** | [`GCP-Video-Editor-1.7.2-macOS-arm64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.2-macOS-arm64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
-| **8º** | **macOS Intel (x86_64)** | [`GCP-Video-Editor-1.7.2-macOS-x86_64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.2-macOS-x86_64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
+| **1º** | **BigLinux, Arch Linux, Manjaro, CachyOS** | [`gcp-video-editor-bin-1.7.3-1-x86_64.pkg.tar.zst`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-bin-1.7.3-1-x86_64.pkg.tar.zst) | **2 cliques** no arquivo (abre no gerenciador de pacotes do BigLinux/Pamac/Octopi) e confirme. |
+| **2º** | **Debian, Ubuntu, Linux Mint, Pop!_OS** | [`gcp-video-editor_1.7.3_amd64.deb`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor_1.7.3_amd64.deb) | Dê dois cliques e escolha **Instalar**. |
+| **3º** | **Fedora, openSUSE, RHEL** | [`gcp-video-editor-1.7.3-1.x86_64.rpm`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-1.7.3-1.x86_64.rpm) | Dê dois cliques e escolha **Instalar**. |
+| **4º** | **Qualquer distribuição Linux (Universal)** | [`gcp-video-editor-1.7.3-linux-x86_64.tar.gz`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-1.7.3-linux-x86_64.tar.gz) | Extraia e execute `./install-linux.sh` (instala app, ícones e menu "Abrir com"). |
+| **5º** | **📱 Android (Celulares e Tablets)** | [`GCP-Video-Editor-1.7.3-Android.apk`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.3-Android.apk) | APK **assinado com chave permanente** (`arm64` + `armv7` + `x86_64`). Baixe, toque e confirme **Instalar**. |
+| **6º** | **Windows 10 / 11 (x64)** | [`GCP-Video-Editor-1.7.3-Windows-x64-Setup.exe`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.3-Windows-x64-Setup.exe) | Dê dois cliques para instalar com integração ao menu "Abrir com". |
+| **7º** | **macOS Apple Silicon (M1–M4)** | [`GCP-Video-Editor-1.7.3-macOS-arm64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.3-macOS-arm64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
+| **8º** | **macOS Intel (x86_64)** | [`GCP-Video-Editor-1.7.3-macOS-x86_64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.3-macOS-x86_64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
 
 **Android (migração única para a chave permanente 1.6.0+):** quem tinha uma versão anterior (`1.5.1` ou menor) deve exportar seus projetos, desinstalar a versão antiga e instalar a `1.6.0` uma única vez. A partir da `1.6.0`, todas as futuras atualizações são instaladas diretamente por cima dentro do aplicativo sem desinstalar. Consulte as [notas da versão 1.6.0](docs/release-notes/v1.6.0.md).
 
@@ -205,6 +205,7 @@ Qualquer vídeo, áudio, imagem ou projeto `.gcpvid` passado por linha de comand
 
 | Versão | Plataforma | Destaques |
 |---|---|---|
+| **1.7.3** (06/12/2026) | Linux · Android · Windows · macOS | Reprodução contínua entre vídeos diferentes na linha do tempo, sem parar em tela preta no corte. [Notas da versão](docs/release-notes/v1.7.3.md) |
 | **1.7.2** (06/12/2026) | Linux · Android · Windows · macOS | Auto-Keyframe para conteúdos, máscaras em textos e animações da biblioteca aplicadas à máscara. [Notas da versão](docs/release-notes/v1.7.2.md) |
 | **1.7.1** (06/12/2026) | Linux · Android · Windows · macOS | Prévia seguindo a agulha no desktop, decodificador reaproveitado nos cortes e preparação de mídia em fila. [Notas da versão](docs/release-notes/v1.7.1.md) |
 | **1.7.0** (06/12/2026) | 💻 Linux · 📱 Android · 🪟 Windows · 🍎 macOS | **Edição fluida, sincronização A/V e multitrilha:** **sincronização automática de áudio e vídeo** (botão direito ou *Sincronizar A/V*), **múltiplas trilhas de vídeo** com arraste vertical entre trilhas, cortes sem travada com efeitos e transições (clipes divididos continuam no mesmo decodificador e leitores são reaproveitados), **mídia preparada ao importar** com janela de progresso, agulha em tempo real, **ajuste automático por RAM/CPU/GPU**, painéis redimensionáveis fluidos, **biblioteca em grade ou lista**, `Ctrl`/`Alt` + rolagem na linha do tempo e barra de rolagem horizontal maior. |

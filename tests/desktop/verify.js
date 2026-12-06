@@ -122,6 +122,27 @@ try {
   await until(() => Math.abs(scrubReader().currentTime - 0.62) < 0.015 && !scrubReader().seeking &&
     matches('green'), 'O último ponto do arraste não foi exibido');
   await log('Cortes, quadros conhecidos (incluindo preto) e arraste com um leitor: ' + seekTimes.join(', ') + ' ms');
+  // Two different files in sequence: playback must cross the cut by itself, without pause/play.
+  state().newProject();
+  await state().importLocalPaths([path, scrubPath], true);
+  await until(() => Object.keys(state().transcodingAssets).length === 0, 'Preparação da sequência');
+  const [firstClip, secondClip] = state().project.clips;
+  assert(secondClip && secondClip.assetId !== firstClip.assetId &&
+    Math.abs(secondClip.start - firstClip.start - firstClip.duration) < 0.05, 'Sequência de arquivos distintos');
+  state().setPlayhead(Math.max(0, secondClip.start - 0.8));
+  await until(() => video()?.readyState >= 2 && !video().seeking, 'Primeiro clipe da sequência');
+  const playStart = performance.now();
+  state().setPlaying(true);
+  await until(() => state().playhead > secondClip.start + 0.8,
+    () => 'Reprodução parou no corte entre arquivos em ' + state().playhead.toFixed(3));
+  const crossMs = Math.round(performance.now() - playStart);
+  const nextReader = [...document.querySelectorAll('video[data-src]')]
+    .find(element => element.dataset.src === state().project.assets.find(item => item.id === secondClip.assetId)?.src);
+  assert(nextReader && !nextReader.paused && nextReader.currentTime > (secondClip.trimStart || 0) + 0.3,
+    'O segundo vídeo não está tocando após o corte');
+  assert(crossMs < 3000, 'Corte entre arquivos demorou ' + crossMs + ' ms');
+  state().setPlaying(false);
+  await log('Sequência de vídeos distintos atravessou o corte sem pausa em ' + crossMs + ' ms');
   const { renderFrame } = await import('../../src/lib/compositor');
   const { DEFAULT_MOTION } = await import('../../src/lib/motion');
   const frame = document.createElement('canvas');

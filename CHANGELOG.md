@@ -5,6 +5,12 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.7.3] — 2026-12-06
+
+- A reprodução segue de um vídeo para o próximo na linha do tempo, mesmo quando são arquivos diferentes. Antes, a prévia podia parar em tela preta no início do clipe seguinte e só continuava depois de pausar e dar play de novo.
+- O próximo vídeo é preparado antes do corte e já começa a tocar ao chegar nele, também no Linux (WebKitGTK/GStreamer).
+- Se um vídeo demorar para entregar o primeiro quadro, a prévia o reinicia sozinha e a agulha não congela.
+
 ## [1.7.2] — 2026-12-06
 
 - Textos, legendas, ícones, stickers, formas e desenhos podem ser animados com keyframes de transformação. Na aba **Transf.**, ative **Auto-Keyframe**, mova a agulha e arraste o conteúdo na prévia. A primeira edição depois do início cria uma posição inicial. Use **+ Keyframe** para marcar posições manualmente.

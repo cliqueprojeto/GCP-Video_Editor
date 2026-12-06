@@ -296,6 +296,10 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
     let wasPlaying = false;
     let frameCounter = 0;
     let naturalCut = false;
+    /** Set by the stall watchdog: the next sync re-seeks the primary decoder even within tolerance. */
+    let forceAlignPrimary = false;
+    let lastKickAt = 0;
+    const playRequestedAt = new WeakMap<HTMLMediaElement, number>();
     let continuations = new Map<string, string>();
     let clipsById = new Map<string, TimelineClip>();
 
@@ -498,9 +502,14 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         ensureReader(clip.id, asset);
         const reader = mediaRef.current.get(clip.id);
         const start = mediaTimeFor(clip, clip.start);
-        if (reader instanceof HTMLMediaElement && reader.readyState >= 1 &&
-            !reader.seeking && Math.abs(reader.currentTime - start) > 0.05) {
+        if (reader instanceof HTMLMediaElement && reader.readyState >= 1 && !reader.seeking &&
+            (Math.abs(reader.currentTime - start) > 0.05 ||
+              // WebKitGTK/GStreamer can sit on metadata only (no decoded frame) until a seek
+              // prerolls the pipeline: without it the cut stays black and the clock waits forever.
+              (!mobile && reader instanceof HTMLVideoElement && reader.readyState < 2 &&
+                now - (lastSeekAtRef.current.get(clip.id) ?? 0) > 700))) {
           reader.currentTime = start;
+          lastSeekAtRef.current.set(clip.id, now);
           prewarmedRef.current.delete(clip.id);
         } else if (reader instanceof HTMLVideoElement && reader.readyState >= 2 && !reader.seeking &&
             reader.videoWidth > 0 && !prewarmedRef.current.has(clip.id)) {
@@ -548,7 +557,10 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           // seeking it again would flush the pipeline exactly where the picture must not stop.
           const tolerance = aligningPrimary ? (naturalCut ? 0.15 : 0.5 / fps) : clip.reversed ? 2 / fps : isAndroid() ? 0.45 : 0.35;
           const canCorrect = clip.id !== lastVideo || aligningPrimary || clip.reversed;
-          if (canCorrect && !el.seeking && el.readyState >= 1 && Math.abs(el.currentTime - target) > tolerance) {
+          const forced = forceAlignPrimary && clip.id === lastVideo;
+          if (forced && !el.seeking && el.readyState >= 1) forceAlignPrimary = false;
+          if (canCorrect && !el.seeking && el.readyState >= 1 &&
+              (forced || Math.abs(el.currentTime - target) > tolerance)) {
             try {
               if (el instanceof HTMLVideoElement) presentedFrames.current.delete(el);
               el.currentTime = target;
@@ -613,7 +625,13 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
 
         const shouldPlay = isPlaying && !clip.frozen && !clip.reversed &&
           (!waitingForVideo || clip.id === lastVideo);
-        if (shouldPlay && el.paused && el.readyState >= 2) {
+        // Desktop: start the decoder even before it holds a frame. WebKitGTK/GStreamer only
+        // prerolls a paused element that was parked on its first frame once playback is asked
+        // for, so waiting for HAVE_CURRENT_DATA here froze the playhead at the cut.
+        const canStart = el.readyState >= 2 ||
+          (!mobile && el.readyState >= 1 && now - (playRequestedAt.get(el) ?? 0) > 400);
+        if (shouldPlay && el.paused && canStart) {
+          playRequestedAt.set(el, now);
           el.play().catch((err: unknown) => {
             if (err instanceof DOMException && err.name === 'NotAllowedError' && !el.muted) {
               mutedFallbackRef.current.add(clipId);
@@ -976,6 +994,33 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
               }
             }
             if (next > t) lastClockMovement = now;
+            const stalledFor = now - lastClockMovement;
+            // Stall watchdog: a decoder that never presents the cut's first frame (paused,
+            // stuck in preroll or with frame callbacks suspended) is kicked instead of
+            // waiting for the user to press pause and play again.
+            if (stalledFor > 450 && now - lastKickAt > 900 && video instanceof HTMLMediaElement &&
+                !video.seeking && !video.error) {
+              lastKickAt = now;
+              forceAlignPrimary = true;
+              alignPrimary = true;
+              naturalCut = false;
+              videoReady = false;
+              if (video.paused) {
+                playRequestedAt.set(video, now);
+                video.play().catch(() => {
+                  video.muted = true;
+                  void video.play().catch(() => {});
+                });
+              }
+              // Frame callbacks may be suspended for this element: follow its decoder clock.
+              if (!video.paused && video.readyState >= 2) fallbackAt = now;
+            }
+            // Never freeze the timeline: after a long stall the clock follows the wall clock
+            // and the preview keeps the last good frame until the decoder catches up.
+            if (stalledFor > 2500 && elapsed > 0) {
+              next = Math.min(t + elapsed, primary.start + primary.duration);
+              lastClockMovement = now;
+            }
             waitingForVideo = now - lastClockMovement > 120;
             // A stalled decoder may need recovery, but the displayed frame and needle stay together.
             if (now - lastClockMovement > 700) videoReady = false;
