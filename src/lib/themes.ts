@@ -349,12 +349,31 @@ export function resolveTheme(themeId: ThemeId): ThemeDefinition {
   return THEMES[themeId] ?? THEMES['midnight-studio'];
 }
 
+function contrastForeground(hex: string): string {
+  const clean = hex.replace('#', '').trim();
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return '#ffffff';
+  const r = parseInt(full.slice(0, 2), 16) / 255;
+  const g = parseInt(full.slice(2, 4), 16) / 255;
+  const b = parseInt(full.slice(4, 6), 16) / 255;
+  const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  return lum > 0.36 ? '#08101c' : '#ffffff';
+}
+
 export function applyTheme(themeId: ThemeId, accentOverride?: string): ThemeDefinition {
   const theme = resolveTheme(themeId);
   if (typeof document !== 'undefined') {
     const root = document.documentElement;
     root.setAttribute('data-theme', theme.id);
     root.setAttribute('data-scheme', theme.scheme);
+    root.style.colorScheme = theme.scheme;
 
     const vars: ThemeVars = { ...theme.vars };
     if (accentOverride && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(accentOverride.trim())) {
@@ -364,6 +383,11 @@ export function applyTheme(themeId: ThemeId, accentOverride?: string): ThemeDefi
     (Object.keys(vars) as Array<keyof ThemeVars>).forEach((key) => {
       root.style.setProperty(key, vars[key]);
     });
+    root.style.setProperty('--accent-fg', contrastForeground(vars['--accent']));
+    root.style.setProperty(
+      '--border-strong',
+      theme.scheme === 'light' ? 'rgba(15, 23, 42, 0.22)' : 'rgba(255, 255, 255, 0.16)',
+    );
   }
 
   if (typeof window !== 'undefined') {

@@ -66,6 +66,7 @@ import { KeyPanel } from './KeyPanel';
 import { TrackObjectButton } from './TrackObjectButton';
 import { FONT_LIBRARY } from '../lib/fonts';
 import { TEXT_EFFECTS } from '../lib/textEffects';
+import { evaluateMaskAtTime } from '../lib/compositor';
 import { useT } from '../i18n';
 
 export interface InspectorPanelProps {
@@ -1364,59 +1365,70 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                     </div>
                   )}
 
-                  {/* Mask Geometry Sliders */}
-                  <div className="prop-group">
-                    <SliderRow
-                      label={t('masks.posX')}
-                      value={clip.mask.x}
-                      display={`${clip.mask.x}%`}
-                      min={0}
-                      max={100}
-                      defaultValue={50}
-                      onChange={(x) => updateClipMask(clip.id, { x })}
-                    />
-                    <SliderRow
-                      label={t('masks.posY')}
-                      value={clip.mask.y}
-                      display={`${clip.mask.y}%`}
-                      min={0}
-                      max={100}
-                      defaultValue={50}
-                      onChange={(y) => updateClipMask(clip.id, { y })}
-                    />
-                    <SliderRow
-                      label={t('masks.scale')}
-                      value={clip.mask.scale}
-                      display={`${clip.mask.scale}%`}
-                      min={10}
-                      max={200}
-                      defaultValue={100}
-                      onChange={(scale) => updateClipMask(clip.id, { scale })}
-                    />
-                    <SliderRow
-                      label={t('masks.rotation')}
-                      value={clip.mask.rotation}
-                      display={`${clip.mask.rotation}°`}
-                      min={-180}
-                      max={180}
-                      defaultValue={0}
-                      onChange={(rotation) => updateClipMask(clip.id, { rotation })}
-                    />
-                    <SliderRow
-                      label={t('masks.feather')}
-                      value={clip.mask.feather}
-                      display={`${clip.mask.feather}%`}
-                      min={0}
-                      max={100}
-                      defaultValue={0}
-                      onChange={(feather) => updateClipMask(clip.id, { feather })}
-                    />
-                    <ToggleRow
-                      label={t('masks.invert')}
-                      checked={clip.mask.invert}
-                      onChange={(invert) => updateClipMask(clip.id, { invert })}
-                    />
-                  </div>
+                  {/* Mask Geometry Sliders (live-evaluated at current playhead for dynamic keyframes) */}
+                  {(() => {
+                    const lt = Math.max(0, Math.min(clip.duration, playhead - clip.start));
+                    const evalMask = evaluateMaskAtTime(clip.mask, lt);
+                    const mx = Math.round(evalMask.x);
+                    const my = Math.round(evalMask.y);
+                    const ms = Math.round(evalMask.scale);
+                    const mr = Math.round(evalMask.rotation);
+                    const mf = Math.round(evalMask.feather);
+                    return (
+                      <div className="prop-group">
+                        <SliderRow
+                          label={t('masks.posX')}
+                          value={mx}
+                          display={`${mx}%`}
+                          min={0}
+                          max={100}
+                          defaultValue={50}
+                          onChange={(x) => updateClipMask(clip.id, { x })}
+                        />
+                        <SliderRow
+                          label={t('masks.posY')}
+                          value={my}
+                          display={`${my}%`}
+                          min={0}
+                          max={100}
+                          defaultValue={50}
+                          onChange={(y) => updateClipMask(clip.id, { y })}
+                        />
+                        <SliderRow
+                          label={t('masks.scale')}
+                          value={ms}
+                          display={`${ms}%`}
+                          min={10}
+                          max={200}
+                          defaultValue={100}
+                          onChange={(scale) => updateClipMask(clip.id, { scale })}
+                        />
+                        <SliderRow
+                          label={t('masks.rotation')}
+                          value={mr}
+                          display={`${mr}°`}
+                          min={-180}
+                          max={180}
+                          defaultValue={0}
+                          onChange={(rotation) => updateClipMask(clip.id, { rotation })}
+                        />
+                        <SliderRow
+                          label={t('masks.feather')}
+                          value={mf}
+                          display={`${mf}%`}
+                          min={0}
+                          max={100}
+                          defaultValue={0}
+                          onChange={(feather) => updateClipMask(clip.id, { feather })}
+                        />
+                        <ToggleRow
+                          label={t('masks.invert')}
+                          checked={clip.mask.invert}
+                          onChange={(invert) => updateClipMask(clip.id, { invert })}
+                        />
+                      </div>
+                    );
+                  })()}
 
                   {clip.kind === 'video' && <TrackObjectButton clip={clip} />}
 

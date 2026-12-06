@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { UpdateCheckResult } from '../lib/updater';
 
 export type AssetTab =
   | 'media'
@@ -29,8 +30,6 @@ export interface DrawBrushState {
   width: number;
 }
 
-import type { UpdateCheckResult } from '../lib/updater';
-
 export interface UpdateReleaseState {
   version: string;
   tag: string;
@@ -41,6 +40,98 @@ export interface UpdateReleaseState {
   packageKind: string;
   htmlUrl: string;
   rawResult?: UpdateCheckResult;
+}
+
+export interface PanelLayout {
+  leftPanelWidth: number;
+  rightPanelWidth: number;
+  timelineHeight: number;
+  trackHeaderWidth: number;
+  mobilePortraitStagePct: number;
+  mobileLandscapeSidePct: number;
+  mobileLandscapeTimelineHeight: number;
+}
+
+const LAYOUT_KEY = 'gcp_video_layout_v1';
+
+export const DEFAULT_LAYOUT: PanelLayout = {
+  leftPanelWidth: 356,
+  rightPanelWidth: 312,
+  timelineHeight: 278,
+  trackHeaderWidth: 152,
+  mobilePortraitStagePct: 45,
+  mobileLandscapeSidePct: 42,
+  mobileLandscapeTimelineHeight: 168,
+};
+
+function loadLayout(): PanelLayout {
+  if (typeof localStorage === 'undefined') return { ...DEFAULT_LAYOUT };
+  try {
+    const raw = localStorage.getItem(LAYOUT_KEY);
+    if (!raw) return { ...DEFAULT_LAYOUT };
+    const parsed = JSON.parse(raw) as Partial<PanelLayout>;
+    return {
+      leftPanelWidth: Number.isFinite(parsed.leftPanelWidth) ? parsed.leftPanelWidth! : DEFAULT_LAYOUT.leftPanelWidth,
+      rightPanelWidth: Number.isFinite(parsed.rightPanelWidth) ? parsed.rightPanelWidth! : DEFAULT_LAYOUT.rightPanelWidth,
+      timelineHeight: Number.isFinite(parsed.timelineHeight) ? parsed.timelineHeight! : DEFAULT_LAYOUT.timelineHeight,
+      trackHeaderWidth: Number.isFinite(parsed.trackHeaderWidth) ? parsed.trackHeaderWidth! : DEFAULT_LAYOUT.trackHeaderWidth,
+      mobilePortraitStagePct: Number.isFinite(parsed.mobilePortraitStagePct)
+        ? parsed.mobilePortraitStagePct!
+        : DEFAULT_LAYOUT.mobilePortraitStagePct,
+      mobileLandscapeSidePct: Number.isFinite(parsed.mobileLandscapeSidePct)
+        ? parsed.mobileLandscapeSidePct!
+        : DEFAULT_LAYOUT.mobileLandscapeSidePct,
+      mobileLandscapeTimelineHeight: Number.isFinite(parsed.mobileLandscapeTimelineHeight)
+        ? parsed.mobileLandscapeTimelineHeight!
+        : DEFAULT_LAYOUT.mobileLandscapeTimelineHeight,
+    };
+  } catch {
+    return { ...DEFAULT_LAYOUT };
+  }
+}
+
+function saveLayout(layout: PanelLayout): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clampLayoutForViewport(layout: PanelLayout, vw: number, vh: number): PanelLayout {
+  const safeW = Math.max(640, vw || 1440);
+  const safeH = Math.max(460, vh || 900);
+  const minCenter = Math.min(340, Math.round(safeW * 0.3));
+  const maxLeft = Math.max(220, Math.min(560, Math.round(safeW * 0.44)));
+  const maxRight = Math.max(220, Math.min(520, Math.round(safeW * 0.42)));
+
+  let left = Math.max(220, Math.min(maxLeft, Math.round(layout.leftPanelWidth)));
+  let right = Math.max(220, Math.min(maxRight, Math.round(layout.rightPanelWidth)));
+  if (left + right > safeW - minCenter) {
+    const avail = Math.max(440, safeW - minCenter);
+    const ratio = left / Math.max(1, left + right);
+    left = Math.max(210, Math.round(avail * ratio));
+    right = Math.max(210, avail - left);
+  }
+
+  const workspaceH = Math.max(360, safeH - 52);
+  const maxTl = Math.max(160, Math.round(workspaceH * 0.65));
+  const tl = Math.max(148, Math.min(maxTl, Math.round(layout.timelineHeight)));
+  const trackHeader = Math.max(96, Math.min(280, Math.round(layout.trackHeaderWidth)));
+
+  return {
+    leftPanelWidth: left,
+    rightPanelWidth: right,
+    timelineHeight: tl,
+    trackHeaderWidth: trackHeader,
+    mobilePortraitStagePct: Math.max(24, Math.min(68, Math.round(layout.mobilePortraitStagePct))),
+    mobileLandscapeSidePct: Math.max(26, Math.min(60, Math.round(layout.mobileLandscapeSidePct))),
+    mobileLandscapeTimelineHeight: Math.max(
+      110,
+      Math.min(Math.round(safeH * 0.55), Math.round(layout.mobileLandscapeTimelineHeight)),
+    ),
+  };
 }
 
 interface UiState {
@@ -63,6 +154,11 @@ interface UiState {
   updateDismissed: boolean;
   isMobile: boolean;
   isLandscape: boolean;
+  viewportWidth: number;
+  viewportHeight: number;
+  layout: PanelLayout;
+  /** File drag-and-drop overlay indicator ('none' | 'timeline' | 'media'). */
+  externalDropZone: 'none' | 'timeline' | 'media';
   fpsEstimate: number;
   previewDetached: boolean;
   previewFullscreen: boolean;
@@ -79,7 +175,10 @@ interface UiState {
   setMobileDrawerMode: (mode: 'assets' | 'inspector') => void;
   setEyedropper: (fn: ((hex: string) => void) | null) => void;
   setDrawBrush: (patch: Partial<DrawBrushState>) => void;
-  setViewport: (isMobile: boolean, isLandscape: boolean) => void;
+  setViewport: (isMobile: boolean, isLandscape: boolean, width?: number, height?: number) => void;
+  updateLayout: (patch: Partial<PanelLayout>) => void;
+  resetLayoutKey: (key?: keyof PanelLayout) => void;
+  setExternalDropZone: (zone: 'none' | 'timeline' | 'media') => void;
   setUpdateState: (patch: Partial<Pick<UiState, 'updateRelease' | 'updateChecking' | 'updateDismissed'>>) => void;
   setFpsEstimate: (fps: number) => void;
   pushToast: (message: string, kind?: ToastItem['kind']) => void;
@@ -110,6 +209,10 @@ export const useUiStore = create<UiState>((set) => ({
   updateDismissed: false,
   isMobile: typeof window !== 'undefined' ? window.innerWidth < 900 : false,
   isLandscape: typeof window !== 'undefined' ? window.innerWidth > window.innerHeight : true,
+  viewportWidth: typeof window !== 'undefined' ? window.innerWidth : 1440,
+  viewportHeight: typeof window !== 'undefined' ? window.innerHeight : 900,
+  layout: loadLayout(),
+  externalDropZone: 'none',
   fpsEstimate: 60,
   previewDetached: false,
   previewFullscreen: false,
@@ -135,7 +238,32 @@ export const useUiStore = create<UiState>((set) => ({
   setEyedropper: (eyedropper) => set({ eyedropper }),
   setDrawBrush: (patch) =>
     set((s) => ({ drawBrush: { ...s.drawBrush, ...patch } })),
-  setViewport: (isMobile, isLandscape) => set({ isMobile, isLandscape }),
+  setViewport: (isMobile, isLandscape, width, height) =>
+    set((s) => {
+      const vw = width ?? (typeof window !== 'undefined' ? window.innerWidth : s.viewportWidth);
+      const vh = height ?? (typeof window !== 'undefined' ? window.innerHeight : s.viewportHeight);
+      return {
+        isMobile,
+        isLandscape,
+        viewportWidth: vw,
+        viewportHeight: vh,
+        layout: clampLayoutForViewport(s.layout, vw, vh),
+      };
+    }),
+  updateLayout: (patch) =>
+    set((s) => {
+      const next = clampLayoutForViewport({ ...s.layout, ...patch }, s.viewportWidth, s.viewportHeight);
+      saveLayout(next);
+      return { layout: next };
+    }),
+  resetLayoutKey: (key) =>
+    set((s) => {
+      const merged = key ? { ...s.layout, [key]: DEFAULT_LAYOUT[key] } : { ...DEFAULT_LAYOUT };
+      const next = clampLayoutForViewport(merged, s.viewportWidth, s.viewportHeight);
+      saveLayout(next);
+      return { layout: next };
+    }),
+  setExternalDropZone: (externalDropZone) => set({ externalDropZone }),
   setUpdateState: (patch) => set(patch),
   setFpsEstimate: (fpsEstimate) => set({ fpsEstimate }),
   pushToast: (message, kind = 'info') => {

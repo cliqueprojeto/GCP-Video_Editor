@@ -22,7 +22,7 @@ import { useEditorStore } from '../store/editorStore';
 import { useUiStore, toast } from '../store/uiStore';
 import { useT } from '../i18n';
 import { ASPECT_RATIOS } from '../lib/presets';
-import { captureCanvasSnapshot } from '../lib/compositor';
+import { captureCanvasSnapshot, evaluateMaskAtTime } from '../lib/compositor';
 import { rgbToHex } from '../lib/chromaKey';
 import { usePlaybackEngine } from '../lib/usePlaybackEngine';
 import {
@@ -77,6 +77,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
     startClientY: number;
     origX: number;
     origY: number;
+    kfBefore?: number;
   } | null>(null);
   const [, setStrokeTick] = useState(0);
 
@@ -167,22 +168,46 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
   useEffect(() => {
     if (!fullscreen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') void toggleFullscreen(false);
-    };
-    const onFsChange = () => {
-      if (!document.fullscreenElement && useUiStore.getState().previewFullscreen) {
-        // Browser exited (Esc): keep app state consistent
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         void toggleFullscreen(false);
       }
     };
-    window.addEventListener('keydown', onKey);
+    const onFsChange = () => {
+      if (!document.fullscreenElement && useUiStore.getState().previewFullscreen) {
+        void toggleFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
     document.addEventListener('fullscreenchange', onFsChange);
     return () => {
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
       document.removeEventListener('fullscreenchange', onFsChange);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fullscreen]);
+
+  // Find active masked clip under playhead (preferring selected clip) for direct mask dragging
+  const resolveDraggableMaskClip = () => {
+    const st = useEditorStore.getState();
+    const tNow = st.playhead;
+    const sel = st.selectedClipId ? st.project.clips.find((c) => c.id === st.selectedClipId) : undefined;
+    if (sel && sel.mask.shape !== 'none' && tNow >= sel.start - 0.05 && tNow <= sel.start + sel.duration + 0.05) {
+      return sel;
+    }
+    // Check topmost visual clip currently under playhead with an active mask
+    const under = st.project.clips.filter(
+      (c) =>
+        c.mask.shape !== 'none' &&
+        !['audio', 'voiceover', 'sfx'].includes(c.kind) &&
+        tNow >= c.start &&
+        tNow <= c.start + c.duration,
+    );
+    if (under.length > 0) return under[under.length - 1];
+    if (sel && sel.mask.shape !== 'none') return sel;
+    return undefined;
+  };
 
   // ------------------------------------------------------ pointer handling
   const toNormalizedPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -235,29 +260,47 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
       return;
     }
 
-    if (selectedClipId) {
-      const clip = project.clips.find((c) => c.id === selectedClipId);
-      if (clip && ['text', 'subtitle', 'sticker', 'icon', 'shape'].includes(clip.kind)) {
-        e.currentTarget.setPointerCapture(e.pointerId);
-        draggingOverlayRef.current = {
-          clipId: clip.id,
-          mode: 'overlay',
-          startClientX: e.clientX,
-          startClientY: e.clientY,
-          origX: clip.transform.x,
-          origY: clip.transform.y,
-        };
-      } else if (clip && clip.mask.shape !== 'none') {
-        e.currentTarget.setPointerCapture(e.pointerId);
-        draggingOverlayRef.current = {
-          clipId: clip.id,
-          mode: 'mask',
-          startClientX: e.clientX,
-          startClientY: e.clientY,
-          origX: clip.mask.x,
-          origY: clip.mask.y,
-        };
-      }
+    const uiTab = useUiStore.getState().inspectorTab;
+    const st = useEditorStore.getState();
+    const selClip = selectedClipId ? project.clips.find((c) => c.id === selectedClipId) : undefined;
+    const maskClip = resolveDraggableMaskClip();
+
+    // Drag mask whenever inspector is on Mask tab OR an active masked video/image clip is under playhead
+    const shouldDragMask =
+      Boolean(maskClip) &&
+      (uiTab === 'mask' ||
+        !selClip ||
+        !['text', 'subtitle', 'sticker', 'icon', 'shape'].includes(selClip.kind));
+
+    if (shouldDragMask && maskClip) {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      if (st.selectedClipId !== maskClip.id) st.selectClip(maskClip.id);
+      st.pushHistory();
+      const localTime = Math.max(0, Math.min(maskClip.duration, st.playhead - maskClip.start));
+      const evalMask = evaluateMaskAtTime(maskClip.mask, localTime);
+      draggingOverlayRef.current = {
+        clipId: maskClip.id,
+        mode: 'mask',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origX: evalMask.x,
+        origY: evalMask.y,
+        kfBefore: maskClip.mask.keyframes?.length ?? 0,
+      };
+      return;
+    }
+
+    if (selClip && ['text', 'subtitle', 'sticker', 'icon', 'shape'].includes(selClip.kind)) {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      st.pushHistory();
+      draggingOverlayRef.current = {
+        clipId: selClip.id,
+        mode: 'overlay',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origX: selClip.transform.x,
+        origY: selClip.transform.y,
+      };
     }
   };
 
@@ -277,11 +320,13 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
           x: Math.round(Math.max(0, Math.min(100, drag.origX + dxPct))),
           y: Math.round(Math.max(0, Math.min(100, drag.origY + dyPct))),
         });
+        engine.markDirty();
       } else {
         updateClipTransform(drag.clipId, {
           x: Math.round(Math.max(-90, Math.min(90, drag.origX + dxPct))),
           y: Math.round(Math.max(-90, Math.min(90, drag.origY + dyPct))),
         });
+        engine.markDirty();
       }
     }
   };
@@ -293,6 +338,16 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
       if (finished.points.length > 0) addDrawingStroke(finished);
       engine.markDirty();
       setStrokeTick((n) => n + 1);
+    }
+    const drag = draggingOverlayRef.current;
+    if (drag && drag.mode === 'mask') {
+      const st = useEditorStore.getState();
+      const updated = st.project.clips.find((c) => c.id === drag.clipId);
+      const afterKf = updated?.mask.keyframes?.length ?? 0;
+      if (updated && afterKf > (drag.kfBefore ?? 0)) {
+        const lt = Math.max(0, Math.min(updated.duration, st.playhead - updated.start));
+        toast(`◆ Keyframe de máscara criado em ${lt.toFixed(2)}s (${afterKf} KF)`, 'ok');
+      }
     }
     draggingOverlayRef.current = null;
   };

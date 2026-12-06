@@ -55,6 +55,8 @@ import {
   type PickedMediaFile,
 } from '../lib/platform';
 import { extractAudioWaveform, renderSfxToBlobUrl } from '../lib/audioEngine';
+import { evaluateMaskAtTime } from '../lib/compositor';
+import { getHiddenMediaHost, isFrameNonBlack, needsCrossOrigin } from '../lib/usePlaybackEngine';
 import {
   deleteLibraryProject as dbDeleteLibraryProject,
   loadProjectFromLibrary,
@@ -223,17 +225,39 @@ function createBaseClip(
   };
 }
 
+async function extractNativeThumbnail(path: string, timeSec = 0.5): Promise<string | undefined> {
+  if (!path || !isTauri() || isAndroid()) return undefined;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const url = await invoke<string>('extract_frame_jpeg', {
+      path,
+      timeSec: Math.max(0, timeSec),
+      maxWidth: 320,
+    });
+    return url || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function probeBrowserMedia(
   src: string,
   kind: 'video' | 'image' | 'audio',
-): Promise<{ duration: number; width: number; height: number; thumbnail?: string; decodable: boolean }> {
+): Promise<{
+  duration: number;
+  width: number;
+  height: number;
+  thumbnail?: string;
+  decodable: boolean;
+  blackFrame?: boolean;
+}> {
   if (typeof document === 'undefined') {
     return { duration: kind === 'image' ? 5 : 10, width: 1920, height: 1080, decodable: true };
   }
   if (kind === 'image') {
     return new Promise((resolve) => {
       const img = new Image();
-      img.crossOrigin = 'anonymous';
+      if (needsCrossOrigin(src)) img.crossOrigin = 'anonymous';
       const timer = setTimeout(() => resolve({ duration: 5, width: 1920, height: 1080, decodable: false }), 10000);
       img.onload = () => {
         clearTimeout(timer);
@@ -278,9 +302,12 @@ async function probeBrowserMedia(
     v.preload = 'auto';
     v.muted = true;
     v.playsInline = true;
-    v.crossOrigin = 'anonymous';
+    if (needsCrossOrigin(src)) v.crossOrigin = 'anonymous';
+    Object.assign(v.style, { position: 'absolute', width: '160px', height: '90px', opacity: '0.001' });
+    const host = getHiddenMediaHost();
+    host.appendChild(v);
     let settled = false;
-    const done = (decodable: boolean, thumb?: string) => {
+    const done = (decodable: boolean, thumb?: string, blackFrame = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -290,23 +317,16 @@ async function probeBrowserMedia(
         height: v.videoHeight || 1080,
         thumbnail: thumb,
         decodable,
+        blackFrame,
       });
+      v.pause();
       v.removeAttribute('src');
       v.load();
+      v.remove();
     };
-    // Some WebViews never fire an event for codecs they cannot decode (HEVC, ProRes, WMV...).
-    const timer = setTimeout(() => done(v.videoWidth > 0 && v.readyState >= 2), 12000);
-    v.onloadedmetadata = () => {
-      // Seek a little in so the thumbnail is not a black fade-in frame.
-      try {
-        v.currentTime = Math.min(1, (v.duration || 2) * 0.1);
-      } catch {
-        /* ignore */
-      }
-    };
-    v.onseeked = () => {
+    const captureFrame = () => {
       if (v.videoWidth === 0) {
-        done(false);
+        done(false, undefined, true);
         return;
       }
       try {
@@ -317,7 +337,18 @@ async function probeBrowserMedia(
         const ctx = c.getContext('2d');
         if (ctx) {
           ctx.drawImage(v, 0, 0, c.width, c.height);
-          done(true, c.toDataURL('image/jpeg', 0.72));
+          const nonBlack = isFrameNonBlack(c);
+          if (nonBlack) {
+            done(true, c.toDataURL('image/jpeg', 0.76), false);
+            return;
+          }
+          // Wait one short tick in case WebKitGTK/GStreamer just presented the decoded frame
+          window.setTimeout(() => {
+            if (settled) return;
+            ctx.drawImage(v, 0, 0, c.width, c.height);
+            const retryOk = isFrameNonBlack(c);
+            done(retryOk, retryOk ? c.toDataURL('image/jpeg', 0.76) : undefined, !retryOk);
+          }, 180);
           return;
         }
       } catch {
@@ -325,7 +356,20 @@ async function probeBrowserMedia(
       }
       done(true);
     };
-    v.onerror = () => done(false);
+    const timer = setTimeout(() => {
+      const ok = v.videoWidth > 0 && v.readyState >= 2;
+      done(ok, undefined, !ok);
+    }, 9000);
+    v.onloadedmetadata = () => {
+      try {
+        const target = Math.min(1.0, Math.max(0.15, (v.duration || 2) * 0.12));
+        v.currentTime = target;
+      } catch {
+        /* ignore */
+      }
+    };
+    v.onseeked = captureFrame;
+    v.onerror = () => done(false, undefined, true);
     v.src = src;
   });
 }
@@ -429,9 +473,12 @@ export interface EditorState {
   snapEnabled: boolean;
   magneticGaps: boolean;
   selectedClipId: string | null;
-  /** Multi-selection (Ctrl/Shift-click or the context menu) used for grouping. */
+  /** Multi-selection (Ctrl/Shift-click, Ctrl+A, or track selection). */
   selectedClipIds: string[];
   selectedTrackId: string | null;
+  selectedTrackIds: string[];
+  /** Live transcode progress (0..100) keyed by assetId. */
+  transcodingAssets: Record<string, number>;
   hardwareDetected: {
     cpuThreads: number;
     gpuEncoders: string[];
@@ -491,6 +538,10 @@ export interface EditorState {
   closeTrackGaps: (trackId?: string) => number;
   selectClip: (id: string | null) => void;
   toggleClipSelection: (id: string) => void;
+  selectAllClips: () => number;
+  deselectAllClips: () => void;
+  selectTrackClips: (trackId: string, additive?: boolean) => number;
+  selectClipRange: (toClipId: string) => number;
   groupClips: (ids?: string[]) => boolean;
   ungroupClips: (clipId?: string) => boolean;
   /** Clip ids that act together with this clip (its group plus the multi-selection). */
@@ -499,12 +550,20 @@ export interface EditorState {
   getTotalDuration: () => number;
 
   // Media Import & "Open With"
-  importPickedFiles: (files: PickedMediaFile[], autoPlaceOnTimeline?: boolean) => Promise<number>;
+  importPickedFiles: (
+    files: PickedMediaFile[],
+    autoPlaceOnTimeline?: boolean,
+    dropTarget?: { trackId?: string; startTime?: number },
+  ) => Promise<number>;
   /** Points a missing asset at a new file, keeping every clip that uses it. */
   relinkAsset: (assetId: string, file: PickedMediaFile) => Promise<boolean>;
-  importLocalPaths: (paths: string[], autoPlaceOnTimeline?: boolean) => Promise<number>;
+  importLocalPaths: (
+    paths: string[],
+    autoPlaceOnTimeline?: boolean,
+    dropTarget?: { trackId?: string; startTime?: number },
+  ) => Promise<number>;
   createDemoClip: () => Promise<void>;
-  addAssetToTimeline: (assetId: string, atTime?: number) => void;
+  addAssetToTimeline: (assetId: string, atTime?: number, targetTrackId?: string) => void;
   addAssetsSequenceToTimeline: (assetIds: string[]) => number;
 
   // Creative Clip Additions
@@ -617,6 +676,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
     selectedClipId: initialProject.clips[0]?.id ?? null,
     selectedClipIds: [],
     selectedTrackId: initialProject.tracks[0]?.id ?? null,
+    selectedTrackIds: [],
+    transcodingAssets: {},
     hardwareDetected: {
       cpuThreads: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4,
       gpuEncoders: [],
@@ -884,8 +945,32 @@ export const useEditorStore = create<EditorState>((set, get) => {
       for (let i = 0; i < 60 && !get().hardwareDetected.ffmpegChecked && isTauri() && !isAndroid(); i++) {
         await new Promise((r) => setTimeout(r, 250));
       }
-      const canTranscode = isTauri() && !isAndroid() && get().hardwareDetected.ffmpegAvailable && asset.localPath;
-      if (!canTranscode) {
+      let inputPath = asset.localPath;
+      // If a desktop video was dropped/picked as a Blob URL without a disk path, materialize it first so FFmpeg can transcode it!
+      if (!inputPath && isTauri() && !isAndroid() && get().hardwareDetected.ffmpegAvailable && asset.src.startsWith('blob:')) {
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          const buf = new Uint8Array(await (await fetch(asset.src)).arrayBuffer());
+          const ext = asset.name.split('.').pop()?.toLowerCase() || 'mp4';
+          let binary = '';
+          const chunk = 0x8000;
+          for (let i = 0; i < buf.length; i += chunk) {
+            binary += String.fromCharCode(...buf.subarray(i, i + chunk));
+          }
+          const tempPath = await invoke<string>('write_temp_media', {
+            name: `${asset.id}.${ext}`,
+            dataBase64: btoa(binary),
+          });
+          if (tempPath) {
+            inputPath = tempPath;
+            get().updateAsset(assetId, { localPath: tempPath });
+          }
+        } catch {
+          /* fall through */
+        }
+      }
+      const canTranscode = isTauri() && !isAndroid() && get().hardwareDetected.ffmpegAvailable && Boolean(inputPath);
+      if (!canTranscode || !inputPath) {
         if (reason === 'compat') {
           toast(
             `"${asset.name}": formato/codec não suportado pela pré-visualização deste dispositivo. Converta para MP4 (H.264) ou instale o FFmpeg.`,
@@ -895,44 +980,107 @@ export const useEditorStore = create<EditorState>((set, get) => {
         return false;
       }
       inFlightProxies.add(assetId);
+      set((s) => ({ transcodingAssets: { ...s.transcodingAssets, [assetId]: 5 } }));
       const { hardware } = get().settings;
       const maxHeight = reason === 'proxy' ? hardware.proxyResolution : Math.min(1080, Math.max(720, asset.height || 1080));
       toast(
         reason === 'proxy'
           ? `Gerando proxy ${maxHeight}p para edição fluida: ${asset.name}`
-          : `Convertendo "${asset.name}" para um formato compatível com a pré-visualização...`,
+          : `Transcodificando "${asset.name}" para reprodução compatível na prévia...`,
         'info',
       );
+      let unlistenProgress: (() => void) | null = null;
       try {
         const { invoke } = await import('@tauri-apps/api/core');
-        const out = await invoke<string>('prepare_media', {
-          inputPath: asset.localPath,
-          maxHeight,
-          container: preferredProxyContainer(),
-          gpu: hardware.gpuAcceleration,
-        });
-        const { diskPathToUrl, forgetSessionUrl } = await import('../lib/mediaResolver');
-        forgetSessionUrl(assetId);
-        const url = (await diskPathToUrl(out)) ?? asset.src;
-        rememberSessionUrl(assetId, url);
-        get().updateAsset(assetId, { proxyPath: out, src: url, transcoded: reason === 'compat', missing: false });
-        // Refresh duration/thumbnail from the now-decodable proxy.
-        const probed = await probeBrowserMedia(url, 'video');
-        if (probed.decodable) {
-          get().updateAsset(assetId, {
-            thumbnail: probed.thumbnail ?? asset.thumbnail,
-            width: asset.width && asset.width > 0 && reason === 'proxy' ? asset.width : probed.width,
-            height: asset.height && asset.height > 0 && reason === 'proxy' ? asset.height : probed.height,
-            duration: asset.duration > 0 && Math.abs(asset.duration - 10) > 0.01 ? asset.duration : probed.duration,
+        try {
+          const { listen } = await import('@tauri-apps/api/event');
+          unlistenProgress = await listen<{ percent?: number; progress?: number }>('proxy-progress', (ev) => {
+            const raw = ev.payload?.percent ?? (ev.payload?.progress !== undefined ? ev.payload.progress * 100 : undefined);
+            if (typeof raw === 'number' && Number.isFinite(raw)) {
+              const pct = Math.max(5, Math.min(98, Math.round(raw)));
+              set((s) => ({ transcodingAssets: { ...s.transcodingAssets, [assetId]: pct } }));
+            }
           });
+        } catch {
+          /* ignore */
         }
-        toast(`Pronto: "${asset.name}" otimizado para edição.`, 'ok');
+
+        const { diskPathToUrl, forgetSessionUrl } = await import('../lib/mediaResolver');
+        const pref = preferredProxyContainer();
+        // When `compat` runs on a Linux/WebKitGTK MP4/H.264 that ALREADY failed to decode or rendered black,
+        // try MP4 baseline first only if codec wasn't already standard h264 — and ALWAYS verify decodability
+        // with automatic fallback to VP8/Opus WebM (100% natively decoded by every WebKitGTK build!).
+        const alreadyMp4H264 =
+          reason === 'compat' &&
+          (/\.mp4$/i.test(asset.name) || /h264|avc/i.test(asset.codec ?? '')) &&
+          Boolean(asset.proxyPath);
+        const containerOrder: Array<'mp4' | 'webm'> =
+          pref === 'webm' || alreadyMp4H264 ? ['webm', 'mp4'] : ['mp4', 'webm'];
+
+        let finalOut = '';
+        let finalUrl = asset.src;
+        let finalProbed: Awaited<ReturnType<typeof probeBrowserMedia>> | null = null;
+
+        for (let idx = 0; idx < containerOrder.length; idx++) {
+          const container = containerOrder[idx];
+          const out = await invoke<string>('prepare_media', {
+            inputPath,
+            maxHeight,
+            container,
+            gpu: hardware.gpuAcceleration && container === 'mp4',
+          });
+          forgetSessionUrl(assetId);
+          const url = (await diskPathToUrl(out)) ?? asset.src;
+          const probed = await probeBrowserMedia(url, 'video');
+          finalOut = out;
+          finalUrl = url;
+          finalProbed = probed;
+          if (probed.decodable && !probed.blackFrame) {
+            break;
+          }
+          if (idx === 0 && container === 'mp4' && reason === 'compat') {
+            toast(`WebView não decodificou H.264 em "${asset.name}" — convertendo para WebM universal...`, 'info');
+          }
+        }
+
+        if (!finalOut) return false;
+        rememberSessionUrl(assetId, finalUrl);
+        let thumb = finalProbed?.thumbnail || asset.thumbnail;
+        if (!thumb) {
+          thumb = await extractNativeThumbnail(finalOut, Math.min(1, (asset.duration || 4) * 0.15));
+        }
+        get().updateAsset(assetId, {
+          proxyPath: finalOut,
+          src: finalUrl,
+          transcoded: reason === 'compat',
+          missing: false,
+          thumbnail: thumb,
+          width:
+            asset.width && asset.width > 0 && reason === 'proxy'
+              ? asset.width
+              : finalProbed?.width || asset.width,
+          height:
+            asset.height && asset.height > 0 && reason === 'proxy'
+              ? asset.height
+              : finalProbed?.height || asset.height,
+          duration:
+            asset.duration > 0 && Math.abs(asset.duration - 10) > 0.01
+              ? asset.duration
+              : finalProbed?.duration || asset.duration,
+        });
+        toast(`Pronto: "${asset.name}" transcodificado e otimizado para edição.`, 'ok');
         return true;
       } catch (err) {
         toast(`Falha ao converter "${asset.name}": ${err instanceof Error ? err.message : String(err)}`, 'error');
         return false;
       } finally {
+        unlistenProgress?.();
         inFlightProxies.delete(assetId);
+        set((s) => {
+          const next = { ...s.transcodingAssets };
+          delete next[assetId];
+          return { transcodingAssets: next };
+        });
       }
     },
 
@@ -1021,18 +1169,130 @@ export const useEditorStore = create<EditorState>((set, get) => {
       return moved;
     },
     selectClip: (selectedClipId) =>
-      set((s) => ({
-        selectedClipId,
-        // Clicking a clip that is part of the multi-selection keeps the selection (to drag it together).
-        selectedClipIds: selectedClipId && s.selectedClipIds.includes(selectedClipId) ? s.selectedClipIds : [],
-      })),
+      set((s) => {
+        const clip = selectedClipId ? s.project.clips.find((c) => c.id === selectedClipId) : undefined;
+        return {
+          selectedClipId,
+          selectedTrackId: clip ? clip.trackId : s.selectedTrackId,
+          // Clicking a clip that is part of the multi-selection keeps the selection (to drag it together).
+          selectedClipIds: selectedClipId && s.selectedClipIds.includes(selectedClipId) ? s.selectedClipIds : [],
+          selectedTrackIds: selectedClipId && s.selectedClipIds.includes(selectedClipId) ? s.selectedTrackIds : [],
+        };
+      }),
 
     toggleClipSelection: (id) =>
       set((s) => {
         const base = s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : [];
         const next = base.includes(id) ? base.filter((x) => x !== id) : [...base, id];
-        return { selectedClipIds: next, selectedClipId: next.includes(id) ? id : next[next.length - 1] ?? null };
+        const clip = s.project.clips.find((c) => c.id === id);
+        return {
+          selectedClipIds: next,
+          selectedClipId: next.includes(id) ? id : next[next.length - 1] ?? null,
+          selectedTrackId: clip ? clip.trackId : s.selectedTrackId,
+        };
       }),
+
+    selectAllClips: () => {
+      const { project } = get();
+      const lockedTrackIds = new Set(project.tracks.filter((tr) => tr.locked).map((tr) => tr.id));
+      const selectableClips = project.clips.filter((c) => !lockedTrackIds.has(c.trackId));
+      const allTrackIds = project.tracks.filter((tr) => !tr.locked).map((tr) => tr.id);
+      const ids = selectableClips.map((c) => c.id);
+      set({
+        selectedClipIds: ids,
+        selectedClipId: ids[0] ?? null,
+        selectedTrackIds: allTrackIds,
+        selectedTrackId: allTrackIds[0] ?? null,
+      });
+      return ids.length;
+    },
+
+    deselectAllClips: () =>
+      set({
+        selectedClipId: null,
+        selectedClipIds: [],
+        selectedTrackIds: [],
+      }),
+
+    selectTrackClips: (trackId, additive = false) => {
+      const { project, selectedClipIds, selectedClipId, selectedTrackIds } = get();
+      const track = project.tracks.find((tr) => tr.id === trackId);
+      if (!track || track.locked) return 0;
+      const trackClips = project.clips
+        .filter((c) => c.trackId === trackId)
+        .sort((a, b) => a.start - b.start)
+        .map((c) => c.id);
+
+      if (!additive) {
+        set({
+          selectedTrackId: trackId,
+          selectedTrackIds: [trackId],
+          selectedClipIds: trackClips,
+          selectedClipId: trackClips[0] ?? null,
+        });
+        return trackClips.length;
+      }
+
+      const alreadySelectedTrack = selectedTrackIds.includes(trackId);
+      const baseClips = selectedClipIds.length > 0 ? selectedClipIds : selectedClipId ? [selectedClipId] : [];
+      const trackClipSet = new Set(trackClips);
+      let nextTracks: string[];
+      let nextClips: string[];
+      if (alreadySelectedTrack) {
+        nextTracks = selectedTrackIds.filter((tid) => tid !== trackId);
+        nextClips = baseClips.filter((cid) => !trackClipSet.has(cid));
+      } else {
+        nextTracks = Array.from(new Set([...selectedTrackIds, trackId]));
+        nextClips = Array.from(new Set([...baseClips, ...trackClips]));
+      }
+      set({
+        selectedTrackId: nextTracks[nextTracks.length - 1] ?? trackId,
+        selectedTrackIds: nextTracks,
+        selectedClipIds: nextClips,
+        selectedClipId: nextClips[nextClips.length - 1] ?? null,
+      });
+      return nextClips.length;
+    },
+
+    selectClipRange: (toClipId) => {
+      const { project, selectedClipId, selectedClipIds } = get();
+      const target = project.clips.find((c) => c.id === toClipId);
+      if (!target) return 0;
+      const anchor = selectedClipId ? project.clips.find((c) => c.id === selectedClipId) : undefined;
+      if (!anchor) {
+        set({ selectedClipId: toClipId, selectedClipIds: [toClipId], selectedTrackId: target.trackId });
+        return 1;
+      }
+      const minT = Math.min(anchor.start, target.start);
+      const maxT = Math.max(anchor.start + anchor.duration, target.start + target.duration);
+      const sameTrack = anchor.trackId === target.trackId;
+      const trackOrder = project.tracks.map((tr) => tr.id);
+      const tIdxA = trackOrder.indexOf(anchor.trackId);
+      const tIdxB = trackOrder.indexOf(target.trackId);
+      const minTrack = Math.min(tIdxA, tIdxB);
+      const maxTrack = Math.max(tIdxA, tIdxB);
+      const lockedSet = new Set(project.tracks.filter((tr) => tr.locked).map((tr) => tr.id));
+
+      const rangeIds = project.clips
+        .filter((c) => {
+          if (lockedSet.has(c.trackId)) return false;
+          if (sameTrack && c.trackId !== target.trackId) return false;
+          if (!sameTrack) {
+            const idx = trackOrder.indexOf(c.trackId);
+            if (idx < minTrack || idx > maxTrack) return false;
+          }
+          return c.start + c.duration > minT + 0.01 && c.start < maxT - 0.01;
+        })
+        .map((c) => c.id);
+
+      const merged = Array.from(new Set([...selectedClipIds, anchor.id, ...rangeIds, target.id]));
+      set({
+        selectedClipIds: merged,
+        selectedClipId: target.id,
+        selectedTrackId: target.trackId,
+      });
+      return merged.length;
+    },
 
     linkedClipIds: (clipId) => {
       const { project, selectedClipIds } = get();
@@ -1077,8 +1337,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
     selectTrack: (selectedTrackId) => set({ selectedTrackId }),
     getTotalDuration: () => computeTimelineDuration(get().project.clips),
 
-    importPickedFiles: async (files, autoPlaceOnTimeline = false) => {
+    importPickedFiles: async (files, autoPlaceOnTimeline = false, dropTarget) => {
       let count = 0;
+      let cursorTime = dropTarget?.startTime;
       for (const f of files) {
         if (f.name.toLowerCase().endsWith('.gcpvid') && f.file) {
           try {
@@ -1104,9 +1365,18 @@ export const useEditorStore = create<EditorState>((set, get) => {
             probed.height = nativeInfo.height;
           }
         }
+        let thumb = probed.thumbnail;
+        if (kind === 'video' && !thumb && f.path && get().hardwareDetected.ffmpegAvailable) {
+          thumb = await extractNativeThumbnail(f.path, Math.min(1, (probed.duration || 4) * 0.12));
+        }
         let waveform: number[] | undefined;
         if (kind === 'audio' || kind === 'video') {
-          waveform = await buildWaveform(src, f.path, f.file?.size ?? nativeInfo?.size_bytes ?? 0, get().hardwareDetected.ffmpegAvailable);
+          waveform = await buildWaveform(
+            src,
+            f.path,
+            f.file?.size ?? nativeInfo?.size_bytes ?? 0,
+            get().hardwareDetected.ffmpegAvailable,
+          );
         }
         const asset: MediaAsset = {
           id: uid('asset'),
@@ -1119,18 +1389,18 @@ export const useEditorStore = create<EditorState>((set, get) => {
           height: probed.height,
           fps: nativeInfo?.fps ? Math.round(nativeInfo.fps * 100) / 100 : 30,
           hasAudio: nativeInfo ? nativeInfo.has_audio : kind === 'audio' || kind === 'video',
-          thumbnail: probed.thumbnail,
+          thumbnail: thumb,
           waveform,
           sizeBytes: f.file?.size ?? nativeInfo?.size_bytes,
           codec: nativeInfo?.codec,
         };
         rememberSessionUrl(asset.id, src);
         if (!f.path && f.file) {
-          // No disk path (Android, browser, drag & drop): keep the bytes so it survives restarts.
+          // No disk path (Android, browser, HTML5 drag & drop): keep the bytes so it survives restarts.
           void persistAssetBlob(asset.id, f.file, f.name);
         }
         commitProject((p) => ({ ...p, assets: [...p.assets, asset] }));
-        if (kind === 'video' && !probed.decodable) {
+        if (kind === 'video' && (!probed.decodable || probed.blackFrame)) {
           void get().ensurePlayable(asset.id, 'compat');
         } else if (
           kind === 'video' &&
@@ -1140,7 +1410,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
           void get().ensurePlayable(asset.id, 'proxy');
         }
         if (autoPlaceOnTimeline) {
-          get().addAssetToTimeline(asset.id);
+          get().addAssetToTimeline(asset.id, cursorTime, dropTarget?.trackId);
+          if (cursorTime !== undefined) {
+            cursorTime = Number((cursorTime + (asset.duration || 5)).toFixed(3));
+          }
         }
         count++;
       }
@@ -1153,6 +1426,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const src = f.url || (f.path ? toMediaUrl(f.path) : '');
       if (!src) return false;
       const probed = await probeBrowserMedia(src, asset.kind);
+      let thumb = probed.thumbnail;
+      if (asset.kind === 'video' && !thumb && f.path && get().hardwareDetected.ffmpegAvailable) {
+        thumb = await extractNativeThumbnail(f.path, Math.min(1, (probed.duration || 4) * 0.12));
+      }
       rememberSessionUrl(assetId, src);
       if (!f.path && f.file) void persistAssetBlob(assetId, f.file, f.name);
       commitProject(
@@ -1166,7 +1443,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
                   localPath: f.path,
                   proxyPath: undefined,
                   missing: false,
-                  thumbnail: probed.thumbnail || a.thumbnail,
+                  thumbnail: thumb || a.thumbnail,
                   sizeBytes: f.file?.size ?? a.sizeBytes,
                 }
               : a,
@@ -1174,11 +1451,13 @@ export const useEditorStore = create<EditorState>((set, get) => {
         }),
         false,
       );
-      if (asset.kind === 'video' && !probed.decodable) void get().ensurePlayable(assetId, 'compat');
+      if (asset.kind === 'video' && (!probed.decodable || probed.blackFrame)) {
+        void get().ensurePlayable(assetId, 'compat');
+      }
       return true;
     },
 
-    importLocalPaths: async (paths, autoPlaceOnTimeline = true) => {
+    importLocalPaths: async (paths, autoPlaceOnTimeline = true, dropTarget) => {
       const picked: PickedMediaFile[] = [];
       for (const rawPath of paths) {
         const clean = rawPath.trim();
@@ -1203,7 +1482,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
           path: clean,
         });
       }
-      return get().importPickedFiles(picked, autoPlaceOnTimeline);
+      return get().importPickedFiles(picked, autoPlaceOnTimeline, dropTarget);
     },
 
     createDemoClip: async () => {
@@ -1312,12 +1591,20 @@ export const useEditorStore = create<EditorState>((set, get) => {
       if (latest) set({ selectedClipId: latest.id, playhead: 1.5 });
     },
 
-    addAssetToTimeline: (assetId, atTime) => {
+    addAssetToTimeline: (assetId, atTime, targetTrackId) => {
       const { project, playhead } = get();
       const asset = project.assets.find((a) => a.id === assetId);
       if (!asset) return;
       const trackKind: TrackKind = asset.kind === 'audio' ? 'audio' : 'video';
-      const trackId = findTrackByKind(project, trackKind);
+      const preferredTrack = targetTrackId
+        ? project.tracks.find(
+            (tr) =>
+              tr.id === targetTrackId &&
+              !tr.locked &&
+              (asset.kind === 'audio' ? tr.kind === 'audio' || tr.kind === 'voiceover' : tr.kind === 'video' || tr.kind === 'overlay'),
+          )
+        : undefined;
+      const trackId = preferredTrack?.id ?? findTrackByKind(project, trackKind);
       const laneEnd = project.clips
         .filter((c) => c.trackId === trackId)
         .reduce((acc, c) => Math.max(acc, c.start + c.duration), 0);
@@ -1332,7 +1619,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
         sourceDuration: asset.duration || 5,
       });
       commitProject((p) => ({ ...p, clips: [...p.clips, clip] }));
-      set({ selectedClipId: clip.id });
+      set({ selectedClipId: clip.id, selectedTrackId: trackId });
     },
 
     addAssetsSequenceToTimeline: (assetIds) => {
@@ -1608,9 +1895,46 @@ export const useEditorStore = create<EditorState>((set, get) => {
     },
 
     splitAtPlayhead: (clipId) => {
-      const { project, playhead, selectedClipId } = get();
+      const { project, playhead, selectedClipId, selectedClipIds } = get();
+      if (clipId) {
+        return get().splitClipAt(clipId, playhead);
+      }
+      // If multiple clips are selected, split every selected clip intersecting the playhead in one undo step.
+      if (selectedClipIds.length > 1) {
+        const candidates = project.clips.filter(
+          (c) =>
+            selectedClipIds.includes(c.id) &&
+            playhead > c.start + 0.06 &&
+            playhead < c.start + c.duration - 0.06,
+        );
+        if (candidates.length > 0) {
+          const rightIds: string[] = [];
+          const splitMap = new Map<string, TimelineClip>();
+          for (const clip of candidates) {
+            const offset = playhead - clip.start;
+            const rightClip: TimelineClip = {
+              ...JSON.parse(JSON.stringify(clip)),
+              id: uid('clip'),
+              start: playhead,
+              duration: Number((clip.duration - offset).toFixed(3)),
+              trimStart: Number((clip.trimStart + offset * clip.speed).toFixed(3)),
+            };
+            splitMap.set(clip.id, rightClip);
+            rightIds.push(rightClip.id);
+          }
+          commitProject((p) => ({
+            ...p,
+            clips: p.clips.flatMap((c) => {
+              const rc = splitMap.get(c.id);
+              if (!rc) return [c];
+              return [{ ...c, duration: Number((playhead - c.start).toFixed(3)) }, rc];
+            }),
+          }));
+          set({ selectedClipId: rightIds[0] ?? null, selectedClipIds: rightIds });
+          return true;
+        }
+      }
       const targetId =
-        clipId ??
         selectedClipId ??
         project.clips.find((c) => playhead > c.start + 0.05 && playhead < c.start + c.duration - 0.05)?.id;
       if (!targetId) return false;
@@ -1642,13 +1966,15 @@ export const useEditorStore = create<EditorState>((set, get) => {
     },
 
     deleteClip: (clipId) => {
-      const target = clipId ?? get().selectedClipId;
+      const { selectedClipId, selectedClipIds, magneticGaps } = get();
+      const target = clipId ?? selectedClipId ?? selectedClipIds[0];
       if (!target) return;
-      if (get().magneticGaps) {
+      if (magneticGaps) {
         get().rippleDeleteClip(target);
         return;
       }
       const linked = new Set(get().linkedClipIds(target));
+      if (!clipId) selectedClipIds.forEach((id) => linked.add(id));
       commitProject((p) => ({
         ...p,
         clips: p.clips.filter((c) => !linked.has(c.id)),
@@ -1656,25 +1982,36 @@ export const useEditorStore = create<EditorState>((set, get) => {
       set((s) => ({
         selectedClipId: s.selectedClipId && linked.has(s.selectedClipId) ? null : s.selectedClipId,
         selectedClipIds: [],
+        selectedTrackIds: [],
       }));
     },
 
     rippleDeleteClip: (clipId) => {
-      const targetId = clipId ?? get().selectedClipId;
+      const { selectedClipId, selectedClipIds, project } = get();
+      const targetId = clipId ?? selectedClipId ?? selectedClipIds[0];
       if (!targetId) return;
-      const target = get().project.clips.find((c) => c.id === targetId);
-      if (!target) return;
-      commitProject((p) => ({
-        ...p,
-        clips: p.clips
-          .filter((c) => c.id !== targetId)
-          .map((c) =>
-            c.trackId === target.trackId && c.start >= target.start + target.duration - 0.01
-              ? { ...c, start: Math.max(0, Number((c.start - target.duration).toFixed(3))) }
-              : c,
-          ),
-      }));
-      set({ selectedClipId: null });
+      const linked = new Set(get().linkedClipIds(targetId));
+      if (!clipId) selectedClipIds.forEach((id) => linked.add(id));
+      const targets = project.clips.filter((c) => linked.has(c.id));
+      if (targets.length === 0) return;
+      commitProject((p) => {
+        let nextClips = p.clips.filter((c) => !linked.has(c.id));
+        const affectedTracks = new Set(targets.map((t) => t.trackId));
+        for (const tid of affectedTracks) {
+          const removedOnTrack = targets
+            .filter((t) => t.trackId === tid)
+            .sort((a, b) => b.start - a.start);
+          for (const rem of removedOnTrack) {
+            nextClips = nextClips.map((c) =>
+              c.trackId === tid && c.start >= rem.start + rem.duration - 0.01
+                ? { ...c, start: Math.max(0, Number((c.start - rem.duration).toFixed(3))) }
+                : c,
+            );
+          }
+        }
+        return { ...p, clips: nextClips };
+      });
+      set({ selectedClipId: null, selectedClipIds: [], selectedTrackIds: [] });
     },
 
     duplicateClip: (clipId) => {
@@ -1940,14 +2277,19 @@ export const useEditorStore = create<EditorState>((set, get) => {
           clips: p.clips.map((c) => {
             if (c.id !== clipId) return c;
             const prev = c.mask;
-            const nextMask: MaskConfig = { ...prev, ...patch };
-            // Smart Auto-Keyframe: when autoKeyframe is ON and user moves/scales/rotates/feathers the mask
+            const localTime = Math.max(0, Math.min(c.duration, Number((playhead - c.start).toFixed(2))));
+            const evaluated = evaluateMaskAtTime(prev, localTime);
+            const nextMask: MaskConfig = {
+              ...prev,
+              ...patch,
+              autoKeyframe: patch.autoKeyframe !== undefined ? patch.autoKeyframe : prev.autoKeyframe ?? true,
+            };
+            // Smart Auto-Keyframe: whenever autoKeyframe is ON and user moves/scales/rotates/feathers the mask
             const autoKf = nextMask.autoKeyframe !== false;
             if (autoKf && touchedAnim && nextMask.shape !== 'none') {
-              const localTime = Math.max(0, Math.min(c.duration, Number((playhead - c.start).toFixed(2))));
               const existing = [...(nextMask.keyframes ?? [])];
-              // If no keyframes yet and playhead is past 0.15s, auto-seed an anchor keyframe at t=0
-              if (existing.length === 0 && localTime > 0.15) {
+              // If no keyframes yet and playhead is past 0.08s, auto-seed an anchor keyframe at t=0
+              if (existing.length === 0 && localTime > 0.08) {
                 existing.push({
                   id: uid('mkf'),
                   time: 0,
@@ -1959,15 +2301,16 @@ export const useEditorStore = create<EditorState>((set, get) => {
                   easing: 'ease-in-out',
                 });
               }
-              const nearIdx = existing.findIndex((kf) => Math.abs(kf.time - localTime) <= 0.12);
+              const nearIdx = existing.findIndex((kf) => Math.abs(kf.time - localTime) <= 0.08);
+              const baseVal = nearIdx >= 0 ? existing[nearIdx] : evaluated;
               const nextKf: MaskKeyframe = {
                 id: nearIdx >= 0 ? existing[nearIdx].id : uid('mkf'),
                 time: localTime,
-                x: nextMask.x,
-                y: nextMask.y,
-                scale: nextMask.scale,
-                rotation: nextMask.rotation,
-                feather: nextMask.feather,
+                x: patch.x !== undefined ? patch.x : baseVal.x,
+                y: patch.y !== undefined ? patch.y : baseVal.y,
+                scale: patch.scale !== undefined ? patch.scale : baseVal.scale,
+                rotation: patch.rotation !== undefined ? patch.rotation : baseVal.rotation,
+                feather: patch.feather !== undefined ? patch.feather : baseVal.feather,
                 easing: nearIdx >= 0 ? existing[nearIdx].easing : 'ease-in-out',
               };
               if (nearIdx >= 0) {
@@ -1976,6 +2319,11 @@ export const useEditorStore = create<EditorState>((set, get) => {
                 existing.push(nextKf);
               }
               existing.sort((a, b) => a.time - b.time);
+              nextMask.x = nextKf.x;
+              nextMask.y = nextKf.y;
+              nextMask.scale = nextKf.scale;
+              nextMask.rotation = nextKf.rotation;
+              nextMask.feather = nextKf.feather;
               nextMask.keyframes = existing;
             }
             return { ...c, mask: nextMask };

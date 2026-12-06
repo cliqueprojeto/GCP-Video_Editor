@@ -1,7 +1,9 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { ClipContextMenu, type ClipMenuState } from './ClipContextMenu';
+import { SplitHandle } from './SplitHandle';
 import {
   Bookmark,
+  CheckSquare,
   Copy,
   Eye,
   EyeOff,
@@ -23,12 +25,14 @@ import {
   Unlock,
   Volume2,
   VolumeX,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { useEditorStore } from '../store/editorStore';
 import { useUiStore, toast } from '../store/uiStore';
 import { useT } from '../i18n';
+import { defaultColorGrade, defaultMask } from '../lib/presets';
 import type { TimelineClip, TrackKind } from '../types/editor';
 
 const GROUP_COLORS = ['#f472b6', '#34d399', '#fbbf24', '#60a5fa', '#c084fc', '#fb923c', '#22d3ee'];
@@ -54,7 +58,13 @@ export const Timeline: React.FC = () => {
   const magneticGaps = useEditorStore((s) => s.magneticGaps);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
   const selectedClipIds = useEditorStore((s) => s.selectedClipIds);
+  const selectedTrackId = useEditorStore((s) => s.selectedTrackId);
+  const selectedTrackIds = useEditorStore((s) => s.selectedTrackIds);
   const toggleClipSelection = useEditorStore((s) => s.toggleClipSelection);
+  const selectAllClips = useEditorStore((s) => s.selectAllClips);
+  const deselectAllClips = useEditorStore((s) => s.deselectAllClips);
+  const selectTrackClips = useEditorStore((s) => s.selectTrackClips);
+  const selectClipRange = useEditorStore((s) => s.selectClipRange);
   const groupClips = useEditorStore((s) => s.groupClips);
   const ungroupClips = useEditorStore((s) => s.ungroupClips);
   const [menu, setMenu] = useState<ClipMenuState | null>(null);
@@ -72,6 +82,10 @@ export const Timeline: React.FC = () => {
   const moveClip = useEditorStore((s) => s.moveClip);
   const trimClipLeft = useEditorStore((s) => s.trimClipLeft);
   const trimClipRight = useEditorStore((s) => s.trimClipRight);
+  const updateClipTransition = useEditorStore((s) => s.updateClipTransition);
+  const updateClipVfx = useEditorStore((s) => s.updateClipVfx);
+  const updateClipColor = useEditorStore((s) => s.updateClipColor);
+  const updateClipMask = useEditorStore((s) => s.updateClipMask);
   const pushHistory = useEditorStore((s) => s.pushHistory);
   const addTrack = useEditorStore((s) => s.addTrack);
   const toggleTrackMute = useEditorStore((s) => s.toggleTrackMute);
@@ -83,6 +97,11 @@ export const Timeline: React.FC = () => {
   const getTotalDuration = useEditorStore((s) => s.getTotalDuration);
 
   const openModal = useUiStore((s) => s.openModal);
+  const isMobile = useUiStore((s) => s.isMobile);
+  const layout = useUiStore((s) => s.layout);
+  const updateLayout = useUiStore((s) => s.updateLayout);
+  const resetLayoutKey = useUiStore((s) => s.resetLayoutKey);
+  const externalDropZone = useUiStore((s) => s.externalDropZone);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const headerListRef = useRef<HTMLDivElement | null>(null);
@@ -122,9 +141,13 @@ export const Timeline: React.FC = () => {
   const startClipDrag = (e: React.PointerEvent, clip: TimelineClip) => {
     e.stopPropagation();
     if (e.button === 2) return; // right button: handled by onContextMenu
-    // Ctrl/Cmd/Shift + click adds the clip to the multi-selection (to group or move together).
-    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+    // Ctrl/Cmd + click toggles individual clips in multi-selection; Shift + click selects range.
+    if (e.ctrlKey || e.metaKey) {
       toggleClipSelection(clip.id);
+      return;
+    }
+    if (e.shiftKey) {
+      selectClipRange(clip.id);
       return;
     }
     selectClip(clip.id);
@@ -192,6 +215,35 @@ export const Timeline: React.FC = () => {
     window.addEventListener('pointerup', onUp);
   };
 
+  /** Drag the inner edge of a Transition In/Out pill to prolong or shorten it right on the cut border. */
+  const startTransitionResize = (
+    e: React.PointerEvent,
+    clip: TimelineClip,
+    edge: 'in' | 'out',
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    selectClip(clip.id);
+    const track = project.tracks.find((tr) => tr.id === clip.trackId);
+    if (track?.locked) return;
+    pushHistory();
+    const startX = e.clientX;
+    const origDur = edge === 'in' ? clip.transitionIn.duration : clip.transitionOut.duration;
+    const maxDur = Math.max(0.2, Math.min(5, clip.duration * 0.85));
+    const onMove = (ev: PointerEvent) => {
+      const dt = (ev.clientX - startX) / zoom;
+      const raw = edge === 'in' ? origDur + dt : origDur - dt;
+      const next = Number(Math.max(0.1, Math.min(maxDur, raw)).toFixed(2));
+      updateClipTransition(clip.id, edge, { duration: next });
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
   const stepSec = zoom >= 120 ? 1 : zoom >= 50 ? 2 : zoom >= 28 ? 5 : 10;
   const ticks: number[] = [];
   for (let s = 0; s <= totalDuration; s += stepSec) ticks.push(s);
@@ -204,8 +256,13 @@ export const Timeline: React.FC = () => {
     return <Music size={12} color="#10b981" />;
   };
 
+  const selectionCount = selectedClipIds.length > 0 ? selectedClipIds.length : selectedClipId ? 1 : 0;
+
   return (
-    <section className="timeline-dock">
+    <section
+      className={`timeline-dock ${externalDropZone === 'timeline' ? 'drop-active' : ''}`}
+      data-timeline-drop="true"
+    >
       <div className="timeline-toolbar">
         <div className="timeline-tools-group">
           <button
@@ -221,7 +278,7 @@ export const Timeline: React.FC = () => {
 
           <button
             className="tl-tool-btn"
-            disabled={!selectedClipId}
+            disabled={!selectedClipId && selectedClipIds.length === 0}
             onClick={() => duplicateClip()}
             title={t('timeline.duplicate')}
           >
@@ -230,23 +287,60 @@ export const Timeline: React.FC = () => {
 
           <button
             className="tl-tool-btn"
-            disabled={!selectedClipId}
+            disabled={!selectedClipId && selectedClipIds.length === 0}
             onClick={() => deleteClip()}
             title={t('timeline.delete')}
           >
             <Trash2 size={13} />
           </button>
 
+          <button
+            className={`tl-tool-btn hide-sm ${selectedClipIds.length > 1 ? 'active' : ''}`}
+            disabled={project.clips.length === 0}
+            onClick={() => {
+              const n = selectAllClips();
+              if (n > 0) {
+                toast(
+                  lang === 'en'
+                    ? `${n} clip(s) selected across all tracks.`
+                    : lang === 'es'
+                      ? `${n} clip(s) seleccionados en todas las pistas.`
+                      : `${n} clipe(s) selecionado(s) em todas as trilhas.`,
+                  'info',
+                );
+              }
+            }}
+            title={
+              lang === 'en'
+                ? 'Select all tracks & clips (Ctrl+A)'
+                : lang === 'es'
+                  ? 'Seleccionar todas las pistas y clips (Ctrl+A)'
+                  : 'Selecionar todas as trilhas e clipes (Ctrl+A)'
+            }
+          >
+            <CheckSquare size={13} />
+            <span>{selectionCount > 1 ? `${selectionCount}` : 'Ctrl+A'}</span>
+          </button>
+
           {selectedClipIds.length >= 2 && (
-            <button
-              className="tl-tool-btn active"
-              onClick={() => {
-                if (groupClips()) toast(t('ctx.grouped'), 'ok');
-              }}
-              title={t('ctx.groupN', { n: selectedClipIds.length })}
-            >
-              <Group size={13} /> {t('ctx.group')} ({selectedClipIds.length})
-            </button>
+            <>
+              <button
+                className="tl-tool-btn active"
+                onClick={() => {
+                  if (groupClips()) toast(t('ctx.grouped'), 'ok');
+                }}
+                title={t('ctx.groupN', { n: selectedClipIds.length })}
+              >
+                <Group size={13} /> {t('ctx.group')} ({selectedClipIds.length})
+              </button>
+              <button
+                className="tl-tool-btn"
+                onClick={() => deselectAllClips()}
+                title="Limpar seleção (Esc)"
+              >
+                <X size={12} />
+              </button>
+            </>
           )}
           {selectedClipId && project.clips.find((c) => c.id === selectedClipId)?.groupId && (
             <button
@@ -264,7 +358,7 @@ export const Timeline: React.FC = () => {
             <>
               <button
                 className="tl-tool-btn hide-sm"
-                disabled={!selectedClipId}
+                disabled={!selectedClipId && selectedClipIds.length === 0}
                 onClick={() => rippleDeleteClip()}
                 title={t('timeline.rippleDelete')}
               >
@@ -311,9 +405,7 @@ export const Timeline: React.FC = () => {
                   {magneticGaps
                     ? lang === 'en'
                       ? 'Magnetic ON'
-                      : lang === 'es'
-                        ? 'Magnético ON'
-                        : 'Magnético ON'
+                      : 'Magnético ON'
                     : 'Manual'}
                 </span>
               </button>
@@ -430,56 +522,104 @@ export const Timeline: React.FC = () => {
       </div>
 
       <div className="timeline-body">
-        <div className="track-headers">
-          <div className="ruler-corner">
+        <div
+          className="track-headers"
+          style={
+            !isMobile
+              ? { width: layout.trackHeaderWidth, minWidth: layout.trackHeaderWidth }
+              : undefined
+          }
+        >
+          <div
+            className="ruler-corner"
+            onClick={() => {
+              const n = selectAllClips();
+              if (n > 0) toast(`${n} clipe(s) selecionado(s) em todas as trilhas.`, 'info');
+            }}
+            title="Clique para selecionar todas as trilhas (Ctrl+A)"
+            style={{ cursor: 'pointer' }}
+          >
             <span>{t('timeline.tracks')}</span>
             <span>{project.tracks.length}</span>
           </div>
           <div className="track-header-list" ref={headerListRef}>
-            {project.tracks.map((track) => (
-              <div key={track.id} className="track-header" style={{ height: track.height }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                  {trackIcon(track.kind)}
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {track.name}
-                  </span>
-                </div>
-                <div className="track-header-actions">
-                  <button
-                    className={`track-mini-btn ${track.muted ? 'muted' : ''}`}
-                    onClick={() => toggleTrackMute(track.id)}
-                    title={t('timeline.mute')}
-                  >
-                    {track.muted ? <VolumeX size={11} /> : <Volume2 size={11} />}
-                  </button>
-                  <button
-                    className={`track-mini-btn ${track.solo ? 'solo' : ''}`}
-                    onClick={() => toggleTrackSolo(track.id)}
-                    title={t('timeline.solo')}
-                  >
-                    S
-                  </button>
-                  <button
-                    className={`track-mini-btn ${track.locked ? 'locked' : ''}`}
-                    onClick={() => toggleTrackLock(track.id)}
-                    title={t('timeline.lock')}
-                  >
-                    {track.locked ? <Lock size={10} /> : <Unlock size={10} />}
-                  </button>
-                  {(track.kind === 'video' || track.kind === 'overlay' || track.kind === 'subtitle') && (
+            {project.tracks.map((track) => {
+              const isTrackSel =
+                selectedTrackIds.includes(track.id) ||
+                (selectedTrackIds.length === 0 && selectedTrackId === track.id);
+              return (
+                <div
+                  key={track.id}
+                  className={`track-header ${isTrackSel ? 'selected-track' : ''}`}
+                  style={{ height: track.height, cursor: 'pointer' }}
+                  title={
+                    lang === 'en'
+                      ? 'Click to select track clips · Ctrl+Click to add/remove individual tracks'
+                      : lang === 'es'
+                        ? 'Clic para seleccionar los clips de la pista · Ctrl+Clic para sumar/quitar pistas'
+                        : 'Clique para selecionar todos os clipes desta trilha · Ctrl+Clique para somar/remover trilhas individuais'
+                  }
+                  onClick={(e) => {
+                    const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+                    const count = selectTrackClips(track.id, additive);
+                    if (count > 0) {
+                      toast(`${track.name}: ${count} clipe(s) selecionado(s)`, 'info');
+                    }
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                    {trackIcon(track.kind)}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {track.name}
+                    </span>
+                  </div>
+                  <div className="track-header-actions" onClick={(e) => e.stopPropagation()}>
                     <button
-                      className={`track-mini-btn ${track.hidden ? 'muted' : ''}`}
-                      onClick={() => toggleTrackHidden(track.id)}
-                      title={t('timeline.hide')}
+                      className={`track-mini-btn ${track.muted ? 'muted' : ''}`}
+                      onClick={() => toggleTrackMute(track.id)}
+                      title={t('timeline.mute')}
                     >
-                      {track.hidden ? <EyeOff size={10} /> : <Eye size={10} />}
+                      {track.muted ? <VolumeX size={11} /> : <Volume2 size={11} />}
                     </button>
-                  )}
+                    <button
+                      className={`track-mini-btn ${track.solo ? 'solo' : ''}`}
+                      onClick={() => toggleTrackSolo(track.id)}
+                      title={t('timeline.solo')}
+                    >
+                      S
+                    </button>
+                    <button
+                      className={`track-mini-btn ${track.locked ? 'locked' : ''}`}
+                      onClick={() => toggleTrackLock(track.id)}
+                      title={t('timeline.lock')}
+                    >
+                      {track.locked ? <Lock size={10} /> : <Unlock size={10} />}
+                    </button>
+                    {(track.kind === 'video' || track.kind === 'overlay' || track.kind === 'subtitle') && (
+                      <button
+                        className={`track-mini-btn ${track.hidden ? 'muted' : ''}`}
+                        onClick={() => toggleTrackHidden(track.id)}
+                        title={t('timeline.hide')}
+                      >
+                        {track.hidden ? <EyeOff size={10} /> : <Eye size={10} />}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
+
+        {!isMobile && (
+          <SplitHandle
+            orientation="vertical"
+            className="timeline-track-splitter"
+            title="Arraste para redimensionar a coluna de trilhas · Duplo clique para restaurar"
+            onDelta={(dx) => updateLayout({ trackHeaderWidth: layout.trackHeaderWidth + dx })}
+            onReset={() => resetLayoutKey('trackHeaderWidth')}
+          />
+        )}
 
         <div
           className="timeline-scroll"
@@ -520,11 +660,12 @@ export const Timeline: React.FC = () => {
               return (
                 <div
                   key={track.id}
+                  data-track-id={track.id}
                   className="track-lane"
                   style={{ height: track.height, opacity: track.hidden ? 0.45 : 1 }}
                   onClick={(e) => {
                     if (e.target === e.currentTarget) {
-                      selectClip(null);
+                      if (!e.ctrlKey && !e.metaKey) deselectAllClips();
                       scrubFromClientX(e.clientX);
                     }
                   }}
@@ -536,6 +677,20 @@ export const Timeline: React.FC = () => {
                     const left = clip.start * zoom;
                     const width = Math.max(24, clip.duration * zoom);
                     const wave = asset?.waveform?.slice(0, 36);
+                    const hasTransIn = clip.transitionIn.type !== 'none';
+                    const hasTransOut = clip.transitionOut.type !== 'none';
+                    const transInW = hasTransIn
+                      ? Math.min(Math.max(26, clip.transitionIn.duration * zoom), Math.max(26, width * 0.46))
+                      : 0;
+                    const transOutW = hasTransOut
+                      ? Math.min(Math.max(26, clip.transitionOut.duration * zoom), Math.max(26, width * 0.46))
+                      : 0;
+                    const hasVfx = clip.kind !== 'effect' && clip.vfx.type !== 'none';
+                    const hasColorPreset = Boolean(
+                      clip.color.presetId && clip.color.presetId !== 'none' && clip.color.presetId !== 'original',
+                    );
+                    const hasMask = clip.mask.shape !== 'none';
+
                     return (
                       <div
                         key={clip.id}
@@ -554,25 +709,142 @@ export const Timeline: React.FC = () => {
                           if (!menu) openClipMenu(clip, e.clientX, e.clientY);
                         }}
                       >
+                        {/* Left clip trim / prolong handle */}
                         <div
                           className="tl-trim-handle left"
+                          title="Arraste para cortar ou prolongar a borda esquerda"
                           onPointerDown={(e) => startTrim(e, clip, 'left')}
                         />
-                        <div className="tl-clip-title">
-                          {clip.transitionIn.type !== 'none' && (
-                            <span
-                              style={{
-                                fontSize: 9,
-                                padding: '1px 4px',
-                                borderRadius: 4,
-                                background: 'rgba(0,0,0,0.4)',
+
+                        {/* Transition IN interactive border pill (drag inner edge to prolong, click X to remove) */}
+                        {hasTransIn && (
+                          <div
+                            className="tl-trans-edge in"
+                            style={{ width: transInW }}
+                            title={`Transição entrada: ${clip.transitionIn.type} (${clip.transitionIn.duration.toFixed(2)}s) · Arraste a borda para prolongar ou clique em × para remover`}
+                            onPointerDown={(e) => e.stopPropagation()}
+                          >
+                            <span className="tl-trans-label">
+                              {clip.transitionIn.duration.toFixed(1)}s
+                            </span>
+                            <button
+                              type="button"
+                              className="tl-edge-remove"
+                              title="Remover transição de entrada"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                pushHistory();
+                                updateClipTransition(clip.id, 'in', { type: 'none' });
+                                toast('Transição de entrada removida.', 'info');
                               }}
                             >
-                              FX
+                              ×
+                            </button>
+                            <div
+                              className="tl-trans-resize right"
+                              title="Arraste para prolongar ou encurtar a transição"
+                              onPointerDown={(e) => startTransitionResize(e, clip, 'in')}
+                            />
+                          </div>
+                        )}
+
+                        {/* Transition OUT interactive border pill (drag inner edge to prolong, click X to remove) */}
+                        {hasTransOut && (
+                          <div
+                            className="tl-trans-edge out"
+                            style={{ width: transOutW }}
+                            title={`Transição saída: ${clip.transitionOut.type} (${clip.transitionOut.duration.toFixed(2)}s) · Arraste a borda para prolongar ou clique em × para remover`}
+                            onPointerDown={(e) => e.stopPropagation()}
+                          >
+                            <div
+                              className="tl-trans-resize left"
+                              title="Arraste para prolongar ou encurtar a transição"
+                              onPointerDown={(e) => startTransitionResize(e, clip, 'out')}
+                            />
+                            <span className="tl-trans-label">
+                              {clip.transitionOut.duration.toFixed(1)}s
                             </span>
-                          )}
+                            <button
+                              type="button"
+                              className="tl-edge-remove"
+                              title="Remover transição de saída"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                pushHistory();
+                                updateClipTransition(clip.id, 'out', { type: 'none' });
+                                toast('Transição de saída removida.', 'info');
+                              }}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="tl-clip-title">
                           {clip.groupId && <Link2 size={10} className="tl-group-icon" />}
                           <span>{clip.name}</span>
+                          {hasVfx && (
+                            <button
+                              type="button"
+                              className="tl-fx-chip"
+                              title={`Remover efeito VFX (${clip.vfx.type})`}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                pushHistory();
+                                updateClipVfx(clip.id, { type: 'none', intensity: 0 });
+                                toast('Efeito VFX removido do clipe.', 'info');
+                              }}
+                            >
+                              VFX ×
+                            </button>
+                          )}
+                          {hasColorPreset && (
+                            <button
+                              type="button"
+                              className="tl-fx-chip"
+                              title="Remover filtro de cor"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                pushHistory();
+                                updateClipColor(clip.id, defaultColorGrade());
+                                toast('Filtro de cor removido.', 'info');
+                              }}
+                            >
+                              COR ×
+                            </button>
+                          )}
+                          {hasMask && (
+                            <button
+                              type="button"
+                              className="tl-fx-chip"
+                              title="Remover máscara"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                pushHistory();
+                                updateClipMask(clip.id, defaultMask());
+                                toast('Máscara removida do clipe.', 'info');
+                              }}
+                            >
+                              MÁSC ×
+                            </button>
+                          )}
+                          {clip.kind === 'effect' && (
+                            <button
+                              type="button"
+                              className="tl-fx-chip"
+                              title="Remover camada de efeito"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                deleteClip(clip.id);
+                              }}
+                            >
+                              ×
+                            </button>
+                          )}
                         </div>
                         {wave && wave.length > 0 && (
                           <div className="tl-clip-wave">
@@ -620,8 +892,11 @@ export const Timeline: React.FC = () => {
                             ))}
                           </div>
                         )}
+
+                        {/* Right clip trim / prolong handle */}
                         <div
                           className="tl-trim-handle right"
+                          title="Arraste para cortar ou prolongar a borda direita"
                           onPointerDown={(e) => startTrim(e, clip, 'right')}
                         />
                       </div>

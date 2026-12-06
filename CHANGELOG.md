@@ -5,6 +5,23 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.4.0] — 2026-12-06
+
+### Adicionado
+- **Divisores redimensionáveis horizontais e verticais** em todas as janelas (Biblioteca ↔ Prévia ↔ Inspetor, Palco ↔ Linha do Tempo, Coluna de Trilhas ↔ Pistas e Mobile Retrato/Paisagem), com ajuste responsivo automático ao tamanho da janela e duplo clique para restaurar o padrão.
+- **Arrastar e soltar do gerenciador de arquivos direto na Linha do Tempo** (Dolphin, Nautilus, Thunar, Windows Explorer, Finder e navegador) com detecção exata da trilha e posição temporal de soltura.
+- **Atalhos e seleção multipista completos:** <kbd>Ctrl</kbd> + <kbd>A</kbd> (todas as trilhas), clique no cabeçalho da trilha / <kbd>Ctrl</kbd> + clique em trilhas individuais, <kbd>Ctrl</kbd> + clique em clipes individuais, <kbd>Shift</kbd> + clique por intervalo, <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>A</kbd> (trilha ativa) e <kbd>Esc</kbd> / <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>A</kbd> para limpar seleção.
+- **Prolongar e remover efeitos e transições nas bordas dos cortes:** alças arrastáveis nas pílulas de transição (entrada/saída) e botões `×` rápidos para remover transições, VFX, filtros de cor e máscaras direto na timeline.
+- **Comando nativo `extract_frame_jpeg` (FFmpeg)** para miniaturas garantidas e fallback instantâneo de quadro pausado no Desktop, mais progresso em tempo real e botão **Otimizar** na biblioteca de mídia.
+
+### Corrigido
+- **Estabilidade do preview e transcodificador automático:** eliminados *seeks* espúrios em pausa, proteção anti-tela-preta no cache de quadro, remoção de `crossOrigin="anonymous"` em URLs locais/Tauri e fallback automático MP4 → WebM (VP8/Opus) quando a WebView não decodifica H.264.
+- **Keyframes automáticos nas máscaras ao arrastar na prévia:** agora cria e interpola keyframes dinamicamente ao avançar a agulha e mover a máscara, atualizando também os controles do Inspetor em tempo real.
+- **Sair do modo tela cheia com <kbd>Esc</kbd>:** captura global confiável para tela cheia da prévia, janela destacada e janela nativa do sistema.
+- **Contraste em temas escuros e claros:** corrigidos seletores `<select>` com texto claro em fundo claro no Linux WebKitGTK e refinado contraste WCAG em todos os 8 temas.
+
+---
+
 ## [1.3.0] — 2026-12-06
 
 ### Adicionado

@@ -526,6 +526,11 @@ export const en: TranslationDict = {
   'shortcuts.action.setInPoint': 'Set In point',
   'shortcuts.action.setOutPoint': 'Set Out point',
   'shortcuts.action.toggleDraw': 'Toggle draw mode',
+  'shortcuts.action.selectAll': 'Select all tracks / clips',
+  'shortcuts.action.selectTrack': 'Select all clips on active track',
+  'shortcuts.action.deselectAll': 'Clear selection / Exit fullscreen',
+  'shortcuts.action.groupClips': 'Group selected clips',
+  'shortcuts.action.ungroupClips': 'Ungroup clips',
 
   // AI Studio
   'ai.title': 'AI Studio',

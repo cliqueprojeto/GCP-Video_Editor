@@ -480,6 +480,8 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   const deleteClip = useEditorStore((s) => s.deleteClip);
   const duplicateClip = useEditorStore((s) => s.duplicateClip);
   const addMarker = useEditorStore((s) => s.addMarker);
+  const transcodingAssets = useEditorStore((s) => s.transcodingAssets);
+  const ensurePlayable = useEditorStore((s) => s.ensurePlayable);
 
   // Local states
   const [dragOver, setDragOver] = useState(false);
@@ -1222,16 +1224,43 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                         >
                           {asset.name}
                         </span>
-                        <button
-                          className="btn sm primary block"
-                          style={{ padding: '4px 6px', fontSize: 10.5 }}
-                          onClick={() => {
-                            addAssetToTimeline(asset.id);
-                            toast(t('toast.clipAdded'), 'ok');
-                          }}
-                        >
-                          <Plus size={11} /> {tl('addTimeline')}
-                        </button>
+                        {transcodingAssets[asset.id] !== undefined && (
+                          <div
+                            style={{
+                              fontSize: 10,
+                              fontWeight: 700,
+                              color: 'var(--gold)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                            }}
+                          >
+                            <span>Transcodificando…</span>
+                            <span>{transcodingAssets[asset.id]}%</span>
+                          </div>
+                        )}
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          <button
+                            className="btn sm primary"
+                            style={{ flex: 1, padding: '4px 6px', fontSize: 10.5 }}
+                            onClick={() => {
+                              addAssetToTimeline(asset.id);
+                              toast(t('toast.clipAdded'), 'ok');
+                            }}
+                          >
+                            <Plus size={11} /> {tl('addTimeline')}
+                          </button>
+                          {asset.kind === 'video' && transcodingAssets[asset.id] === undefined && (
+                            <button
+                              className="btn sm"
+                              style={{ padding: '4px 6px', fontSize: 10 }}
+                              title="Otimizar / Transcodificar vídeo para prévia 100% compatível"
+                              onClick={() => void ensurePlayable(asset.id, 'compat')}
+                            >
+                              {asset.proxyPath ? 'Reotim.' : 'Otimizar'}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );

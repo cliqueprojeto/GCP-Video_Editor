@@ -524,6 +524,11 @@ export const pt = {
   'shortcuts.action.setInPoint': 'Definir ponto de entrada (In)',
   'shortcuts.action.setOutPoint': 'Definir ponto de saída (Out)',
   'shortcuts.action.toggleDraw': 'Alternar modo desenho',
+  'shortcuts.action.selectAll': 'Selecionar todas as trilhas / clipes',
+  'shortcuts.action.selectTrack': 'Selecionar todos os clipes da trilha',
+  'shortcuts.action.deselectAll': 'Limpar seleção / Sair da tela cheia',
+  'shortcuts.action.groupClips': 'Agrupar clipes selecionados',
+  'shortcuts.action.ungroupClips': 'Desagrupar clipes',
 
   // Estúdio de IA
   'ai.title': 'Estúdio de IA',

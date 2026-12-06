@@ -526,6 +526,11 @@ export const es: TranslationDict = {
   'shortcuts.action.setInPoint': 'Definir punto In',
   'shortcuts.action.setOutPoint': 'Definir punto Out',
   'shortcuts.action.toggleDraw': 'Alternar modo dibujo',
+  'shortcuts.action.selectAll': 'Seleccionar todas las pistas / clips',
+  'shortcuts.action.selectTrack': 'Seleccionar todos los clips de la pista',
+  'shortcuts.action.deselectAll': 'Limpiar selección / Salir de pantalla completa',
+  'shortcuts.action.groupClips': 'Agrupar clips seleccionados',
+  'shortcuts.action.ungroupClips': 'Desagrupar clips',
 
   // Estudio de IA
   'ai.title': 'Estudio de IA',

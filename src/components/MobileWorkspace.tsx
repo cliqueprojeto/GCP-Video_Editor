@@ -18,6 +18,7 @@ import { PreviewStage } from './PreviewStage';
 import { Timeline } from './Timeline';
 import { AssetPanel } from './AssetPanel';
 import { InspectorPanel } from './InspectorPanel';
+import { SplitHandle } from './SplitHandle';
 import { useUiStore, type AssetTab } from '../store/uiStore';
 import { useEditorStore } from '../store/editorStore';
 import { useT } from '../i18n';
@@ -33,6 +34,11 @@ export const MobileWorkspace: React.FC = () => {
   const splitAtPlayhead = useEditorStore((s) => s.splitAtPlayhead);
   const drawerMode = useUiStore((s) => s.mobileDrawerMode);
   const setDrawerMode = useUiStore((s) => s.setMobileDrawerMode);
+  const layout = useUiStore((s) => s.layout);
+  const updateLayout = useUiStore((s) => s.updateLayout);
+  const resetLayoutKey = useUiStore((s) => s.resetLayoutKey);
+  const viewportWidth = useUiStore((s) => s.viewportWidth);
+  const viewportHeight = useUiStore((s) => s.viewportHeight);
 
   const openAssetDrawer = (tab: AssetTab) => {
     setAssetTab(tab);
@@ -46,11 +52,31 @@ export const MobileWorkspace: React.FC = () => {
   };
 
   if (isLandscape) {
-    // 100% Native Android Landscape Studio Layout
+    // 100% Native Android Landscape Studio Layout with Resizable Horizontal & Vertical Splitters
+    const sidePct = layout.mobileLandscapeSidePct;
+    const previewPct = Math.max(36, 100 - sidePct);
     return (
-      <div className="mobile-landscape-grid">
-        <div className="mobile-landscape-top">
+      <div
+        className="mobile-landscape-grid"
+        style={{
+          gridTemplateRows: `minmax(140px, 1fr) 8px ${layout.mobileLandscapeTimelineHeight}px`,
+        }}
+      >
+        <div
+          className="mobile-landscape-top"
+          style={{
+            gridTemplateColumns: `${previewPct}% 8px minmax(0, 1fr)`,
+          }}
+        >
           <PreviewStage compact />
+          <SplitHandle
+            orientation="vertical"
+            onDelta={(dx) => {
+              const deltaPct = (dx / Math.max(360, viewportWidth)) * 100;
+              updateLayout({ mobileLandscapeSidePct: layout.mobileLandscapeSidePct - deltaPct });
+            }}
+            onReset={() => resetLayoutKey('mobileLandscapeSidePct')}
+          />
           <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, background: 'var(--panel)' }}>
             <div
               style={{
@@ -81,17 +107,35 @@ export const MobileWorkspace: React.FC = () => {
             </div>
           </div>
         </div>
+        <SplitHandle
+          orientation="horizontal"
+          onDelta={(dy) => updateLayout({ mobileLandscapeTimelineHeight: layout.mobileLandscapeTimelineHeight - dy })}
+          onReset={() => resetLayoutKey('mobileLandscapeTimelineHeight')}
+        />
         <Timeline />
       </div>
     );
   }
 
-  // 100% Native Android Portrait CapCut-Style Ergonomic Layout
+  // 100% Native Android Portrait CapCut-Style Ergonomic Layout with Resizable Preview/Timeline Divider
   return (
     <div className="mobile-shell">
-      <div className="mobile-portrait-stage">
+      <div
+        className="mobile-portrait-stage"
+        style={{ height: `${layout.mobilePortraitStagePct}%`, minHeight: 160, maxHeight: '68%' }}
+      >
         <PreviewStage compact />
       </div>
+
+      <SplitHandle
+        orientation="horizontal"
+        onDelta={(dy) => {
+          const usableH = Math.max(320, viewportHeight - 110);
+          const deltaPct = (dy / usableH) * 100;
+          updateLayout({ mobilePortraitStagePct: layout.mobilePortraitStagePct + deltaPct });
+        }}
+        onReset={() => resetLayoutKey('mobilePortraitStagePct')}
+      />
 
       <div className="mobile-portrait-timeline">
         <Timeline />
@@ -121,7 +165,7 @@ export const MobileWorkspace: React.FC = () => {
               <X size={14} />
             </button>
           </div>
-          <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex' }}>
+          <div className="mobile-drawer-body" style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex' }}>
             {drawerMode === 'assets' ? <AssetPanel compact /> : <InspectorPanel />}
           </div>
         </div>

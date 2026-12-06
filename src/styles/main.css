@@ -2487,3 +2487,403 @@ input[type='range']::-webkit-slider-thumb {
 .track-progress { display: flex; align-items: center; gap: 8px; font-size: 11px; }
 .track-bar { flex: 1; height: 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
 .track-bar > div { height: 100%; background: linear-gradient(90deg, var(--accent), var(--gold)); transition: width 0.15s; }
+
+/* ==========================================================================
+   v1.4.0 — Resizable Window Splitters (Horizontal & Vertical)
+   ========================================================================== */
+
+.split-handle {
+  position: relative;
+  z-index: 20;
+  background: var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  user-select: none;
+  transition: background 0.15s ease;
+}
+
+.split-handle::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+}
+
+.split-vertical {
+  width: 6px;
+  min-width: 6px;
+  cursor: col-resize;
+}
+
+.split-horizontal {
+  height: 6px;
+  min-height: 6px;
+  cursor: row-resize;
+}
+
+.split-handle-grip {
+  border-radius: 99px;
+  background: var(--text-muted);
+  opacity: 0.36;
+  transition: opacity 0.15s ease, background 0.15s ease, transform 0.15s ease;
+  pointer-events: none;
+}
+
+.split-vertical .split-handle-grip {
+  width: 2px;
+  height: 28px;
+}
+
+.split-horizontal .split-handle-grip {
+  width: 38px;
+  height: 2px;
+}
+
+.split-handle:hover,
+.split-handle:focus-visible,
+.split-handle[data-dragging='true'] {
+  background: color-mix(in srgb, var(--accent) 42%, var(--border));
+  outline: none;
+}
+
+.split-handle:hover .split-handle-grip,
+.split-handle:focus-visible .split-handle-grip,
+.split-handle[data-dragging='true'] .split-handle-grip {
+  opacity: 1;
+  background: var(--accent);
+}
+
+.split-vertical:hover .split-handle-grip,
+.split-vertical[data-dragging='true'] .split-handle-grip {
+  transform: scaleY(1.35);
+}
+
+.split-horizontal:hover .split-handle-grip,
+.split-horizontal[data-dragging='true'] .split-handle-grip {
+  transform: scaleX(1.35);
+}
+
+@media (max-width: 899px) {
+  .split-horizontal {
+    height: 9px;
+    min-height: 9px;
+  }
+  .split-vertical {
+    width: 9px;
+    min-width: 9px;
+  }
+  .split-horizontal .split-handle-grip {
+    width: 48px;
+    height: 3px;
+    opacity: 0.55;
+  }
+  .split-vertical .split-handle-grip {
+    width: 3px;
+    height: 34px;
+    opacity: 0.55;
+  }
+}
+
+.timeline-track-splitter {
+  align-self: stretch;
+}
+
+/* ==========================================================================
+   v1.4.0 — Dark & Light Theme Contrast + Linux WebKitGTK Native <select> Fix
+   ========================================================================== */
+
+[data-scheme='dark'] {
+  color-scheme: dark;
+}
+
+[data-scheme='light'] {
+  color-scheme: light;
+}
+
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']),
+textarea,
+select,
+.select {
+  background-color: var(--bg) !important;
+  color: var(--text) !important;
+  border-color: var(--border-strong);
+}
+
+select,
+.select {
+  -webkit-appearance: none !important;
+  appearance: none !important;
+  padding-right: 30px !important;
+  background-repeat: no-repeat !important;
+  background-position: right 9px center !important;
+  background-size: 12px 12px !important;
+  cursor: pointer;
+}
+
+[data-scheme='dark'] select,
+[data-scheme='dark'] .select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23cbd5e1' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E") !important;
+}
+
+[data-scheme='light'] select,
+[data-scheme='light'] .select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23334155' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E") !important;
+}
+
+select option,
+select optgroup {
+  background-color: var(--panel) !important;
+  color: var(--text) !important;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 0.78;
+}
+
+.btn.primary,
+.lang-pill button.active,
+.mode-pill button.active {
+  color: var(--accent-fg, #ffffff);
+}
+
+[data-scheme='light'] .btn {
+  background: var(--bg-elev);
+  border-color: rgba(15, 23, 42, 0.16);
+  color: var(--text);
+}
+
+[data-scheme='light'] .btn:hover:not(:disabled) {
+  background: var(--panel-2);
+  border-color: rgba(15, 23, 42, 0.28);
+}
+
+[data-scheme='light'] .btn.primary {
+  background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+[data-scheme='light'] .tl-tool-btn {
+  background: var(--bg-elev);
+  border-color: rgba(15, 23, 42, 0.16);
+  color: var(--text);
+}
+
+[data-scheme='light'] .tl-tool-btn.active {
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-elev));
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+[data-scheme='light'] .tl-tool-btn.rec-btn,
+[data-scheme='light'] .support-btn {
+  color: #be123c;
+  background: rgba(225, 29, 72, 0.1);
+  border-color: rgba(225, 29, 72, 0.34);
+}
+
+[data-scheme='light'] .track-mini-btn {
+  background: var(--panel-2);
+  color: var(--text-muted);
+}
+
+[data-scheme='light'] .track-mini-btn.muted {
+  background: rgba(220, 38, 38, 0.16);
+  color: #b91c1c;
+}
+
+[data-scheme='light'] .track-mini-btn.solo {
+  background: rgba(217, 119, 6, 0.2);
+  color: #92400e;
+}
+
+[data-scheme='light'] .track-mini-btn.locked {
+  background: rgba(37, 99, 235, 0.16);
+  color: #1d4ed8;
+}
+
+[data-scheme='light'] .modal-backdrop {
+  background: rgba(15, 23, 42, 0.45);
+}
+
+[data-scheme='light'] .modal-card {
+  background: var(--panel);
+  border-color: rgba(15, 23, 42, 0.18);
+  color: var(--text);
+}
+
+[data-scheme='light'] .ctx-menu {
+  background: var(--panel);
+  border-color: rgba(15, 23, 42, 0.18);
+  color: var(--text);
+}
+
+[data-scheme='light'] .ctx-menu button {
+  color: var(--text);
+}
+
+[data-scheme='light'] .ctx-menu button:hover {
+  background: var(--panel-2);
+}
+
+[data-scheme='light'] ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.24);
+}
+
+[data-scheme='light'] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.4);
+}
+
+/* ==========================================================================
+   v1.4.0 — Timeline Selected Tracks, Transition Border Controls & FX Chips
+   ========================================================================== */
+
+.track-header.selected-track {
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-elev));
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.tl-trans-edge {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 0 5px;
+  background: linear-gradient(
+    90deg,
+    rgba(245, 158, 11, 0.82) 0%,
+    rgba(245, 158, 11, 0.42) 100%
+  );
+  border: 1px solid rgba(251, 191, 36, 0.9);
+  border-radius: 5px;
+  color: #0b0e13;
+  font-size: 9px;
+  font-weight: 800;
+  pointer-events: auto;
+  overflow: hidden;
+}
+
+.tl-trans-edge.in {
+  left: 6px;
+}
+
+.tl-trans-edge.out {
+  right: 6px;
+  background: linear-gradient(
+    270deg,
+    rgba(245, 158, 11, 0.82) 0%,
+    rgba(245, 158, 11, 0.42) 100%
+  );
+}
+
+.tl-trans-label {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 8.5px;
+  line-height: 1;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.tl-edge-remove {
+  width: 14px;
+  height: 14px;
+  border-radius: 99px;
+  background: rgba(9, 12, 17, 0.65);
+  color: #ffffff;
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 0;
+}
+
+.tl-edge-remove:hover {
+  background: #e11d48;
+}
+
+.tl-trans-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+  background: rgba(255, 255, 255, 0.25);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.tl-trans-resize.right {
+  right: 0;
+}
+
+.tl-trans-resize.left {
+  left: 0;
+}
+
+.tl-trans-edge:hover .tl-trans-resize {
+  opacity: 1;
+}
+
+.tl-fx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: rgba(9, 12, 17, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  color: #fde68a;
+  font-size: 8.5px;
+  font-weight: 800;
+  line-height: 1.1;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.tl-fx-chip:hover {
+  background: #e11d48;
+  border-color: #fda4af;
+  color: #ffffff;
+}
+
+/* ==========================================================================
+   v1.4.0 — File Manager Drag & Drop Overlay
+   ========================================================================== */
+
+.timeline-dock.drop-active {
+  box-shadow: inset 0 0 0 2px var(--accent), 0 0 24px var(--accent-glow);
+}
+
+.external-drop-banner {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 24px;
+  z-index: 95;
+  padding: 11px 20px;
+  border-radius: 12px;
+  background: var(--glass);
+  border: 2px dashed var(--accent);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(12px);
+  pointer-events: none;
+}
+
+.external-drop-banner.zone-timeline {
+  border-color: var(--gold);
+  box-shadow: 0 12px 34px rgba(245, 158, 11, 0.28);
+}
+

@@ -32,6 +32,11 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   setInPoint: 'I',
   setOutPoint: 'O',
   toggleDraw: 'D',
+  selectAll: 'Ctrl+A',
+  deselectAll: 'Escape',
+  selectTrack: 'Ctrl+Alt+A',
+  groupClips: 'Ctrl+G',
+  ungroupClips: 'Ctrl+Shift+G',
 };
 
 export const SHORTCUT_META: Record<ShortcutAction, ShortcutMetaEntry> = {
@@ -45,6 +50,11 @@ export const SHORTCUT_META: Record<ShortcutAction, ShortcutMetaEntry> = {
   deleteClip: { action: 'deleteClip', labelKey: 'shortcuts.action.deleteClip', category: 'editing' },
   rippleDelete: { action: 'rippleDelete', labelKey: 'shortcuts.action.rippleDelete', category: 'editing' },
   duplicate: { action: 'duplicate', labelKey: 'shortcuts.action.duplicate', category: 'editing' },
+  selectAll: { action: 'selectAll', labelKey: 'shortcuts.action.selectAll', category: 'editing' },
+  selectTrack: { action: 'selectTrack', labelKey: 'shortcuts.action.selectTrack', category: 'editing' },
+  deselectAll: { action: 'deselectAll', labelKey: 'shortcuts.action.deselectAll', category: 'editing' },
+  groupClips: { action: 'groupClips', labelKey: 'shortcuts.action.groupClips', category: 'editing' },
+  ungroupClips: { action: 'ungroupClips', labelKey: 'shortcuts.action.ungroupClips', category: 'editing' },
   undo: { action: 'undo', labelKey: 'shortcuts.action.undo', category: 'editing' },
   redo: { action: 'redo', labelKey: 'shortcuts.action.redo', category: 'editing' },
 
@@ -199,6 +209,10 @@ export function matchShortcut(e: KeyboardEvent, map: ShortcutMap): ShortcutActio
   // Common Windows/Linux redo alias Ctrl+Y
   if (combo === 'Ctrl+Y' && normalizeCombo(map.redo) === 'Ctrl+Shift+Z') {
     return 'redo';
+  }
+  // Standard editor alias Ctrl+Shift+A for deselect all
+  if (!editable && combo === 'Ctrl+Shift+A') {
+    return 'deselectAll';
   }
 
   return null;

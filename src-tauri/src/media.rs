@@ -572,6 +572,74 @@ pub async fn extract_waveform(path: String, samples: Option<usize>) -> R<Vec<f32
     .map_err(|e| e.to_string())?
 }
 
+/// Extrai um único quadro JPEG (em data URL base64) de um vídeo local em `time_sec`.
+/// Usado para miniaturas instantâneas na biblioteca de mídia e como garantia anti-tela-preta
+/// quando a WebView/GStreamer atrasa a decodificação de um quadro pausado.
+#[tauri::command]
+pub async fn extract_frame_jpeg(
+    path: String,
+    time_sec: f64,
+    max_width: Option<u32>,
+) -> R<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use base64::Engine;
+        let t = if time_sec.is_finite() && time_sec > 0.0 { time_sec } else { 0.0 };
+        let mw = max_width.unwrap_or(960).clamp(120, 1920);
+        let vf = format!("scale='min({mw},iw)':-2:flags=fast_bilinear");
+        let ts = format!("{t:.3}");
+        let mut child = ffmpeg_cmd()?
+            .args(["-v", "error", "-ss", &ts, "-i"])
+            .arg(&path)
+            .args([
+                "-frames:v", "1",
+                "-vf", &vf,
+                "-q:v", "4",
+                "-f", "image2pipe",
+                "-vcodec", "mjpeg",
+                "pipe:1",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("ffmpeg indisponível: {e}"))?;
+        let mut buf = Vec::new();
+        if let Some(mut out) = child.stdout.take() {
+            let _ = out.read_to_end(&mut buf);
+        }
+        let _ = child.wait();
+        // Se -ss depois do último keyframe retornou vazio, tenta quadro 0 como fallback seguro.
+        if buf.len() < 128 && t > 0.05 {
+            let mut retry = ffmpeg_cmd()?
+                .args(["-v", "error", "-i"])
+                .arg(&path)
+                .args([
+                    "-frames:v", "1",
+                    "-vf", &vf,
+                    "-q:v", "4",
+                    "-f", "image2pipe",
+                    "-vcodec", "mjpeg",
+                    "pipe:1",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("ffmpeg indisponível: {e}"))?;
+            buf.clear();
+            if let Some(mut out) = retry.stdout.take() {
+                let _ = out.read_to_end(&mut buf);
+            }
+            let _ = retry.wait();
+        }
+        if buf.len() < 128 {
+            return Err("Quadro indisponível".into());
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
+        Ok(format!("data:image/jpeg;base64,{b64}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // ------------------------------------------------- proxy / compatibilidade
 
 fn cache_dir(sub: &str) -> R<PathBuf> {
@@ -634,8 +702,26 @@ pub async fn prepare_media(
         if webm {
             attempts.push(
                 [
-                    "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "0", "-crf", "12",
-                    "-qmin", "4", "-qmax", "40", "-row-mt", "1", "-c:a", "libopus", "-b:a", "128k",
+                    "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "5M", "-crf", "14",
+                    "-qmin", "4", "-qmax", "38", "-row-mt", "1", "-c:a", "libopus", "-b:a", "128k",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            );
+            attempts.push(
+                [
+                    "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "5M",
+                    "-c:a", "libvorbis", "-q:a", "4",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            );
+            attempts.push(
+                [
+                    "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "0", "-crf", "28",
+                    "-row-mt", "1", "-c:a", "libopus", "-b:a", "128k",
                 ]
                 .iter()
                 .map(|s| s.to_string())
@@ -646,14 +732,24 @@ pub async fn prepare_media(
                 let (_, encs) = detect_gpu_encoders();
                 for enc in encs.iter().filter(|e| e.starts_with("h264_") && !e.ends_with("_vaapi")) {
                     attempts.push(vec![
-                        "-c:v".into(), enc.clone(), "-b:v".into(), "8M".into(),
+                        "-c:v".into(), enc.clone(), "-b:v".into(), "8M".into(), "-pix_fmt".into(), "yuv420p".into(),
                         "-c:a".into(), "aac".into(), "-b:a".into(), "160k".into(),
                     ]);
                 }
             }
             attempts.push(
                 [
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-tune", "fastdecode",
+                    "-c:v", "libx264", "-profile:v", "main", "-level:v", "4.1", "-pix_fmt", "yuv420p",
+                    "-preset", "veryfast", "-crf", "20", "-tune", "fastdecode",
+                    "-c:a", "aac", "-b:a", "160k",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            );
+            attempts.push(
+                [
+                    "-c:v", "libopenh264", "-b:v", "6M", "-pix_fmt", "yuv420p",
                     "-c:a", "aac", "-b:a", "160k",
                 ]
                 .iter()
@@ -667,7 +763,7 @@ pub async fn prepare_media(
             let mut cmd = ffmpeg_cmd()?;
             cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-i"])
                 .arg(&input_path)
-                .args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &scale, "-g", "30"])
+                .args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &scale, "-g", "15"])
                 .args(&codec_args)
                 .args(["-ac", "2", "-ar", "48000"]);
             if !webm {

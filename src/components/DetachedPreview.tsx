@@ -62,20 +62,31 @@ export const DetachedPreview: React.FC = () => {
         e.preventDefault();
         void toggleFullscreen();
       } else if (e.key === 'Escape') {
+        e.preventDefault();
         void toggleFullscreen(false);
       }
     };
-    window.addEventListener('keydown', onKey);
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setFullscreen(false);
+        void setElementFullscreen(null, false);
+      } else {
+        setFullscreen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    document.addEventListener('fullscreenchange', onFsChange);
     return () => {
       window.removeEventListener('beforeunload', onUnload);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('fullscreenchange', onFsChange);
       channel.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const toggleFullscreen = async (next?: boolean) => {
-    const value = next ?? !document.fullscreenElement;
+    const value = next ?? !(fullscreen || Boolean(document.fullscreenElement));
     setFullscreen(value);
     await setElementFullscreen(rootRef.current, value);
   };

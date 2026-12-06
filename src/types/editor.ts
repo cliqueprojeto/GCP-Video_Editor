@@ -484,7 +484,12 @@ export type ShortcutAction =
   | 'saveProject'
   | 'setInPoint'
   | 'setOutPoint'
-  | 'toggleDraw';
+  | 'toggleDraw'
+  | 'selectAll'
+  | 'deselectAll'
+  | 'selectTrack'
+  | 'groupClips'
+  | 'ungroupClips';
 
 export type ShortcutMap = Record<ShortcutAction, string>;
 

@@ -5,6 +5,7 @@ import { PreviewStage } from './components/PreviewStage';
 import { InspectorPanel } from './components/InspectorPanel';
 import { Timeline } from './components/Timeline';
 import { MobileWorkspace } from './components/MobileWorkspace';
+import { SplitHandle } from './components/SplitHandle';
 import { SupportModal } from './components/SupportModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ExportModal } from './components/ExportModal';
@@ -16,7 +17,8 @@ import { UpdateBanner } from './components/UpdateBanner';
 import { useEditorStore } from './store/editorStore';
 import { useUiStore, toast } from './store/uiStore';
 import { matchShortcut } from './lib/shortcuts';
-import { isAndroid, isTauri, takeLaunchFiles } from './lib/platform';
+import { isAndroid, isTauri, takeLaunchFiles, type PickedMediaFile } from './lib/platform';
+import { setElementFullscreen } from './lib/previewSync';
 import { checkForUpdates } from './lib/updater';
 import { useT } from './i18n';
 
@@ -26,18 +28,55 @@ declare global {
   }
 }
 
+/** Resolve whether a viewport coordinate lands over the timeline and compute drop time & track. */
+function resolveDropCoordinates(clientX: number, clientY: number): {
+  zone: 'timeline' | 'media';
+  trackId?: string;
+  startTime?: number;
+} {
+  const tl = document.querySelector('.timeline-dock');
+  if (tl) {
+    const r = tl.getBoundingClientRect();
+    if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+      let trackId: string | undefined;
+      const elAtPt = document.elementFromPoint(clientX, clientY);
+      const lane = elAtPt?.closest?.('[data-track-id]') as HTMLElement | null;
+      if (lane?.dataset.trackId) {
+        trackId = lane.dataset.trackId;
+      }
+      let startTime: number | undefined;
+      const scrollEl = document.querySelector('.timeline-scroll') as HTMLElement | null;
+      if (scrollEl) {
+        const sr = scrollEl.getBoundingClientRect();
+        if (clientX >= sr.left && clientX <= sr.right) {
+          const zoom = useEditorStore.getState().zoomPxPerSec || 68;
+          startTime = Math.max(0, Number(((clientX - sr.left + scrollEl.scrollLeft) / zoom).toFixed(2)));
+        }
+      }
+      return { zone: 'timeline', trackId, startTime };
+    }
+  }
+  return { zone: 'media' };
+}
+
 export const App: React.FC = () => {
-  const { t } = useT();
+  const { t, lang } = useT();
   const mode = useEditorStore((s) => s.settings.mode);
   const initApp = useEditorStore((s) => s.initApp);
   const importLocalPaths = useEditorStore((s) => s.importLocalPaths);
+  const importPickedFiles = useEditorStore((s) => s.importPickedFiles);
 
   const isMobile = useUiStore((s) => s.isMobile);
   const setViewport = useUiStore((s) => s.setViewport);
+  const layout = useUiStore((s) => s.layout);
+  const updateLayout = useUiStore((s) => s.updateLayout);
+  const resetLayoutKey = useUiStore((s) => s.resetLayoutKey);
+  const externalDropZone = useUiStore((s) => s.externalDropZone);
+  const setExternalDropZone = useUiStore((s) => s.setExternalDropZone);
   const toasts = useUiStore((s) => s.toasts);
   const setUpdateState = useUiStore((s) => s.setUpdateState);
 
-  // Initialize theme, language, hardware detection, "Open With" launch files, and update check
+  // Initialize theme, language, hardware detection, "Open With" launch files, Tauri Drag-Drop, and update check
   useEffect(() => {
     initApp();
 
@@ -84,8 +123,9 @@ export const App: React.FC = () => {
       }
     };
 
-    // Listen for macOS / Tauri runtime open-files event
+    // Listen for macOS / Tauri runtime open-files event AND native OS file manager drag-and-drop
     let unlistenOpen: (() => void) | null = null;
+    let unlistenDrop: (() => void) | null = null;
     if (isTauri()) {
       import('@tauri-apps/api/event')
         .then(({ listen }) =>
@@ -101,6 +141,55 @@ export const App: React.FC = () => {
           unlistenOpen = fn;
         })
         .catch(() => {});
+
+      if (!isAndroid()) {
+        import('@tauri-apps/api/webview')
+          .then(({ getCurrentWebview }) =>
+            getCurrentWebview().onDragDropEvent((event) => {
+              const payload = event.payload;
+              const dpr = window.devicePixelRatio || 1;
+              if (payload.type === 'enter' || payload.type === 'over') {
+                const px = payload.position?.x ?? 0;
+                const py = payload.position?.y ?? 0;
+                // Tauri reports physical pixels on Linux/Windows; convert to logical CSS px when needed.
+                const lx = px > window.innerWidth ? px / dpr : px;
+                const ly = py > window.innerHeight ? py / dpr : py;
+                const info = resolveDropCoordinates(lx, ly);
+                setExternalDropZone(info.zone);
+              } else if (payload.type === 'leave') {
+                setExternalDropZone('none');
+              } else if (payload.type === 'drop') {
+                setExternalDropZone('none');
+                const paths = payload.paths ?? [];
+                if (paths.length === 0) return;
+                const px = payload.position?.x ?? 0;
+                const py = payload.position?.y ?? 0;
+                const lx = px > window.innerWidth ? px / dpr : px;
+                const ly = py > window.innerHeight ? py / dpr : py;
+                const info = resolveDropCoordinates(lx, ly);
+                const toTimeline = info.zone === 'timeline';
+                void importLocalPaths(
+                  paths,
+                  toTimeline,
+                  toTimeline ? { trackId: info.trackId, startTime: info.startTime } : undefined,
+                ).then((count) => {
+                  if (count > 0) {
+                    toast(
+                      toTimeline
+                        ? `${count} mídia(s) importada(s) direto na Linha do Tempo!`
+                        : t('toast.filesImported', { count }),
+                      'ok',
+                    );
+                  }
+                });
+              }
+            }),
+          )
+          .then((fn) => {
+            unlistenDrop = fn;
+          })
+          .catch(() => {});
+      }
     }
 
     // Automatic GitHub Releases update check
@@ -133,16 +222,17 @@ export const App: React.FC = () => {
 
     return () => {
       if (unlistenOpen) unlistenOpen();
+      if (unlistenDrop) unlistenDrop();
     };
-  }, [initApp, importLocalPaths, setUpdateState, t]);
+  }, [initApp, importLocalPaths, setExternalDropZone, setUpdateState, t]);
 
-  // Responsive Portrait/Landscape & Mobile/Android Detection
+  // Responsive Portrait/Landscape & Mobile/Android Detection + dynamic panel clamping
   useEffect(() => {
     const syncViewport = () => {
       const w = window.innerWidth;
       const h = window.innerHeight;
       const mobile = isAndroid() || w < 900 || (w < 1024 && h < 560);
-      setViewport(mobile, w > h);
+      setViewport(mobile, w > h, w, h);
     };
     syncViewport();
     window.addEventListener('resize', syncViewport);
@@ -153,9 +243,69 @@ export const App: React.FC = () => {
     };
   }, [setViewport]);
 
-  // Global Customizable Keyboard Shortcuts
+  // Keep native window fullscreen in sync whenever DOM fullscreen exits (e.g., browser/WebKit Esc)
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement && useUiStore.getState().previewFullscreen) {
+        useUiStore.getState().setPreviewFullscreen(false);
+        void setElementFullscreen(null, false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // Global Customizable Keyboard Shortcuts + Guaranteed Escape Fullscreen Exit
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const ui = useUiStore.getState();
+
+      // Priority 1: Escape ALWAYS exits fullscreen (DOM, preview fullscreen, OR native OS window fullscreen!)
+      if (e.key === 'Escape') {
+        if (ui.previewFullscreen || Boolean(document.fullscreenElement)) {
+          e.preventDefault();
+          e.stopPropagation();
+          ui.setPreviewFullscreen(false);
+          void setElementFullscreen(null, false);
+          return;
+        }
+        if (isTauri() && !isAndroid()) {
+          void import('@tauri-apps/api/window')
+            .then(async ({ getCurrentWindow }) => {
+              const win = getCurrentWindow();
+              if (await win.isFullscreen()) {
+                await win.setFullscreen(false);
+              }
+            })
+            .catch(() => {});
+        }
+        // Close open modals cleanly on Escape
+        if (ui.settingsOpen) {
+          ui.openModal('settings', false);
+          return;
+        }
+        if (ui.exportOpen) {
+          ui.openModal('export', false);
+          return;
+        }
+        if (ui.aiOpen) {
+          ui.openModal('ai', false);
+          return;
+        }
+        if (ui.voiceoverOpen) {
+          ui.openModal('voiceover', false);
+          return;
+        }
+        if (ui.supportOpen) {
+          ui.openModal('support', false);
+          return;
+        }
+        if (ui.projectsOpen) {
+          ui.setProjectsOpen(false);
+          return;
+        }
+      }
+
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -168,19 +318,7 @@ export const App: React.FC = () => {
       }
 
       const state = useEditorStore.getState();
-      const ui = useUiStore.getState();
       if (ui.settingsOpen) return;
-
-      // Ctrl+G groups the multi-selection, Ctrl+Shift+G ungroups the selected clip.
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') {
-        e.preventDefault();
-        if (e.shiftKey) {
-          if (state.ungroupClips()) toast(t('ctx.ungrouped'), 'ok');
-        } else if (state.groupClips()) {
-          toast(t('ctx.grouped'), 'ok');
-        }
-        return;
-      }
 
       const action = matchShortcut(e, state.settings.shortcuts);
       if (!action) return;
@@ -209,6 +347,44 @@ export const App: React.FC = () => {
           break;
         case 'duplicate':
           state.duplicateClip();
+          break;
+        case 'selectAll': {
+          const n = state.selectAllClips();
+          if (n > 0) {
+            toast(
+              lang === 'en'
+                ? `${n} clip(s) selected across all tracks.`
+                : lang === 'es'
+                  ? `${n} clip(s) seleccionados en todas las pistas.`
+                  : `${n} clipe(s) selecionado(s) em todas as trilhas.`,
+              'info',
+            );
+          }
+          break;
+        }
+        case 'selectTrack': {
+          const tid = state.selectedTrackId ?? state.project.tracks[0]?.id;
+          if (tid) {
+            const n = state.selectTrackClips(tid, false);
+            toast(
+              lang === 'en'
+                ? `${n} clip(s) selected on active track.`
+                : lang === 'es'
+                  ? `${n} clip(s) seleccionados en la pista activa.`
+                  : `${n} clipe(s) selecionado(s) na trilha ativa.`,
+              'info',
+            );
+          }
+          break;
+        }
+        case 'deselectAll':
+          state.deselectAllClips();
+          break;
+        case 'groupClips':
+          if (state.groupClips()) toast(t('ctx.grouped'), 'ok');
+          break;
+        case 'ungroupClips':
+          if (state.ungroupClips()) toast(t('ctx.ungrouped'), 'ok');
           break;
         case 'stepBack':
           state.stepFrames(-1);
@@ -263,26 +439,124 @@ export const App: React.FC = () => {
           break;
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [t]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [t, lang]);
+
+  // HTML5 File Drag & Drop fallback (Browser / Web / Linux WebViews when native drop isn't intercepted)
+  const handleShellDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    const info = resolveDropCoordinates(e.clientX, e.clientY);
+    if (externalDropZone !== info.zone) setExternalDropZone(info.zone);
+  };
+
+  const handleShellDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setExternalDropZone('none');
+  };
+
+  const handleShellDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    setExternalDropZone('none');
+    const info = resolveDropCoordinates(e.clientX, e.clientY);
+    const toTimeline = info.zone === 'timeline';
+    const picked: PickedMediaFile[] = Array.from(e.dataTransfer.files).map((file) => ({
+      name: file.name,
+      url: URL.createObjectURL(file),
+      file,
+    }));
+    void importPickedFiles(
+      picked,
+      toTimeline,
+      toTimeline ? { trackId: info.trackId, startTime: info.startTime } : undefined,
+    ).then((count) => {
+      if (count > 0) {
+        toast(
+          toTimeline
+            ? `${count} mídia(s) importada(s) direto na Linha do Tempo!`
+            : t('toast.filesImported', { count }),
+          'ok',
+        );
+      }
+    });
+  };
+
+  const effectiveLeft = mode === 'simple' ? Math.min(layout.leftPanelWidth, 320) : layout.leftPanelWidth;
+  const effectiveRight = mode === 'simple' ? Math.min(layout.rightPanelWidth, 290) : layout.rightPanelWidth;
+  const effectiveTimeline = mode === 'simple' ? Math.min(layout.timelineHeight, 240) : layout.timelineHeight;
 
   return (
-    <div className="studio-shell">
+    <div
+      className="studio-shell"
+      onDragOver={handleShellDragOver}
+      onDragLeave={handleShellDragLeave}
+      onDrop={handleShellDrop}
+    >
       <Topbar />
       <UpdateBanner />
 
       {isMobile ? (
         <MobileWorkspace />
       ) : (
-        <main className={`workspace-main ${mode === 'simple' ? 'simple-mode' : ''}`}>
-          <div className="studio-top">
+        <main
+          className={`workspace-main ${mode === 'simple' ? 'simple-mode' : ''}`}
+          style={{
+            gridTemplateRows: `minmax(200px, 1fr) 6px ${effectiveTimeline}px`,
+          }}
+        >
+          <div
+            className="studio-top"
+            style={{
+              gridTemplateColumns: `${effectiveLeft}px 6px minmax(300px, 1fr) 6px ${effectiveRight}px`,
+            }}
+          >
             <AssetPanel />
+            <SplitHandle
+              orientation="vertical"
+              title="Arraste para redimensionar a Biblioteca · Duplo clique para restaurar"
+              onDelta={(dx) => updateLayout({ leftPanelWidth: layout.leftPanelWidth + dx })}
+              onReset={() => resetLayoutKey('leftPanelWidth')}
+            />
             <PreviewStage />
+            <SplitHandle
+              orientation="vertical"
+              title="Arraste para redimensionar o Inspetor · Duplo clique para restaurar"
+              onDelta={(dx) => updateLayout({ rightPanelWidth: layout.rightPanelWidth - dx })}
+              onReset={() => resetLayoutKey('rightPanelWidth')}
+            />
             <InspectorPanel />
           </div>
+
+          <SplitHandle
+            orientation="horizontal"
+            title="Arraste para redimensionar a Linha do Tempo · Duplo clique para restaurar"
+            onDelta={(dy) => updateLayout({ timelineHeight: layout.timelineHeight - dy })}
+            onReset={() => resetLayoutKey('timelineHeight')}
+          />
+
           <Timeline />
         </main>
+      )}
+
+      {externalDropZone !== 'none' && (
+        <div className={`external-drop-banner zone-${externalDropZone}`} aria-live="polite">
+          <span>
+            {externalDropZone === 'timeline'
+              ? lang === 'en'
+                ? 'Drop files here to import directly onto the Timeline'
+                : lang === 'es'
+                  ? 'Suelta los archivos aquí para importarlos directo en la Línea de Tiempo'
+                  : 'Solte aqui para importar e inserir direto na Linha do Tempo'
+              : lang === 'en'
+                ? 'Drop media files to import into your Library (or drag onto the Timeline below)'
+                : lang === 'es'
+                  ? 'Suelta los archivos para importar a la Biblioteca (o arrastra a la Línea de Tiempo abajo)'
+                  : 'Solte para importar na Biblioteca de Mídia (ou arraste até a Linha do Tempo abaixo)'}
+          </span>
+        </div>
       )}
 
       <SupportModal />
