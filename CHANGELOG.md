@@ -5,6 +5,21 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.6.0] — 2026-12-06
+
+### Adicionado
+- **Atalhos rápidos de resolução e predefinições personalizadas na exportação:** seleção em 1 clique para `4K`, `1080p`, `720p`, `680p`, `480p` e `360p` (com cálculo automático para projetos horizontais e verticais) e salvamento/remoção de predefinições personalizadas na aba **Personalizadas**.
+- **Salvamento nativo na Galeria do Android (`MediaStore`):** vídeos exportados são salvos diretamente em `Movies/GCP-Video Editor/` (e áudios em `Music/GCP-Video Editor/`), com botões de **Abrir vídeo**, **Compartilhar** e **Salvar cópia**.
+- **Limpeza da biblioteca de mídia e novos projetos limpos:** opção para limpar a biblioteca de mídia e garantia de novos projetos começando vazios.
+- **Canal público de atualizações (`cliqueprojeto/GCP-Video_Editor-Releases`)** e **chave de assinatura permanente no Android**, liberando atualizações diretas dentro do app em todos os sistemas.
+
+### Corrigido
+- **Prévia no Desktop Linux (BigLinux/Arch/Debian/Fedora):** servidor HTTP local com suporte a *byte-range* (`linux_media`) para reprodução, busca na agulha e duração completa de MP4/MKV/MOV locais no WebKitGTK, mais recuperação automática do relógio da prévia.
+- **Importação sequencial na linha do tempo:** primeiro vídeo inserido em `00:00` e vídeos seguintes posicionados em sequência após o último clipe da faixa.
+- **Verificação SHA-256 no atualizador nativo Android** e erro `GitHub API HTTP 404` nas verificações de atualização dentro do aplicativo.
+
+---
+
 ## [1.5.1]
 
 - Sincroniza a agulha da linha do tempo com o quadro da prévia durante a reprodução e aplica o último ponto no fim do arraste.

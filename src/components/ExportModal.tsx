@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Bookmark,
   CheckCircle2,
   Clapperboard,
   Cpu,
   Download,
+  ExternalLink,
   Film,
   Gauge,
   Globe,
@@ -13,8 +15,10 @@ import {
   MessageCircle,
   Music,
   Layers,
+  Plus,
   Share2,
   SlidersHorizontal,
+  Trash2,
   Tv,
   X,
 } from 'lucide-react';
@@ -24,12 +28,24 @@ import {
   estimateFileSizeMb,
   EXPORT_PRESETS,
 } from '../lib/presets';
+import {
+  deleteCustomExportPreset,
+  loadCustomExportPresets,
+  QUICK_EXPORT_RESOLUTIONS,
+  saveCustomExportPreset,
+  scaleDimensionsForShortSide,
+  type CustomExportPreset,
+  type QuickResolutionOption,
+} from '../lib/exportPresets';
 import { exportCanvasVideo } from '../lib/compositor';
 import { loadVisualSources, renderWithFfmpeg } from '../lib/nativeRender';
 import {
   isAndroid,
   isTauri,
+  openAndroidExportedFile,
   saveExportDialog,
+  saveExportedMediaAndroid,
+  shareAndroidExportedFile,
   writeBlobNative,
 } from '../lib/platform';
 import { useEditorStore } from '../store/editorStore';
@@ -37,7 +53,7 @@ import { toast, useUiStore } from '../store/uiStore';
 import { useT } from '../i18n';
 import { PlatformBadge } from './PlatformBadge';
 
-type ExportCategory = ExportPreset['category'];
+type ExportCategory = ExportPreset['category'] | 'custom';
 
 const CATEGORY_TABS: Array<{
   id: ExportCategory;
@@ -50,6 +66,7 @@ const CATEGORY_TABS: Array<{
   { id: 'streaming', labelKey: 'export.catStreaming', icon: <Tv size={13} /> },
   { id: 'web', labelKey: 'export.catWeb', icon: <Globe size={13} /> },
   { id: 'audio', labelKey: 'export.catAudio', icon: <Music size={13} /> },
+  { id: 'custom', labelKey: 'export.catCustom', icon: <Bookmark size={13} /> },
 ];
 
 const QUICK_SIZES_MB = [8, 16, 25, 64, 100, 250];
@@ -98,10 +115,15 @@ export const ExportModal: React.FC = () => {
 
   const [category, setCategory] = useState<ExportCategory>('social');
   const [selectedPresetId, setSelectedPresetId] = useState<string>('youtube-1080p');
+  const [customPresets, setCustomPresets] = useState<CustomExportPreset[]>(() =>
+    loadCustomExportPresets(),
+  );
+  const [customPresetName, setCustomPresetName] = useState<string>('');
+  const [savingAndroidCopy, setSavingAndroidCopy] = useState<boolean>(false);
 
-  const [width, setWidth] = useState<number>(1920);
-  const [height, setHeight] = useState<number>(1080);
-  const [fps, setFps] = useState<number>(30);
+  const [width, setWidth] = useState<number>(project.width || 1920);
+  const [height, setHeight] = useState<number>(project.height || 1080);
+  const [fps, setFps] = useState<number>(project.fps || 30);
   const [format, setFormat] = useState<ExportPreset['format']>('mp4');
   const [videoBitrateKbps, setVideoBitrateKbps] = useState<number>(10000);
   const [audioBitrateKbps, setAudioBitrateKbps] = useState<number>(192);
@@ -126,6 +148,9 @@ export const ExportModal: React.FC = () => {
     url?: string;
     path?: string;
     sizeMb?: number;
+    androidUri?: string;
+    mimeType?: string;
+    blob?: Blob;
   } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -150,21 +175,35 @@ export const ExportModal: React.FC = () => {
   const exportDuration = Math.max(0.5, exportEndTime - exportStartTime);
 
   const filteredPresets = useMemo(
-    () => EXPORT_PRESETS.filter((p) => p.category === category),
+    () =>
+      category === 'custom'
+        ? []
+        : EXPORT_PRESETS.filter((p) => p.category === category),
     [category],
   );
 
-  // Sync default encoder when opening
+  // Sync default encoder & project orientation when opening
   useEffect(() => {
     if (!open) return;
     setExportError(null);
     setCompletedFile(null);
+    setCustomPresets(loadCustomExportPresets());
+    setWidth(project.width || 1920);
+    setHeight(project.height || 1080);
+    setFps(project.fps || 30);
     setEncoder(
       hardwareSettings.gpuAcceleration
         ? hardwareSettings.preferredEncoder || 'auto'
         : 'libx264',
     );
-  }, [open, hardwareSettings.gpuAcceleration, hardwareSettings.preferredEncoder]);
+  }, [
+    open,
+    project.width,
+    project.height,
+    project.fps,
+    hardwareSettings.gpuAcceleration,
+    hardwareSettings.preferredEncoder,
+  ]);
 
   if (!open) return null;
 
@@ -185,6 +224,70 @@ export const ExportModal: React.FC = () => {
     } else {
       setUseSizeLimit(false);
     }
+  };
+
+  const applyQuickResolution = (opt: QuickResolutionOption) => {
+    const dims = scaleDimensionsForShortSide(project.width, project.height, opt.shortSide);
+    setSelectedPresetId(`quick-${opt.id}`);
+    setAudioOnly(false);
+    if (format === 'mp3' || format === 'wav' || format === 'flac') {
+      setFormat('mp4');
+    }
+    setWidth(dims.width);
+    setHeight(dims.height);
+    setVideoBitrateKbps(opt.videoBitrateKbps);
+  };
+
+  const applyCustomPreset = (preset: CustomExportPreset) => {
+    setSelectedPresetId(preset.id);
+    setAudioOnly(preset.audioOnly);
+    setFormat(preset.format);
+    setAudioBitrateKbps(preset.audioBitrateKbps);
+    if (!preset.audioOnly) {
+      setWidth(preset.width);
+      setHeight(preset.height);
+      setFps(preset.fps || 30);
+      setVideoBitrateKbps(preset.videoBitrateKbps);
+    }
+    if (preset.targetSizeMb && preset.targetSizeMb > 0) {
+      setUseSizeLimit(true);
+      setTargetSizeMb(Math.round(preset.targetSizeMb));
+    } else {
+      setUseSizeLimit(false);
+    }
+  };
+
+  const handleSaveCustomPreset = () => {
+    const fallbackName = audioOnly
+      ? `${format.toUpperCase()} ${audioBitrateKbps}kbps`
+      : `${Math.min(width, height)}p ${fps}fps ${format.toUpperCase()}`;
+    const finalName = customPresetName.trim() || fallbackName;
+    const updated = saveCustomExportPreset({
+      name: finalName,
+      width,
+      height,
+      fps,
+      format,
+      videoBitrateKbps: effectiveVideoBitrateKbps,
+      audioBitrateKbps,
+      audioOnly,
+      targetSizeMb: useSizeLimit && !audioOnly ? targetSizeMb : undefined,
+    });
+    setCustomPresets(updated);
+    setCustomPresetName('');
+    if (updated[0]) {
+      setSelectedPresetId(updated[0].id);
+    }
+    toast(t('export.customPresetSaved', { name: finalName }), 'ok');
+  };
+
+  const handleDeleteCustomPreset = (id: string) => {
+    const updated = deleteCustomExportPreset(id);
+    setCustomPresets(updated);
+    if (selectedPresetId === id) {
+      setSelectedPresetId('');
+    }
+    toast(t('export.customPresetDeleted'), 'info');
   };
 
   const effectiveVideoBitrateKbps =
@@ -319,7 +422,25 @@ export const ExportModal: React.FC = () => {
         const realSizeMb = Number((result.sizeBytes / (1024 * 1024)).toFixed(2));
 
         let savedDiskPath: string | undefined;
-        if (isTauri() && !isAndroid()) {
+        let savedAndroidUri: string | undefined;
+
+        if (isAndroid()) {
+          setProgressPct(96);
+          setProgressStage(t('export.savingGallery'));
+          const saved = await saveExportedMediaAndroid(
+            result.blob,
+            outName,
+            result.mimeType,
+            (pct) => {
+              setProgressPct(95 + Math.round(pct * 0.05));
+            },
+          );
+          if (!saved.ok) {
+            throw new Error(saved.error || 'Falha ao salvar o vídeo na Galeria do Android.');
+          }
+          savedDiskPath = saved.displayPath || `Movies/GCP-Video Editor/${outName}`;
+          savedAndroidUri = saved.uri;
+        } else if (isTauri()) {
           const dest = await saveExportDialog(safeBaseName, ext);
           if (dest) {
             await writeBlobNative(dest, result.blob);
@@ -327,7 +448,7 @@ export const ExportModal: React.FC = () => {
           }
         }
 
-        if (!savedDiskPath && typeof document !== 'undefined') {
+        if (!isAndroid() && !savedDiskPath && typeof document !== 'undefined') {
           const a = document.createElement('a');
           a.href = result.url;
           a.download = outName;
@@ -341,8 +462,16 @@ export const ExportModal: React.FC = () => {
           url: result.url,
           path: savedDiskPath,
           sizeMb: realSizeMb,
+          androidUri: savedAndroidUri,
+          mimeType: result.mimeType,
+          blob: result.blob,
         });
-        toast(t('toast.exported'), 'ok');
+        toast(
+          savedDiskPath && isAndroid()
+            ? t('export.savedGallery', { path: savedDiskPath })
+            : t('toast.exported'),
+          'ok',
+        );
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -356,6 +485,44 @@ export const ExportModal: React.FC = () => {
       setExporting(false);
       abortRef.current = null;
       usingFfmpegRef.current = false;
+    }
+  };
+
+  const handleSaveAndroidCopy = async () => {
+    if (!completedFile?.blob || savingAndroidCopy) return;
+    setSavingAndroidCopy(true);
+    try {
+      const dotIdx = completedFile.name.lastIndexOf('.');
+      const base = dotIdx > 0 ? completedFile.name.slice(0, dotIdx) : completedFile.name;
+      const ext = dotIdx > 0 ? completedFile.name.slice(dotIdx) : '.mp4';
+      const stamp = new Date().toISOString().replace(/[:.T]/g, '-').slice(11, 19);
+      const copyName = `${base}_${stamp}${ext}`;
+      const saved = await saveExportedMediaAndroid(
+        completedFile.blob,
+        copyName,
+        completedFile.mimeType || 'video/mp4',
+      );
+      if (!saved.ok) {
+        toast(saved.error || 'Falha ao salvar cópia na Galeria.', 'error');
+        return;
+      }
+      setCompletedFile((prev) =>
+        prev
+          ? {
+              ...prev,
+              path: saved.displayPath || prev.path,
+              androidUri: saved.uri || prev.androidUri,
+            }
+          : prev,
+      );
+      toast(
+        t('export.savedGallery', {
+          path: saved.displayPath || `Movies/GCP-Video Editor/${copyName}`,
+        }),
+        'ok',
+      );
+    } finally {
+      setSavingAndroidCopy(false);
     }
   };
 
@@ -434,6 +601,21 @@ export const ExportModal: React.FC = () => {
                   onClick={() => setCategory(cat.id)}
                 >
                   {cat.icon} {t(cat.labelKey)}
+                  {cat.id === 'custom' && customPresets.length > 0 && (
+                    <span
+                      style={{
+                        marginLeft: 4,
+                        fontSize: 10,
+                        fontWeight: 800,
+                        padding: '0 5px',
+                        borderRadius: 99,
+                        background: 'color-mix(in srgb, var(--accent) 22%, transparent)',
+                        color: 'var(--accent)',
+                      }}
+                    >
+                      {customPresets.length}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
@@ -458,95 +640,298 @@ export const ExportModal: React.FC = () => {
             )}
           </div>
 
-          {/* Preset Cards Grid */}
+          {/* Quick Resolution Shortcuts (720p, 680p, 480p, etc.) */}
           <div
             style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(205px, 1fr))',
-              gap: 9,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+              padding: '9px 11px',
+              borderRadius: 10,
+              background: 'var(--bg-elev)',
+              border: '1px solid var(--border)',
             }}
           >
-            {filteredPresets.map((preset) => {
-              const active = selectedPresetId === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  disabled={exporting}
-                  onClick={() => applyPreset(preset)}
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'flex-start',
-                    gap: 5,
-                    padding: 11,
-                    borderRadius: 11,
-                    textAlign: 'left',
-                    background: active
-                      ? 'color-mix(in srgb, var(--accent) 15%, var(--bg-elev))'
-                      : 'var(--bg-elev)',
-                    border: active
-                      ? '1.5px solid var(--accent)'
-                      : '1px solid var(--border)',
-                    transition: 'border-color 0.14s ease',
-                  }}
-                >
-                  <div
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <span
+                style={{
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  color: 'var(--text)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
+                <SlidersHorizontal size={12} color="var(--accent)" />
+                {t('export.quickResolutions')}
+              </span>
+              <span
+                style={{
+                  fontSize: 11,
+                  fontFamily: "'JetBrains Mono', monospace",
+                  color: 'var(--text-muted)',
+                }}
+              >
+                {project.width >= project.height ? 'Horizontal' : 'Vertical'} ({project.width}×{project.height})
+              </span>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {QUICK_EXPORT_RESOLUTIONS.map((opt) => {
+                const dims = scaleDimensionsForShortSide(project.width, project.height, opt.shortSide);
+                const isSelected = !audioOnly && width === dims.width && height === dims.height;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={exporting}
+                    className={`btn sm ${isSelected ? 'primary' : ''}`}
+                    onClick={() => applyQuickResolution(opt)}
+                    title={`${opt.label} (${dims.width}×${dims.height})`}
                     style={{
-                      display: 'flex',
+                      display: 'inline-flex',
                       alignItems: 'center',
-                      justifyContent: 'space-between',
-                      width: '100%',
-                      gap: 6,
+                      gap: 5,
+                      fontWeight: 700,
                     }}
                   >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                      <PlatformBadge presetId={preset.id} />
-                      <strong style={{ fontSize: 12.5 }}>{preset.name}</strong>
+                    <span>{opt.label}</span>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 500,
+                        opacity: isSelected ? 0.92 : 0.72,
+                        fontFamily: "'JetBrains Mono', monospace",
+                      }}
+                    >
+                      {dims.width}×{dims.height}
                     </span>
-                    {preset.badge && (
-                      <span
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Preset Cards Grid */}
+          {category === 'custom' ? (
+            customPresets.length === 0 ? (
+              <div
+                style={{
+                  padding: '18px 14px',
+                  borderRadius: 11,
+                  background: 'var(--bg-elev)',
+                  border: '1px dashed var(--border)',
+                  color: 'var(--text-muted)',
+                  fontSize: 12.5,
+                  textAlign: 'center',
+                }}
+              >
+                {t('export.customPresetsEmpty')}
+              </div>
+            ) : (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(205px, 1fr))',
+                  gap: 9,
+                }}
+              >
+                {customPresets.map((preset) => {
+                  const active = selectedPresetId === preset.id;
+                  return (
+                    <div
+                      key={preset.id}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 5,
+                        padding: 11,
+                        borderRadius: 11,
+                        background: active
+                          ? 'color-mix(in srgb, var(--accent) 15%, var(--bg-elev))'
+                          : 'var(--bg-elev)',
+                        border: active
+                          ? '1.5px solid var(--accent)'
+                          : '1px solid var(--border)',
+                      }}
+                    >
+                      <div
                         style={{
-                          fontSize: 9.5,
-                          fontWeight: 800,
-                          padding: '2px 6px',
-                          borderRadius: 99,
-                          background: preset.targetSizeMb
-                            ? 'color-mix(in srgb, var(--gold) 22%, var(--bg))'
-                            : 'color-mix(in srgb, var(--accent) 18%, var(--bg))',
-                          color: preset.targetSizeMb ? 'var(--gold)' : 'var(--accent)',
-                          flexShrink: 0,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 6,
                         }}
                       >
-                        {preset.badge}
-                      </span>
-                    )}
-                  </div>
-
-                  <div
+                        <button
+                          type="button"
+                          disabled={exporting}
+                          onClick={() => applyCustomPreset(preset)}
+                          style={{
+                            flex: 1,
+                            background: 'transparent',
+                            border: 'none',
+                            padding: 0,
+                            textAlign: 'left',
+                            color: 'inherit',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            minWidth: 0,
+                          }}
+                        >
+                          <Bookmark size={13} color="var(--accent)" style={{ flexShrink: 0 }} />
+                          <strong
+                            style={{
+                              fontSize: 12.5,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {preset.name}
+                          </strong>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 22, height: 22 }}
+                          disabled={exporting}
+                          onClick={() => handleDeleteCustomPreset(preset.id)}
+                          aria-label={t('common.delete')}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={exporting}
+                        onClick={() => applyCustomPreset(preset)}
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          padding: 0,
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          fontSize: 11,
+                          fontFamily: "'JetBrains Mono', monospace",
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        <span>
+                          {preset.audioOnly ? 'AUDIO' : `${preset.width}×${preset.height}`}
+                        </span>
+                        {!preset.audioOnly && <span>• {preset.fps}fps</span>}
+                        <span>• {preset.format.toUpperCase()}</span>
+                        {preset.targetSizeMb ? <span>• {preset.targetSizeMb}MB</span> : null}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(205px, 1fr))',
+                gap: 9,
+              }}
+            >
+              {filteredPresets.map((preset) => {
+                const active = selectedPresetId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    disabled={exporting}
+                    onClick={() => applyPreset(preset)}
                     style={{
                       display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      fontSize: 11,
-                      fontFamily: "'JetBrains Mono', monospace",
-                      color: 'var(--text-muted)',
+                      flexDirection: 'column',
+                      alignItems: 'flex-start',
+                      gap: 5,
+                      padding: 11,
+                      borderRadius: 11,
+                      textAlign: 'left',
+                      background: active
+                        ? 'color-mix(in srgb, var(--accent) 15%, var(--bg-elev))'
+                        : 'var(--bg-elev)',
+                      border: active
+                        ? '1.5px solid var(--accent)'
+                        : '1px solid var(--border)',
+                      transition: 'border-color 0.14s ease',
                     }}
                   >
-                    <span>
-                      {preset.audioOnly ? 'AUDIO' : `${preset.width}×${preset.height}`}
-                    </span>
-                    {!preset.audioOnly && <span>• {preset.fps}fps</span>}
-                    <span>• {preset.format.toUpperCase()}</span>
-                  </div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        width: '100%',
+                        gap: 6,
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                        <PlatformBadge presetId={preset.id} />
+                        <strong style={{ fontSize: 12.5 }}>{preset.name}</strong>
+                      </span>
+                      {preset.badge && (
+                        <span
+                          style={{
+                            fontSize: 9.5,
+                            fontWeight: 800,
+                            padding: '2px 6px',
+                            borderRadius: 99,
+                            background: preset.targetSizeMb
+                              ? 'color-mix(in srgb, var(--gold) 22%, var(--bg))'
+                              : 'color-mix(in srgb, var(--accent) 18%, var(--bg))',
+                            color: preset.targetSizeMb ? 'var(--gold)' : 'var(--accent)',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {preset.badge}
+                        </span>
+                      )}
+                    </div>
 
-                  <small style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.3 }}>
-                    {preset.description}
-                  </small>
-                </button>
-              );
-            })}
-          </div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        fontSize: 11,
+                        fontFamily: "'JetBrains Mono', monospace",
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <span>
+                        {preset.audioOnly ? 'AUDIO' : `${preset.width}×${preset.height}`}
+                      </span>
+                      {!preset.audioOnly && <span>• {preset.fps}fps</span>}
+                      <span>• {preset.format.toUpperCase()}</span>
+                    </div>
+
+                    <small style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.3 }}>
+                      {preset.description}
+                    </small>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Two-column Configuration: Smart Size Compressor + GPU & Format Controls */}
           <div
@@ -796,6 +1181,41 @@ export const ExportModal: React.FC = () => {
                 </div>
               </div>
 
+              {/* Save current settings as a reusable custom preset */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  marginTop: 2,
+                }}
+              >
+                <input
+                  className="input"
+                  type="text"
+                  disabled={exporting}
+                  value={customPresetName}
+                  placeholder={t('export.customPresetPlaceholder')}
+                  onChange={(e) => setCustomPresetName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSaveCustomPreset();
+                    }
+                  }}
+                  style={{ flex: 1, minWidth: 0 }}
+                />
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={exporting}
+                  onClick={handleSaveCustomPreset}
+                  style={{ flexShrink: 0 }}
+                >
+                  <Plus size={13} /> {t('export.saveCustomPreset')}
+                </button>
+              </div>
+
               {!canUseFfmpeg && (
                 <div
                   style={{
@@ -887,18 +1307,66 @@ export const ExportModal: React.FC = () => {
                   }}
                 >
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--ok)' }}>
-                    <HardDrive size={14} /> {completedFile.path || completedFile.name}
+                    <HardDrive size={14} />{' '}
+                    {isAndroid() && completedFile.path
+                      ? t('export.savedGallery', { path: completedFile.path })
+                      : completedFile.path || completedFile.name}
                     {completedFile.sizeMb !== undefined && ` (${completedFile.sizeMb} MB)`}
                   </span>
-                  {completedFile.url && (
-                    <a
-                      href={completedFile.url}
-                      download={completedFile.name}
-                      className="btn sm primary"
-                      style={{ textDecoration: 'none' }}
-                    >
-                      <Download size={13} /> {t('common.download')}
-                    </a>
+
+                  {isAndroid() ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      {completedFile.androidUri && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn sm primary"
+                            onClick={() =>
+                              openAndroidExportedFile(
+                                completedFile.androidUri!,
+                                completedFile.mimeType || 'video/mp4',
+                              )
+                            }
+                          >
+                            <ExternalLink size={13} /> {t('export.openVideo')}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn sm"
+                            onClick={() =>
+                              shareAndroidExportedFile(
+                                completedFile.androidUri!,
+                                completedFile.mimeType || 'video/mp4',
+                              )
+                            }
+                          >
+                            <Share2 size={13} /> {t('export.shareVideo')}
+                          </button>
+                        </>
+                      )}
+                      {completedFile.blob && (
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={savingAndroidCopy}
+                          onClick={() => void handleSaveAndroidCopy()}
+                        >
+                          <Download size={13} />{' '}
+                          {savingAndroidCopy ? t('export.savingGallery') : t('export.saveAgain')}
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    completedFile.url && (
+                      <a
+                        href={completedFile.url}
+                        download={completedFile.name}
+                        className="btn sm primary"
+                        style={{ textDecoration: 'none' }}
+                      >
+                        <Download size={13} /> {t('common.download')}
+                      </a>
+                    )
                   )}
                 </div>
               )}

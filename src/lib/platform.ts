@@ -42,7 +42,14 @@ export interface GcpNativeBridge {
   takePendingFiles?: () => string;
   openAppSettings?: () => void;
   updateApk?: (url: string, sha256Url: string) => void;
+  canInstallUpdates?: () => boolean;
   getVersion?: () => string;
+  beginExportFile?: (fileName: string, mimeType: string) => string;
+  appendExportChunk?: (sessionId: string, base64Chunk: string) => boolean;
+  finishExportFile?: (sessionId: string) => string;
+  abortExportFile?: (sessionId: string) => void;
+  openExportedFile?: (uriString: string, mimeType: string) => boolean;
+  shareExportedFile?: (uriString: string, mimeType: string) => boolean;
 }
 
 interface TauriInternalsWindow {
@@ -327,6 +334,136 @@ export async function writeBlobNative(path: string, blob: Blob): Promise<void> {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   const encodedPath = btoa(String.fromCharCode(...new TextEncoder().encode(path)));
   await invoke('write_binary_raw', bytes, { headers: { 'x-path': encodedPath } });
+}
+
+export interface AndroidExportResult {
+  ok: boolean;
+  displayPath?: string;
+  uri?: string;
+  bytes?: number;
+  error?: string;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const parts: string[] = [];
+  const sliceSize = 8192;
+  for (let i = 0; i < bytes.length; i += sliceSize) {
+    const sub = bytes.subarray(i, Math.min(i + sliceSize, bytes.length));
+    let chunk = '';
+    for (let j = 0; j < sub.length; j += 1) {
+      chunk += String.fromCharCode(sub[j]);
+    }
+    parts.push(chunk);
+  }
+  return btoa(parts.join(''));
+}
+
+/**
+ * Streams an exported media Blob directly into Android MediaStore
+ * (Movies/GCP-Video Editor or Music/GCP-Video Editor) in 256 KB chunks so
+ * large videos save reliably to the Gallery without hitting Binder IPC limits.
+ */
+export async function saveExportedMediaAndroid(
+  blob: Blob,
+  fileName: string,
+  mimeType: string,
+  onProgress?: (percent: number) => void,
+): Promise<AndroidExportResult> {
+  const native = getGcpNative();
+  if (
+    !native?.beginExportFile ||
+    !native?.appendExportChunk ||
+    !native?.finishExportFile
+  ) {
+    return {
+      ok: false,
+      error: 'Ponte nativa de salvamento do Android indisponível nesta versão.',
+    };
+  }
+
+  let sessionId = '';
+  try {
+    const beginRaw = native.beginExportFile(fileName, mimeType || blob.type || 'video/mp4');
+    const begin = JSON.parse(beginRaw) as {
+      ok?: boolean;
+      sessionId?: string;
+      error?: string;
+    };
+    if (!begin.ok || !begin.sessionId) {
+      return { ok: false, error: begin.error || 'Falha ao iniciar gravação na Galeria.' };
+    }
+    sessionId = begin.sessionId;
+
+    const totalSize = blob.size;
+    const chunkSize = 256 * 1024;
+    let offset = 0;
+
+    while (offset < totalSize) {
+      const end = Math.min(offset + chunkSize, totalSize);
+      const buffer = await blob.slice(offset, end).arrayBuffer();
+      const b64 = bytesToBase64(new Uint8Array(buffer));
+      const appended = native.appendExportChunk(sessionId, b64);
+      if (!appended) {
+        native.abortExportFile?.(sessionId);
+        return { ok: false, error: 'Erro ao gravar bloco do vídeo na Galeria.' };
+      }
+      offset = end;
+      if (onProgress && totalSize > 0) {
+        onProgress(Math.min(99, Math.round((offset / totalSize) * 100)));
+      }
+    }
+
+    const finishRaw = native.finishExportFile(sessionId);
+    const finish = JSON.parse(finishRaw) as {
+      ok?: boolean;
+      displayPath?: string;
+      uri?: string;
+      bytes?: number;
+      error?: string;
+    };
+    if (!finish.ok) {
+      return { ok: false, error: finish.error || 'Falha ao finalizar arquivo na Galeria.' };
+    }
+    onProgress?.(100);
+    return {
+      ok: true,
+      displayPath: finish.displayPath,
+      uri: finish.uri,
+      bytes: finish.bytes,
+    };
+  } catch (err) {
+    if (sessionId) {
+      try {
+        native.abortExportFile?.(sessionId);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export function openAndroidExportedFile(uri: string, mimeType: string): boolean {
+  const native = getGcpNative();
+  if (!uri || !native?.openExportedFile) return false;
+  try {
+    return Boolean(native.openExportedFile(uri, mimeType));
+  } catch {
+    return false;
+  }
+}
+
+export function shareAndroidExportedFile(uri: string, mimeType: string): boolean {
+  const native = getGcpNative();
+  if (!uri || !native?.shareExportedFile) return false;
+  try {
+    return Boolean(native.shareExportedFile(uri, mimeType));
+  } catch {
+    return false;
+  }
 }
 
 export async function saveProjectDialog(defaultName = 'projeto.gcpvid'): Promise<string | null> {

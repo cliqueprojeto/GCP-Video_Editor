@@ -1,16 +1,21 @@
 package br.com.gestaoculturalpro.videoeditor
 
 import android.Manifest
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.util.Base64
 import android.view.View
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
@@ -37,9 +42,12 @@ import androidx.core.view.WindowInsetsCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Atividade principal do GCP-Video Editor no Android.
@@ -54,6 +62,8 @@ import java.security.MessageDigest
  *   as permissões pendentes de uma vez e notificando o JavaScript.
  * - Recebimento de vídeos/áudios/imagens via "Abrir com" (ACTION_VIEW) e
  *   "Compartilhar" (ACTION_SEND / ACTION_SEND_MULTIPLE) direto para a linha do tempo.
+ * - Salvamento nativo de vídeos/áudios exportados na Galeria (Movies/GCP-Video Editor)
+ *   via MediaStore com abertura e compartilhamento direto.
  * - Atualização direta dentro do aplicativo (download + SHA-256 + FileProvider) sem
  *   desinstalar nem perder projetos.
  * - Recuperação automática em caso de queda do processo de renderização da WebView.
@@ -64,12 +74,22 @@ class MainActivity : TauriActivity() {
     private const val REQ_PERMISSIONS = 4720
   }
 
+  private data class ExportSession(
+    val stream: OutputStream,
+    val contentUri: Uri?,
+    val legacyFile: File?,
+    val displayPath: String,
+    val mimeType: String,
+    var bytesWritten: Long = 0L
+  )
+
   private var webView: WebView? = null
   private var lastInsetsJs: String = ""
   private var permissionsDialogOpen: Boolean = false
   private var pendingApk: File? = null
   private val pendingFiles = mutableListOf<String>()
   private val pendingFilesLock = Any()
+  private val exportSessions = ConcurrentHashMap<String, ExportSession>()
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -264,6 +284,52 @@ class MainActivity : TauriActivity() {
       @JavascriptInterface
       fun canInstallUpdates(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
+
+      @JavascriptInterface
+      fun getVersion(): String {
+        return try {
+          val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+          } else {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0)
+          }
+          info.versionName ?: ""
+        } catch (_: Exception) {
+          ""
+        }
+      }
+
+      /** Inicia salvamento nativo em blocos na Galeria / Movies/GCP-Video Editor. */
+      @JavascriptInterface
+      fun beginExportFile(fileName: String, mimeType: String): String =
+        beginNativeExport(fileName, mimeType)
+
+      /** Grava bloco base64 no arquivo exportado aberto. */
+      @JavascriptInterface
+      fun appendExportChunk(sessionId: String, base64Chunk: String): Boolean =
+        appendNativeExportChunk(sessionId, base64Chunk)
+
+      /** Finaliza e publica o vídeo/áudio na Galeria e devolve JSON com uri e caminho visível. */
+      @JavascriptInterface
+      fun finishExportFile(sessionId: String): String =
+        finishNativeExport(sessionId)
+
+      /** Cancela e limpa um salvamento interrompido. */
+      @JavascriptInterface
+      fun abortExportFile(sessionId: String) {
+        abortNativeExport(sessionId)
+      }
+
+      /** Abre o vídeo/áudio exportado diretamente no reprodutor/galeria do Android. */
+      @JavascriptInterface
+      fun openExportedFile(uriString: String, mimeType: String): Boolean =
+        launchMediaIntent(uriString, mimeType, share = false)
+
+      /** Abre a folha nativa de compartilhamento (WhatsApp, Instagram, Drive etc.). */
+      @JavascriptInterface
+      fun shareExportedFile(uriString: String, mimeType: String): Boolean =
+        launchMediaIntent(uriString, mimeType, share = true)
     }, "GcpNative")
 
     // Envolve os clientes da WebView (áudio/câmera/mídia protegida + proteção contra crash)
@@ -727,8 +793,31 @@ class MainActivity : TauriActivity() {
         conn.disconnect()
 
         val computed = md.digest().joinToString("") { "%02x".format(it) }
-        val expected = sha256.trim().split(Regex("\\s+")).firstOrNull().orEmpty()
-        if (expected.isNotBlank() && !computed.equals(expected, ignoreCase = true)) {
+        var expectedRaw = sha256.trim()
+        if (expectedRaw.startsWith("http://", ignoreCase = true) ||
+          expectedRaw.startsWith("https://", ignoreCase = true)
+        ) {
+          var shaConn = URL(expectedRaw).openConnection() as HttpURLConnection
+          shaConn.setRequestProperty("User-Agent", "GCP-Video-Editor-Android-Updater")
+          shaConn.connectTimeout = 15_000
+          shaConn.readTimeout = 20_000
+          var shaHops = 0
+          while (shaConn.responseCode in 300..399 && shaHops++ < 6) {
+            val loc = shaConn.getHeaderField("Location") ?: break
+            shaConn.disconnect()
+            expectedRaw = URL(URL(expectedRaw), loc).toString()
+            shaConn = URL(expectedRaw).openConnection() as HttpURLConnection
+            shaConn.setRequestProperty("User-Agent", "GCP-Video-Editor-Android-Updater")
+          }
+          expectedRaw = if (shaConn.responseCode == 200) {
+            shaConn.inputStream.bufferedReader().use { it.readText() }.trim()
+          } else {
+            ""
+          }
+          shaConn.disconnect()
+        }
+        val expected = expectedRaw.split(Regex("\\s+")).firstOrNull().orEmpty()
+        if (expected.length == 64 && !computed.equals(expected, ignoreCase = true)) {
           apk.delete()
           throw Exception("SHA-256 não confere")
         }
@@ -739,6 +828,195 @@ class MainActivity : TauriActivity() {
         emitUpdateEvent("error", error = e.message ?: e.toString())
       }
     }.start()
+  }
+
+  // ------------------------------------------------------------------ Native MediaStore Export
+
+  private fun sanitizeExportName(raw: String, fallbackExt: String): String {
+    val clean = raw.trim().replace(Regex("[^A-Za-z0-9._-]"), "_")
+    if (clean.isNotEmpty() && clean.contains('.')) return clean
+    val base = if (clean.isNotEmpty()) clean else "gcp_video_${System.currentTimeMillis()}"
+    return "$base.$fallbackExt"
+  }
+
+  private fun beginNativeExport(fileName: String, rawMime: String): String {
+    val res = JSONObject()
+    return try {
+      val mime = rawMime.substringBefore(';').trim().ifEmpty { "video/mp4" }
+      val isAudio = mime.startsWith("audio/")
+      val isImage = mime.startsWith("image/")
+      val isVideo = !isAudio && !isImage
+      val defaultExt = when {
+        mime.contains("webm") -> "webm"
+        mime.contains("mp4") -> "mp4"
+        mime.contains("mpeg") || mime.contains("mp3") -> "mp3"
+        mime.contains("wav") -> "wav"
+        mime.contains("gif") -> "gif"
+        else -> if (isAudio) "mp3" else "mp4"
+      }
+      val safeName = sanitizeExportName(fileName, defaultExt)
+      val folderName = "GCP-Video Editor"
+      val sessionId = UUID.randomUUID().toString()
+
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val relativeDir = when {
+          isVideo -> "${Environment.DIRECTORY_MOVIES}/$folderName"
+          isAudio -> "${Environment.DIRECTORY_MUSIC}/$folderName"
+          else -> "${Environment.DIRECTORY_DOWNLOADS}/$folderName"
+        }
+        val collection = when {
+          isVideo -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+          isAudio -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+          else -> MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        }
+        val values = ContentValues().apply {
+          put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+          put(MediaStore.MediaColumns.MIME_TYPE, mime)
+          put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
+          put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = contentResolver.insert(collection, values)
+          ?: throw Exception("Não foi possível criar arquivo na Galeria/Movies")
+        val stream = contentResolver.openOutputStream(uri, "w")
+          ?: throw Exception("Não foi possível abrir fluxo de escrita")
+        val displayPath = "$relativeDir/$safeName"
+        exportSessions[sessionId] = ExportSession(stream, uri, null, displayPath, mime)
+        res.put("ok", true)
+        res.put("sessionId", sessionId)
+        res.put("displayPath", displayPath)
+        res.put("uri", uri.toString())
+      } else {
+        @Suppress("DEPRECATION")
+        val parent = Environment.getExternalStoragePublicDirectory(
+          when {
+            isVideo -> Environment.DIRECTORY_MOVIES
+            isAudio -> Environment.DIRECTORY_MUSIC
+            else -> Environment.DIRECTORY_DOWNLOADS
+          }
+        )
+        val outDir = File(parent, folderName).apply { mkdirs() }
+        val target = if (outDir.canWrite()) {
+          File(outDir, safeName)
+        } else {
+          val fallbackDir = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: filesDir, folderName)
+          fallbackDir.mkdirs()
+          File(fallbackDir, safeName)
+        }
+        val stream = target.outputStream()
+        val displayPath = target.absolutePath
+        exportSessions[sessionId] = ExportSession(stream, null, target, displayPath, mime)
+        res.put("ok", true)
+        res.put("sessionId", sessionId)
+        res.put("displayPath", displayPath)
+      }
+      res.toString()
+    } catch (e: Exception) {
+      res.put("ok", false)
+      res.put("error", e.message ?: e.toString())
+      res.toString()
+    }
+  }
+
+  private fun appendNativeExportChunk(sessionId: String, base64Chunk: String): Boolean {
+    val session = exportSessions[sessionId] ?: return false
+    return try {
+      val bytes = Base64.decode(base64Chunk, Base64.DEFAULT)
+      session.stream.write(bytes)
+      session.bytesWritten += bytes.size
+      true
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  private fun finishNativeExport(sessionId: String): String {
+    val res = JSONObject()
+    val session = exportSessions.remove(sessionId)
+    if (session == null) {
+      res.put("ok", false)
+      res.put("error", "Sessão de exportação não encontrada")
+      return res.toString()
+    }
+    return try {
+      session.stream.flush()
+      session.stream.close()
+      var uriStr = session.contentUri?.toString() ?: ""
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && session.contentUri != null) {
+        val values = ContentValues().apply {
+          put(MediaStore.MediaColumns.IS_PENDING, 0)
+        }
+        contentResolver.update(session.contentUri, values, null, null)
+      } else if (session.legacyFile != null) {
+        MediaScannerConnection.scanFile(
+          this,
+          arrayOf(session.legacyFile.absolutePath),
+          arrayOf(session.mimeType),
+          null
+        )
+        uriStr = try {
+          FileProvider.getUriForFile(this, "$packageName.fileprovider", session.legacyFile).toString()
+        } catch (_: Exception) {
+          Uri.fromFile(session.legacyFile).toString()
+        }
+      }
+      res.put("ok", true)
+      res.put("displayPath", session.displayPath)
+      res.put("uri", uriStr)
+      res.put("bytes", session.bytesWritten)
+      res.toString()
+    } catch (e: Exception) {
+      res.put("ok", false)
+      res.put("error", e.message ?: e.toString())
+      res.toString()
+    }
+  }
+
+  private fun abortNativeExport(sessionId: String) {
+    val session = exportSessions.remove(sessionId) ?: return
+    try {
+      session.stream.close()
+    } catch (_: Exception) {
+    }
+    try {
+      if (session.contentUri != null) {
+        contentResolver.delete(session.contentUri, null, null)
+      }
+      session.legacyFile?.delete()
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun launchMediaIntent(uriString: String, rawMime: String, share: Boolean): Boolean {
+    if (uriString.isBlank()) return false
+    return try {
+      val uri = Uri.parse(uriString)
+      val mime = rawMime.substringBefore(';').trim().ifEmpty { "video/*" }
+      runOnUiThread {
+        try {
+          val intent = if (share) {
+            Intent.createChooser(
+              Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+              },
+              "Compartilhar vídeo exportado"
+            )
+          } else {
+            Intent(Intent.ACTION_VIEW).apply {
+              setDataAndType(uri, mime)
+              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+          }
+          intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          startActivity(intent)
+        } catch (_: Exception) {
+        }
+      }
+      true
+    } catch (_: Exception) {
+      false
+    }
   }
 
   private fun openApkInstaller(apk: File) {

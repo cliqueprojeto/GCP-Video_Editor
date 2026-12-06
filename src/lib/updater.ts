@@ -213,17 +213,67 @@ export async function downloadAndInstallUpdate(
   }
 
   const native = getGcpNative();
-  if (isAndroid() && native?.updateApk && update.sha256Asset) {
-    onProgress?.({ stage: 'downloading', received: 0, total: update.asset.size, percent: 10 });
-    native.updateApk(
-      update.asset.browser_download_url,
-      update.sha256Asset.browser_download_url,
-    );
-    onProgress?.({
-      stage: 'installing',
-      received: update.asset.size,
-      total: update.asset.size,
-      percent: 100,
+  if (isAndroid() && native?.updateApk) {
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('gcp-update', onEvent as EventListener);
+        }
+        clearTimeout(fallbackTimer);
+      };
+      const done = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (err) reject(err);
+        else resolve();
+      };
+
+      const onEvent = (ev: CustomEvent<{ state?: string; received?: number; total?: number; error?: string }>) => {
+        const d = ev.detail || {};
+        const total = d.total && d.total > 0 ? d.total : update.asset?.size || 0;
+        const received = d.received ?? 0;
+        switch (d.state) {
+          case 'downloading':
+            onProgress?.({ stage: 'downloading', received: 0, total, percent: 2 });
+            break;
+          case 'progress': {
+            const percent = total > 0 ? Math.min(95, Math.round((received / total) * 100)) : 50;
+            onProgress?.({ stage: 'downloading', received, total, percent });
+            break;
+          }
+          case 'downloaded':
+            onProgress?.({ stage: 'verifying', received: total, total, percent: 98 });
+            break;
+          case 'permission':
+          case 'installing':
+            onProgress?.({ stage: 'installing', received: total, total, percent: 100 });
+            done();
+            break;
+          case 'error':
+            done(new Error(d.error || 'Falha ao baixar atualização no Android.'));
+            break;
+          default:
+            break;
+        }
+      };
+
+      // Safety fallback if WebView does not emit gcp-update (e.g. unit test mocks)
+      const fallbackTimer = setTimeout(() => done(), 180_000);
+      if (typeof window !== 'undefined') {
+        window.addEventListener('gcp-update', onEvent as EventListener);
+      }
+
+      onProgress?.({ stage: 'downloading', received: 0, total: update.asset?.size || 0, percent: 2 });
+      try {
+        native.updateApk!(
+          update.asset!.browser_download_url,
+          update.sha256Asset?.browser_download_url || '',
+        );
+      } catch (err) {
+        done(err instanceof Error ? err : new Error(String(err)));
+      }
     });
     return;
   }
