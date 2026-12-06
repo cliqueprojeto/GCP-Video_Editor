@@ -14,13 +14,17 @@ const server = await createServer({
       return [{ tag: 'script', attrs: { type: 'module', src: '/tests/desktop/verify.js' } }];
     },
     configureServer(server) {
+      server.middlewares.use('/test-export-path', (_, res) => res.end(JSON.stringify(process.env.GCP_TEST_EXPORT || null)));
       server.middlewares.use('/test-media-path', (_, res) => res.end(JSON.stringify(file)));
       server.middlewares.use('/test-result', (req, res) => {
         const message = new URL(req.url, 'http://localhost').searchParams.get('result');
         console.log(message);
         res.end('ok');
         if (message === 'PASS') finish(true);
-        if (message?.startsWith('FAIL')) finish(false);
+        if (message?.startsWith('FAIL')) {
+          console.error('::error::' + message.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A'));
+          finish(false);
+        }
       });
     },
   }],

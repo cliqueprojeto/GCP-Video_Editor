@@ -61,6 +61,15 @@ try {
   assert(await state().openLibraryProject(id), 'Reabertura');
   assert(state().project.clips.length === 2, 'Clipes após reabertura');
   await log('Corte, desfazer, limpeza, projeto vazio e reabertura aprovados');
+  const outputPath = await (await fetch('/test-export-path')).json();
+  if (outputPath) {
+    const { renderWithFfmpeg } = await import('../../src/lib/nativeRender');
+    await renderWithFfmpeg(state().project, {
+      outputPath, width: 320, height: 180, fps: 12, format: 'mp4', encoder: 'libx264',
+      videoBitrateKbps: 1200, audioBitrateKbps: 96, audioOnly: false, startTime: 1, endTime: 3,
+    }, () => {}, new AbortController().signal);
+    await log('Exportação MP4 pelo FFmpeg concluída');
+  }
   await log('PASS');
 } catch (error) {
   await log('FAIL ' + error + '; ' + (error.stack || '') + '; mídia ' + JSON.stringify({

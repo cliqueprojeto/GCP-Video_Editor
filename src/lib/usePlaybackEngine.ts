@@ -143,7 +143,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
   const blackSinceRef = useRef<Map<string, number>>(new Map());
   const ffmpegFetchKeyRef = useRef<Map<string, string>>(new Map());
   const presentedFrames = useRef(new WeakMap<HTMLVideoElement, number>());
-  const callbackConfirmed = useRef(new WeakSet<HTMLVideoElement>());
+  const lastCallbackAt = useRef(new WeakMap<HTMLVideoElement, number>());
   const viewportSize = useRef({ width: 0, height: 0 });
   const dirtyRef = useRef(true);
   const mutedFallbackRef = useRef<Set<string>>(new Set());
@@ -213,7 +213,8 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
     let lastVideoReader: MediaEl | undefined;
     let lastClockMovement = 0;
     let videoReady = false;
-    const decoderClocks = new WeakSet<HTMLVideoElement>();
+    let alignPrimary = true;
+    let fallbackAt: number | undefined;
     let indexedProject: ProjectData | undefined;
     let clockClips: TimelineClip[] = [];
     let assets = new Map<string, MediaAsset>();
@@ -284,7 +285,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           const video = element as VideoWithVfc;
           const frame = (_now: number, metadata: { mediaTime: number }) => {
             if (mediaRef.current.get(clipId) !== video) return;
-            callbackConfirmed.current.add(video);
+            lastCallbackAt.current.set(video, performance.now());
             presentedFrames.current.set(video, metadata.mediaTime);
             markDirty();
             video.requestVideoFrameCallback?.(frame);
@@ -370,9 +371,9 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
 
         if (isPlaying) {
           // While playing, tolerate small drift (Android MediaCodec / GStreamer stutter on frequent seeks).
-          const aligningPrimary = clip.id === lastVideo && !videoReady;
+          const aligningPrimary = clip.id === lastVideo && alignPrimary;
           const tolerance = aligningPrimary ? 0.5 / fps : clip.reversed ? 2 / fps : isAndroid() ? 0.45 : 0.35;
-          const canCorrect = clip.id !== lastVideo || !videoReady || clip.reversed;
+          const canCorrect = clip.id !== lastVideo || aligningPrimary || clip.reversed;
           if (canCorrect && !el.seeking && el.readyState >= 1 && Math.abs(el.currentTime - target) > tolerance) {
             try {
               if (el instanceof HTMLVideoElement) presentedFrames.current.delete(el);
@@ -383,6 +384,8 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
               /* metadata not ready */
             }
           }
+          // A single seek per user move or cut lets the decoder advance until its first callback.
+          if (aligningPrimary && el.readyState >= 1 && !el.seeking) alignPrimary = false;
         } else {
           // Paused: ONLY seek when the playhead target actually moved!
           // Touching sliders, colors, masks, or clicking clips never re-seeks the video.
@@ -684,6 +687,8 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           const reader = primary ? mediaRef.current.get(primary.id) : undefined;
           const alignVideo = playbackChanged || changed || primary?.id !== lastVideo || reader !== lastVideoReader;
           if (alignVideo) {
+            alignPrimary = true;
+            fallbackAt = undefined;
             lastVideo = primary?.id;
             lastVideoReader = reader;
             lastClockMovement = now;
@@ -696,14 +701,17 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
             next = t;
             const video = reader;
             if (!alignVideo && video instanceof HTMLVideoElement && video.readyState >= 2 && !video.seeking && !video.error) {
-              if (!callbackConfirmed.current.has(video) && now - lastClockMovement > 350 &&
-                  video.getVideoPlaybackQuality?.().totalVideoFrames > 0) {
-                decoderClocks.add(video);
+              const lastCallback = lastCallbackAt.current.get(video) ?? 0;
+              const target = mediaTimeFor(primary, t);
+              const callbackStalled = !isAndroid() && !alignPrimary && !video.paused &&
+                now - Math.max(lastCallback, lastClockMovement) > 500 &&
+                video.currentTime > target + 2 / fps;
+              if (callbackStalled && (video.getVideoPlaybackQuality?.().totalVideoFrames > 0 || video.readyState >= 3)) {
+                fallbackAt = now;
               }
               const useDecoderClock = typeof (video as VideoWithVfc).requestVideoFrameCallback !== 'function' ||
-                (!callbackConfirmed.current.has(video) && decoderClocks.has(video));
-              const presented = presentedFrames.current.get(video) ??
-                (useDecoderClock ? video.currentTime : undefined);
+                (fallbackAt !== undefined && lastCallback <= fallbackAt);
+              const presented = useDecoderClock ? video.currentTime : presentedFrames.current.get(video);
               if (presented !== undefined &&
                   (videoReady || useDecoderClock || Math.abs(presented - mediaTimeFor(primary, t)) <= Math.max(2 / fps, 0.06))) {
                 videoReady = true;
