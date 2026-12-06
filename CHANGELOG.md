@@ -5,6 +5,27 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.7.0] — 2026-12-06
+
+### Adicionado
+- **Preparação de mídia ao importar (desktop + FFmpeg):** vídeos que precisam de conversão ou de cópia leve de edição são processados antes da edição, com janela de progresso por arquivo e opção de continuar em segundo plano. Nova opção *Otimizar vídeos ao importar* (Automático, Sempre, Nunca).
+- **Sincronização automática de áudio e vídeo** pelo som das gravações, no botão direito do clipe e no botão *Sincronizar A/V* (um clipe ou vários selecionados, com clipe de referência).
+- **Múltiplas trilhas de vídeo:** arraste vertical de clipes entre trilhas compatíveis e opções *Mover para a trilha* / *Mover para nova trilha* no botão direito.
+- **Biblioteca de mídia em grade ou lista**, com grade de colunas automáticas.
+- **Atalhos de mouse na linha do tempo:** `Ctrl` + rolagem para zoom no ponteiro e `Alt`/`Shift` + rolagem para mover lateralmente.
+
+### Melhorado
+- **Cortes sem travada na prévia (desktop e Android):** clipes divididos na agulha continuam no mesmo decodificador; nos demais cortes o próximo decodificador fica pronto no primeiro quadro e não é reposicionado no ponto de corte.
+- **Decodificadores reaproveitados** entre clipes do mesmo arquivo, sem destruir e recriar leitores durante a reprodução.
+- **Ajuste automático de desempenho** por RAM, CPU e GPU também para a cópia de edição, o proxy 4K e os núcleos usados na conversão.
+- **Divisores de painéis fluidos:** o redimensionamento acompanha o ponteiro a cada quadro e grava a configuração uma única vez, ao soltar.
+- **Barra de rolagem horizontal da linha do tempo** mais alta e visível.
+
+### Alterado
+- O cartão *Apoie o projeto* saiu da biblioteca de mídia; o apoio permanece no ícone de coração.
+
+---
+
 ## [1.6.1] — 2026-12-06
 
 ### Melhorado (Performance no Linux / BigLinux e PCs sem GPU dedicada)

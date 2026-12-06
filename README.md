@@ -6,7 +6,7 @@
 
 **Editor de vídeo completo, gratuito, sem marca d'água e com aceleração de GPU — simples como iMovie, poderoso como CapCut.**
 
-[![Versão](https://img.shields.io/badge/versão-1.6.1-e11d48?style=for-the-badge)](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest)
+[![Versão](https://img.shields.io/badge/versão-1.7.0-e11d48?style=for-the-badge)](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest)
 [![Licença GNU GPL v3](https://img.shields.io/badge/licença-GNU%20GPL--3.0-0ea5e9?style=for-the-badge)](LICENSE)
 [![Linux](https://img.shields.io/badge/Linux-Arch%2FBigLinux%20%7C%20deb%20%7C%20rpm%20%7C%20tar.gz-f59e0b?style=for-the-badge)](#-download-e-instalação)
 [![Android](https://img.shields.io/badge/Android-APK%20Assinado%20(Retrato%20%26%20Paisagem)-334155?style=for-the-badge)](#-android-celulares-e-tablets)
@@ -29,6 +29,9 @@ O **GCP-Video Editor** combina a leveza intuitiva do **iMovie** (no **Modo Simpl
 | | Recurso | O que inclui |
 |---|---|---|
 | ✂️ | **Linha do tempo multipista com Magnetismo & Sequência** | Pistas ilimitadas de Vídeo (`V`), Sobreposição/Texto (`T`), Legendas (`SUB`), Narração (`VO`) e Áudio (`A`) · corte exato na agulha (`S`), **Magnetismo automático ligável/desligável** + botão **Juntar Espaços** em 1 clique, **seleção múltipla de mídias com inserção em sequência**, marcadores, In/Out, Desfazer/Refazer completo (60 níveis), Mutar, Solar, Bloquear e Ocultar por pista |
+| 🎚️ | **Sincronização Automática de Áudio e Vídeo** | Alinha em 1 clique o **áudio de um gravador/microfone externo com o vídeo da câmera** (ou várias câmeras entre si) comparando o som das gravações, com precisão de quadro · disponível no **botão direito do clipe** e no botão **Sincronizar A/V** da linha do tempo · funciona com um clipe (busca automática do par) ou com vários clipes selecionados. |
+| 🎞️ | **Múltiplas Trilhas de Vídeo** | Crie quantas trilhas de vídeo quiser (`V1`, `V2`, `V3`…) para sobrepor câmeras, cenas de apoio e *picture-in-picture* · **arraste o clipe para cima/baixo** para trocar de trilha ou use **Mover para a trilha / Mover para nova trilha de vídeo** no botão direito. |
+| ⚡ | **Edição Fluida com Ajuste Automático de Desempenho** | **Mídia preparada ao importar** (cópia leve de edição com janela de progresso), **cortes sem travada** com efeitos e transições, agulha em tempo real e perfil automático por **RAM, CPU e GPU** · biblioteca de mídia em **grade ou lista** · painéis redimensionáveis fluidos. |
 | 🎭 | **14 Máscaras com Keyframes Dinâmicos Automáticos + Foco** | **4 Máscaras de Foco** (Holofote, Pílula de Foco, Moldura em Destaque e **Lupa Ampliadora 1,38×**) + 10 máscaras clássicas · **Auto-Keyframe Dinâmico**: basta avançar a agulha e arrastar a máscara direto na prévia para gerar animação inteligente (com diamantes `◆` editáveis na timeline e 6 presets de movimento rápido) |
 | 🔍 | **Pan & Zoom Inteligente (Templates + Manual)** | **11 presets cinematográficos de Pan & Zoom** (Zoom In/Out suave, Drama, Panorâmica Esquerda/Direita, Subir/Descer, Ken Burns, Foco no Centro e Zoom Rápido) + controle manual de Escala e Posição Inicial/Final com curvas de suavização |
 | 🖱️ | **Sobreposições de Tutorial: Mouse, Cliques, Botões e Teclas 3D** | **Ponteiros de mouse** (seta e mão), **cliques animados** (esquerdo, direito e duplo clique com anel expansivo), **botão animado com clique** e **gerador de combinações de teclas 3D em tela** (`Ctrl + C`, `Ctrl + Shift + Z`, `Alt + Tab` e customizável) em 4 estilos visuais (`Mecânico Escuro`, `Apple Claro`, `Vidro` e `Neon`) |
@@ -78,6 +81,8 @@ Os atalhos de teclado abaixo são **personalizáveis** em **Configurações → 
 | <kbd>M</kbd> | Adicionar marcador na agulha | Linha do Tempo |
 | <kbd>N</kbd> | Ligar / Desligar encaixe magnético (*Snap*) | Linha do Tempo |
 | <kbd>Ctrl</kbd> + <kbd>=</kbd> / <kbd>Ctrl</kbd> + <kbd>-</kbd> | Aproximar / Afastar zoom da linha do tempo | Visualização |
+| <kbd>Ctrl</kbd> + rolagem do mouse | **Zoom da linha do tempo no ponto sob o ponteiro** | Visualização |
+| <kbd>Alt</kbd> (ou <kbd>Shift</kbd>) + rolagem do mouse | **Mover a linha do tempo para os lados** | Visualização |
 | <kbd>Shift</kbd> + <kbd>Z</kbd> | Ajustar toda a linha do tempo à tela | Visualização |
 | <kbd>Shift</kbd> + <kbd>M</kbd> | Mutar pista selecionada | Áudio & Pistas |
 | <kbd>Shift</kbd> + <kbd>S</kbd> | Solar pista selecionada | Áudio & Pistas |
@@ -96,14 +101,14 @@ Baixe o instalador para o seu sistema na [página da última versão](https://gi
 
 | Prioridade | Sistema | Arquivo | Como instalar |
 |---|---|---|---|
-| **1º** | **BigLinux, Arch Linux, Manjaro, CachyOS** | [`gcp-video-editor-bin-1.6.1-1-x86_64.pkg.tar.zst`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-bin-1.6.1-1-x86_64.pkg.tar.zst) | **2 cliques** no arquivo (abre no gerenciador de pacotes do BigLinux/Pamac/Octopi) e confirme. |
-| **2º** | **Debian, Ubuntu, Linux Mint, Pop!_OS** | [`gcp-video-editor_1.6.1_amd64.deb`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor_1.6.1_amd64.deb) | Dê dois cliques e escolha **Instalar**. |
-| **3º** | **Fedora, openSUSE, RHEL** | [`gcp-video-editor-1.6.1-1.x86_64.rpm`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-1.6.1-1.x86_64.rpm) | Dê dois cliques e escolha **Instalar**. |
-| **4º** | **Qualquer distribuição Linux (Universal)** | [`gcp-video-editor-1.6.1-linux-x86_64.tar.gz`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-1.6.1-linux-x86_64.tar.gz) | Extraia e execute `./install-linux.sh` (instala app, ícones e menu "Abrir com"). |
-| **5º** | **📱 Android (Celulares e Tablets)** | [`GCP-Video-Editor-1.6.1-Android.apk`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.6.1-Android.apk) | APK **assinado com chave permanente** (`arm64` + `armv7` + `x86_64`). Baixe, toque e confirme **Instalar**. |
-| **6º** | **Windows 10 / 11 (x64)** | [`GCP-Video-Editor-1.6.1-Windows-x64-Setup.exe`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.6.1-Windows-x64-Setup.exe) | Dê dois cliques para instalar com integração ao menu "Abrir com". |
-| **7º** | **macOS Apple Silicon (M1–M4)** | [`GCP-Video-Editor-1.6.1-macOS-arm64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.6.1-macOS-arm64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
-| **8º** | **macOS Intel (x86_64)** | [`GCP-Video-Editor-1.6.1-macOS-x86_64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.6.1-macOS-x86_64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
+| **1º** | **BigLinux, Arch Linux, Manjaro, CachyOS** | [`gcp-video-editor-bin-1.7.0-1-x86_64.pkg.tar.zst`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-bin-1.7.0-1-x86_64.pkg.tar.zst) | **2 cliques** no arquivo (abre no gerenciador de pacotes do BigLinux/Pamac/Octopi) e confirme. |
+| **2º** | **Debian, Ubuntu, Linux Mint, Pop!_OS** | [`gcp-video-editor_1.7.0_amd64.deb`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor_1.7.0_amd64.deb) | Dê dois cliques e escolha **Instalar**. |
+| **3º** | **Fedora, openSUSE, RHEL** | [`gcp-video-editor-1.7.0-1.x86_64.rpm`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-1.7.0-1.x86_64.rpm) | Dê dois cliques e escolha **Instalar**. |
+| **4º** | **Qualquer distribuição Linux (Universal)** | [`gcp-video-editor-1.7.0-linux-x86_64.tar.gz`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-1.7.0-linux-x86_64.tar.gz) | Extraia e execute `./install-linux.sh` (instala app, ícones e menu "Abrir com"). |
+| **5º** | **📱 Android (Celulares e Tablets)** | [`GCP-Video-Editor-1.7.0-Android.apk`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.0-Android.apk) | APK **assinado com chave permanente** (`arm64` + `armv7` + `x86_64`). Baixe, toque e confirme **Instalar**. |
+| **6º** | **Windows 10 / 11 (x64)** | [`GCP-Video-Editor-1.7.0-Windows-x64-Setup.exe`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.0-Windows-x64-Setup.exe) | Dê dois cliques para instalar com integração ao menu "Abrir com". |
+| **7º** | **macOS Apple Silicon (M1–M4)** | [`GCP-Video-Editor-1.7.0-macOS-arm64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.0-macOS-arm64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
+| **8º** | **macOS Intel (x86_64)** | [`GCP-Video-Editor-1.7.0-macOS-x86_64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.0-macOS-x86_64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
 
 **Android (migração única para a chave permanente 1.6.0+):** quem tinha uma versão anterior (`1.5.1` ou menor) deve exportar seus projetos, desinstalar a versão antiga e instalar a `1.6.0` uma única vez. A partir da `1.6.0`, todas as futuras atualizações são instaladas diretamente por cima dentro do aplicativo sem desinstalar. Consulte as [notas da versão 1.6.0](docs/release-notes/v1.6.0.md).
 
@@ -162,6 +167,8 @@ O GCP-Video Editor é gratuito e independente, sem certificados pagos de lojas:
 | <img src="docs/screenshots/07-ia-studio.png" alt="Estúdio IA" /> | <img src="docs/screenshots/08-exportar-compactador.png" alt="Exportação e Compactador" /> |
 | **Apoie o Projeto (PIX + Stripe)** | **Tema Claro Premium (iMovie Clean)** |
 | <img src="docs/screenshots/09-apoie.png" alt="Apoie o Projeto" /> | <img src="docs/screenshots/10-tema-claro.png" alt="Tema Claro" /> |
+| **Sincronizar Áudio e Vídeo + Múltiplas Trilhas de Vídeo (botão direito)** | |
+| <img src="docs/screenshots/12-sincronizar-multitrilha.png" alt="Sincronizar áudio e vídeo e múltiplas trilhas" /> | |
 
 <div align="center">
 
@@ -198,6 +205,7 @@ Qualquer vídeo, áudio, imagem ou projeto `.gcpvid` passado por linha de comand
 
 | Versão | Plataforma | Destaques |
 |---|---|---|
+| **1.7.0** (06/12/2026) | 💻 Linux · 📱 Android · 🪟 Windows · 🍎 macOS | **Edição fluida, sincronização A/V e multitrilha:** **sincronização automática de áudio e vídeo** (botão direito ou *Sincronizar A/V*), **múltiplas trilhas de vídeo** com arraste vertical entre trilhas, cortes sem travada com efeitos e transições (clipes divididos continuam no mesmo decodificador e leitores são reaproveitados), **mídia preparada ao importar** com janela de progresso, agulha em tempo real, **ajuste automático por RAM/CPU/GPU**, painéis redimensionáveis fluidos, **biblioteca em grade ou lista**, `Ctrl`/`Alt` + rolagem na linha do tempo e barra de rolagem horizontal maior. |
 | **1.6.1** (06/12/2026) | 💻 Linux · 📱 Android · 🪟 Windows · 🍎 macOS | **Performance turbo na prévia (BigLinux / Linux WebKitGTK e PCs leves):** pausa automática das 50+ animações da barra lateral durante reprodução, modo `25% Ultra` real (`480px`) com seletor rápido na prévia, escala adaptativa ao vivo, desfoque em 1/4 de escala (`50×–150×` mais rápido em transições/máscaras/efeitos), zero `shadowBlur` de CPU nos 27 VFX premium, sprites radiais pré-cacheados, *Film Grain* em 1 chamada e caminho direto sem cópia offscreen. |
 | **1.6.0** (06/12/2026) | 💻 Linux · 📱 Android · 🪟 Windows · 🍎 macOS | **Estabilidade total no Desktop, atualizações diretas e Android completo:** servidor HTTP nativo *byte-range* no Linux (WebKitGTK lendo duração e quadros exatos ao arrastar a agulha), importação sequencial a partir de `00:00`, limpeza da biblioteca de mídia e novos projetos limpos; **atalhos rápidos de resolução (`4K`, `1080p`, `720p`, `680p`, `480p`, `360p`) e predefinições personalizadas** na exportação; **salvamento nativo na Galeria do Android** (`Movies/GCP-Video Editor`) com **Abrir / Compartilhar / Salvar cópia**; **assinatura permanente no Android** e **canal público de atualizações** sem erro 404. |
 | **1.5.1** | 💻 Linux · 📱 Android · 🪟 Windows · 🍎 macOS | Agulha sincronizada aos quadros da prévia, busca mais precisa e leitura antecipada dos próximos cortes. |

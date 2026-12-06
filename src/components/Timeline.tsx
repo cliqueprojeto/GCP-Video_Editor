@@ -1,6 +1,7 @@
-import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ClipContextMenu, type ClipMenuState } from './ClipContextMenu';
 import { SplitHandle } from './SplitHandle';
+import { announceSyncResult } from '../lib/syncFeedback';
 import {
   Bookmark,
   CheckSquare,
@@ -17,6 +18,7 @@ import {
   Maximize2,
   Mic,
   Music,
+  AudioWaveform,
   Plus,
   Scissors,
   Subtitles,
@@ -102,7 +104,17 @@ export const Timeline: React.FC = () => {
   const resetLayoutKey = useUiStore((s) => s.resetLayoutKey);
   const externalDropZone = useUiStore((s) => s.externalDropZone);
 
+  const [syncing, setSyncing] = useState(false);
+  const runAudioSync = async () => {
+    setSyncing(true);
+    try {
+      announceSyncResult(await useEditorStore.getState().syncClipsByAudio(), t);
+    } finally {
+      setSyncing(false);
+    }
+  };
   const scrubFrame = useRef<number | null>(null);
+  const trackHeadersRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const needleRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
@@ -121,6 +133,39 @@ export const Timeline: React.FC = () => {
 
   const totalDuration = Math.max(20, getTotalDuration() + 8);
   const canvasWidth = Math.max(820, Math.ceil(totalDuration * zoom));
+
+  // Mouse shortcuts: Ctrl + wheel zooms around the pointer, Alt (or Shift) + wheel pans sideways.
+  const zoomAnchor = useRef<{ time: number; offset: number } | null>(null);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onWheel = (ev: WheelEvent) => {
+      const raw = Math.abs(ev.deltaY) >= Math.abs(ev.deltaX) ? ev.deltaY : ev.deltaX;
+      if (!raw) return;
+      const delta = ev.deltaMode === 1 ? raw * 32 : ev.deltaMode === 2 ? raw * el.clientWidth : raw;
+      if (ev.ctrlKey || ev.metaKey) {
+        ev.preventDefault();
+        const current = useEditorStore.getState().zoomPxPerSec;
+        const next = Math.max(16, Math.min(260, current * Math.exp(-delta * 0.0022)));
+        if (Math.abs(next - current) < 0.01) return;
+        const offset = ev.clientX - el.getBoundingClientRect().left;
+        zoomAnchor.current = { time: (el.scrollLeft + offset) / current, offset };
+        setZoom(next);
+      } else if (ev.altKey || ev.shiftKey) {
+        ev.preventDefault();
+        el.scrollLeft += delta;
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [setZoom]);
+  useLayoutEffect(() => {
+    const anchor = zoomAnchor.current;
+    const el = scrollRef.current;
+    if (!anchor || !el) return;
+    zoomAnchor.current = null;
+    el.scrollLeft = Math.max(0, anchor.time * zoom - anchor.offset);
+  }, [zoom]);
 
   const scrubFromClientX = (clientX: number) => {
     const el = scrollRef.current;
@@ -215,7 +260,20 @@ export const Timeline: React.FC = () => {
         pushHistory();
       }
       const dx = (ev.clientX - startX) / zoom;
-      moveClip(clip.id, Math.max(0, origStart + dx));
+      // Dragging up or down drops the clip on another compatible track (V1, V2, V3…).
+      let targetTrack: string | undefined;
+      if (Math.abs(ev.clientY - startY) > 14) {
+        const lane = document
+          .elementsFromPoint(ev.clientX, ev.clientY)
+          .find((node) => node.classList.contains('track-lane'));
+        const laneId = lane?.getAttribute('data-track-id');
+        const state = useEditorStore.getState();
+        const currentTrack = state.project.clips.find((c) => c.id === clip.id)?.trackId;
+        if (laneId && laneId !== currentTrack && state.compatibleTracks(clip.id).some((tr) => tr.id === laneId)) {
+          targetTrack = laneId;
+        }
+      }
+      moveClip(clip.id, Math.max(0, origStart + dx), targetTrack);
     };
     const cleanup = () => {
       window.clearTimeout(longPress);
@@ -512,6 +570,15 @@ export const Timeline: React.FC = () => {
                 </button>
 
                 <button
+                  className="tl-tool-btn hide-sm"
+                  disabled={syncing}
+                  onClick={() => void runAudioSync()}
+                  title={t('sync.hint')}
+                >
+                  <AudioWaveform size={13} /> {syncing ? t('sync.working') : t('sync.button')}
+                </button>
+
+                <button
                   className="tl-tool-btn"
                   onClick={() => {
                     addMarker();
@@ -574,6 +641,7 @@ export const Timeline: React.FC = () => {
       <div className="timeline-body">
         <div
           className="track-headers"
+          ref={trackHeadersRef}
           style={
             !isMobile
               ? { width: layout.trackHeaderWidth, minWidth: layout.trackHeaderWidth }
@@ -666,7 +734,16 @@ export const Timeline: React.FC = () => {
             orientation="vertical"
             className="timeline-track-splitter"
             title="Arraste para redimensionar a coluna de trilhas · Duplo clique para restaurar"
-            onDelta={(dx) => updateLayout({ trackHeaderWidth: layout.trackHeaderWidth + dx })}
+            onLive={(total) => {
+              const el = trackHeadersRef.current;
+              if (!el) return;
+              const width = Math.max(96, Math.min(280, Math.round(useUiStore.getState().layout.trackHeaderWidth + total)));
+              el.style.width = `${width}px`;
+              el.style.minWidth = `${width}px`;
+            }}
+            onCommit={(total) =>
+              updateLayout({ trackHeaderWidth: useUiStore.getState().layout.trackHeaderWidth + total })
+            }
             onReset={() => resetLayoutKey('trackHeaderWidth')}
           />
         )}

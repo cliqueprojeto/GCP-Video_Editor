@@ -21,6 +21,7 @@ import type {
   TextStyleConfig,
   ThemeId,
   TimelineClip,
+  TimelineTrack,
   TrackKind,
   TransformConfig,
   TransitionConfig,
@@ -45,6 +46,7 @@ import { DEFAULT_SHORTCUTS } from '../lib/shortcuts';
 import { applyTheme } from '../lib/themes';
 import { detectSystemLang, setCurrentLang } from '../i18n';
 import { toast } from './uiStore';
+import { importOptimizeReason, isLowSpecMachine, prepareThreads } from '../lib/hardwareTuning';
 import {
   isAndroid,
   isTauri,
@@ -406,6 +408,7 @@ function guessMediaKind(name: string, mime?: string): 'video' | 'image' | 'audio
 }
 
 const inFlightProxies = new Set<string>();
+const prepQueue: { assetId: string; reason: 'compat' | 'proxy' }[] = [];
 let waveformQueue = Promise.resolve();
 
 interface NativeProbe {
@@ -480,6 +483,15 @@ export interface EditorState {
   selectedTrackIds: string[];
   /** Live transcode progress (0..100) keyed by assetId. */
   transcodingAssets: Record<string, number>;
+  /** Pre-edit media preparation shown as a blocking progress dialog (null when idle). */
+  mediaPrep: {
+    total: number;
+    done: number;
+    assetId: string;
+    name: string;
+    height: number;
+    background: boolean;
+  } | null;
   hardwareDetected: {
     cpuThreads: number;
     gpuEncoders: string[];
@@ -520,7 +532,14 @@ export interface EditorState {
   duplicateLibraryProject: (id: string) => Promise<boolean>;
   updateAsset: (assetId: string, patch: Partial<MediaAsset>) => void;
   /** Converts media the WebView cannot decode (HEVC, ProRes, AVI, WMV, MTS...) or 4K into a smooth proxy. */
-  ensurePlayable: (assetId: string, reason?: 'compat' | 'proxy') => Promise<boolean>;
+  ensurePlayable: (
+    assetId: string,
+    reason?: 'compat' | 'proxy',
+    opts?: { foreground?: boolean },
+  ) => Promise<boolean>;
+  /** Converts freshly imported videos before editing starts, with visible progress. */
+  prepareImportedMedia: (jobs: { assetId: string; reason: 'compat' | 'proxy' }[]) => Promise<void>;
+  sendMediaPrepToBackground: () => void;
   clearMediaLibrary: () => void;
   removeAsset: (assetId: string) => void;
 
@@ -618,6 +637,15 @@ export interface EditorState {
 
   // Tracks & Markers & Range
   addTrack: (kind: TrackKind) => void;
+  /** Tracks a clip may live on (video/image: video and overlay tracks; audio: audio and narration). */
+  compatibleTracks: (clipId: string) => TimelineTrack[];
+  /** Moves a clip (and nothing else) to another compatible track, or to a brand-new one. */
+  moveClipToTrack: (clipId: string, trackId: string | 'new') => boolean;
+  /**
+   * Aligns clips by their sound. With several clips selected the given clip is the reference;
+   * otherwise an audio clip is matched against the videos, or a video against the audio clips.
+   */
+  syncClipsByAudio: (clipId?: string) => Promise<{ synced: number; failed: number; reason?: 'none' | 'unreadable' }>;
   toggleTrackMute: (trackId: string) => void;
   toggleTrackSolo: (trackId: string) => void;
   toggleTrackLock: (trackId: string) => void;
@@ -680,6 +708,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
     selectedTrackId: initialProject.tracks[0]?.id ?? null,
     selectedTrackIds: [],
     transcodingAssets: {},
+    mediaPrep: null,
     hardwareDetected: {
       cpuThreads: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4,
       gpuEncoders: [],
@@ -939,7 +968,49 @@ export const useEditorStore = create<EditorState>((set, get) => {
         false,
       ),
 
-    ensurePlayable: async (assetId, reason = 'compat') => {
+    sendMediaPrepToBackground: () =>
+      set((s) => (s.mediaPrep ? { mediaPrep: { ...s.mediaPrep, background: true } } : {})),
+
+    prepareImportedMedia: async (jobs) => {
+      if (!jobs.length) return;
+      // Imports made while a batch is running join it instead of opening a second dialog.
+      prepQueue.push(...jobs);
+      const running = get().mediaPrep;
+      if (running) {
+        set({ mediaPrep: { ...running, total: running.total + jobs.length } });
+        return;
+      }
+      let done = 0;
+      let total = prepQueue.length;
+      try {
+        for (let job = prepQueue.shift(); job; job = prepQueue.shift()) {
+          const asset = get().project.assets.find((a) => a.id === job!.assetId);
+          total = Math.max(total, get().mediaPrep?.total ?? total);
+          if (asset) {
+            const { hardware } = get().settings;
+            set({
+              mediaPrep: {
+                total,
+                done,
+                assetId: asset.id,
+                name: asset.name,
+                height: job.reason === 'proxy'
+                  ? hardware.proxyResolution
+                  : Math.min(1080, Math.max(720, asset.height || 1080)),
+                background: get().mediaPrep?.background ?? false,
+              },
+            });
+            await get().ensurePlayable(asset.id, job.reason, { foreground: true });
+          }
+          done++;
+        }
+      } finally {
+        prepQueue.length = 0;
+        set({ mediaPrep: null });
+      }
+    },
+
+    ensurePlayable: async (assetId, reason = 'compat', opts) => {
       const asset = get().project.assets.find((a) => a.id === assetId);
       if (!asset || asset.kind !== 'video') return false;
       if (inFlightProxies.has(assetId)) return false;
@@ -985,12 +1056,14 @@ export const useEditorStore = create<EditorState>((set, get) => {
       set((s) => ({ transcodingAssets: { ...s.transcodingAssets, [assetId]: 5 } }));
       const { hardware } = get().settings;
       const maxHeight = reason === 'proxy' ? hardware.proxyResolution : Math.min(1080, Math.max(720, asset.height || 1080));
-      toast(
-        reason === 'proxy'
-          ? `Gerando proxy ${maxHeight}p para edição fluida: ${asset.name}`
-          : `Transcodificando "${asset.name}" para reprodução compatível na prévia...`,
-        'info',
-      );
+      if (!opts?.foreground) {
+        toast(
+          reason === 'proxy'
+            ? `Gerando proxy ${maxHeight}p para edição fluida: ${asset.name}`
+            : `Transcodificando "${asset.name}" para reprodução compatível na prévia...`,
+          'info',
+        );
+      }
       let unlistenProgress: (() => void) | null = null;
       try {
         const { invoke } = await import('@tauri-apps/api/core');
@@ -1031,6 +1104,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
               maxHeight,
               container,
               gpu: hardware.gpuAcceleration && container === 'mp4',
+              threads: opts?.foreground ? prepareThreads(get().hardwareDetected.cpuThreads) : 2,
             });
           } catch (error) {
             conversionError = error;
@@ -1352,6 +1426,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       let count = 0;
       const projectId = get().project.id;
       let cursorTime = dropTarget?.startTime;
+      const prepJobs: { assetId: string; reason: 'compat' | 'proxy' }[] = [];
       for (const f of files) {
         if (f.name.toLowerCase().endsWith('.gcpvid') && f.file) {
           try {
@@ -1409,6 +1484,21 @@ export const useEditorStore = create<EditorState>((set, get) => {
             cursorTime = Number((cursorTime + (asset.duration || 5)).toFixed(3));
           }
         }
+        if (kind === 'video' && f.path && isTauri() && !isAndroid()) {
+          const hw = get().hardwareDetected;
+          const { hardware } = get().settings;
+          const reason = importOptimizeReason(
+            { width: asset.width, height: asset.height, fps: asset.fps, codec: asset.codec },
+            {
+              mode: hardware.optimizeOnImport,
+              proxyResolution: hardware.proxyResolution,
+              linuxWebView: /Linux/i.test(navigator.userAgent),
+              lowSpec: isLowSpecMachine({ ...hw, isAndroid: false }),
+              decodable: probed.decodable && !probed.blackFrame,
+            },
+          );
+          if (reason) prepJobs.push({ assetId: asset.id, reason });
+        }
         const nativeWaveform = f.path && get().hardwareDetected.ffmpegAvailable && isTauri() && !isAndroid();
         if (asset.hasAudio && (nativeWaveform || asset.duration <= 300)) {
           const loadWaveform = async () => {
@@ -1424,6 +1514,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
           waveformQueue = waveformQueue.then(loadWaveform, loadWaveform);
         }
         count++;
+      }
+      // Editing copies are built now, before the first cut, never in the middle of playback.
+      if (prepJobs.length && (get().hardwareDetected.ffmpegAvailable || !get().hardwareDetected.ffmpegChecked)) {
+        void get().prepareImportedMedia(prepJobs);
       }
       return count;
     },
@@ -2543,15 +2637,133 @@ export const useEditorStore = create<EditorState>((set, get) => {
         false,
       ),
 
+    compatibleTracks: (clipId) => {
+      const { project } = get();
+      const clip = project.clips.find((c) => c.id === clipId);
+      if (!clip) return [];
+      const current = project.tracks.find((t) => t.id === clip.trackId);
+      const kinds: TrackKind[] =
+        clip.kind === 'video' || clip.kind === 'image'
+          ? ['video', 'overlay']
+          : clip.kind === 'audio'
+            ? ['audio', 'voiceover']
+            : current
+              ? [current.kind]
+              : [];
+      return project.tracks.filter((t) => kinds.includes(t.kind) && !t.locked);
+    },
+
+    moveClipToTrack: (clipId, trackId) => {
+      const clip = get().project.clips.find((c) => c.id === clipId);
+      if (!clip) return false;
+      let target = trackId;
+      get().pushHistory();
+      if (target === 'new') {
+        const before = new Set(get().project.tracks.map((t) => t.id));
+        get().addTrack(clip.kind === 'audio' ? 'audio' : 'video');
+        target = get().project.tracks.find((t) => !before.has(t.id))?.id ?? '';
+      }
+      if (!target || !get().compatibleTracks(clipId).some((t) => t.id === target)) return false;
+      commitProject(
+        (p) => ({ ...p, clips: p.clips.map((c) => (c.id === clipId ? { ...c, trackId: target } : c)) }),
+        false,
+      );
+      set({ selectedTrackId: target });
+      return true;
+    },
+
+    syncClipsByAudio: async (clipId) => {
+      const { findSyncOffset, loadSyncEnvelope } = await import('../lib/audioSync');
+      const state = get();
+      const anchorId = clipId ?? state.selectedClipId ?? state.selectedClipIds[0];
+      const assetOf = (c: TimelineClip) => state.project.assets.find((a) => a.id === c.assetId);
+      const usable = (c: TimelineClip) =>
+        (c.kind === 'video' || c.kind === 'audio') && !c.reversed && !c.frozen && (c.speed || 1) === 1 &&
+        Boolean(assetOf(c)?.hasAudio);
+      const anchor = state.project.clips.find((c) => c.id === anchorId);
+      if (!anchor || !usable(anchor)) return { synced: 0, failed: 0, reason: 'none' as const };
+
+      const others = state.project.clips.filter((c) => c.id !== anchor.id && usable(c) && c.assetId !== anchor.assetId);
+      const selected = others.filter((c) => state.selectedClipIds.includes(c.id));
+      // pairs: [reference, target]
+      let pairs: Array<[TimelineClip, TimelineClip]>;
+      let pickBest = false;
+      if (selected.length && state.selectedClipIds.includes(anchor.id)) {
+        pairs = selected.map((c) => [anchor, c]);
+      } else if (anchor.kind === 'audio') {
+        pairs = others.filter((c) => c.kind === 'video').slice(0, 8).map((c) => [c, anchor]);
+        pickBest = true;
+      } else {
+        pairs = others.filter((c) => c.kind === 'audio').slice(0, 8).map((c) => [anchor, c]);
+      }
+      if (!pairs.length) return { synced: 0, failed: 0, reason: 'none' as const };
+
+      const results: Array<{ target: TimelineClip; start: number; confidence: number }> = [];
+      let failed = 0;
+      let unreadable = 0;
+      for (const [reference, target] of pairs) {
+        const [refEnv, tgtEnv] = await Promise.all([
+          loadSyncEnvelope(assetOf(reference)!),
+          loadSyncEnvelope(assetOf(target)!),
+        ]);
+        if (!refEnv || !tgtEnv) {
+          unreadable++;
+          failed++;
+          continue;
+        }
+        const match = findSyncOffset(refEnv, tgtEnv);
+        if (!match || match.confidence < 0.3) {
+          failed++;
+          continue;
+        }
+        // Same instant in both files must sit at the same timeline position.
+        const start = reference.start - (reference.trimStart || 0) + match.offsetSec + (target.trimStart || 0);
+        results.push({ target, start, confidence: match.confidence });
+      }
+      const chosen = pickBest
+        ? results.sort((a, b) => b.confidence - a.confidence).slice(0, 1)
+        : results;
+      if (pickBest) failed = chosen.length ? 0 : 1;
+      if (!chosen.length) {
+        return { synced: 0, failed, reason: unreadable === pairs.length ? ('unreadable' as const) : undefined };
+      }
+      const moves = new Map(chosen.map((r) => [r.target.id, r.start]));
+      get().pushHistory();
+      commitProject(
+        (p) => ({
+          ...p,
+          clips: p.clips.map((c) => {
+            const start = moves.get(c.id);
+            if (start === undefined) return c;
+            if (start >= 0) return { ...c, start: Number(start.toFixed(3)) };
+            // The clip would begin before 00:00: hide the part that falls off the timeline.
+            const cut = -start;
+            if (c.duration - cut < 0.1) return c;
+            return {
+              ...c,
+              start: 0,
+              trimStart: Number(((c.trimStart || 0) + cut).toFixed(3)),
+              duration: Number((c.duration - cut).toFixed(3)),
+            };
+          }),
+        }),
+        false,
+      );
+      return { synced: chosen.length, failed };
+    },
+
     addTrack: (kind) =>
       commitProject((p) => {
         const count = p.tracks.filter((t) => t.kind === kind).length + 1;
         const prefix =
           kind === 'video' ? 'V' : kind === 'overlay' ? 'T' : kind === 'subtitle' ? 'SUB' : kind === 'voiceover' ? 'VO' : 'A';
+        // A new video track sits next to the other video tracks, not below the audio ones.
+        const lastSame = p.tracks.reduce((last, t, i) => (t.kind === kind ? i : last), -1);
+        const insertAt = kind === 'video' && lastSame >= 0 ? lastSame + 1 : p.tracks.length;
         return {
           ...p,
           tracks: [
-            ...p.tracks,
+            ...p.tracks.slice(0, insertAt),
             {
               id: uid(prefix.toLowerCase()),
               name: `${prefix}${count}`,
@@ -2563,6 +2775,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
               volume: 1,
               height: kind === 'video' ? 54 : 42,
             },
+            ...p.tracks.slice(insertAt),
           ],
         };
       }),

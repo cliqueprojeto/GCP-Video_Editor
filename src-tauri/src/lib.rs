@@ -105,6 +105,7 @@ pub fn run() {
             media::detect_ffmpeg,
             media::probe_media,
             media::extract_waveform,
+            media::extract_audio_envelope,
             media::extract_frame_jpeg,
             media::generate_proxy,
             media::prepare_media,

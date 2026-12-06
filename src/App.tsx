@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { Topbar } from './components/Topbar';
 import { AssetPanel } from './components/AssetPanel';
 import { PreviewStage } from './components/PreviewStage';
@@ -7,6 +7,7 @@ import { Timeline } from './components/Timeline';
 import { MobileWorkspace } from './components/MobileWorkspace';
 import { SplitHandle } from './components/SplitHandle';
 import { SupportModal } from './components/SupportModal';
+import { MediaPrepOverlay } from './components/MediaPrepOverlay';
 import { SettingsModal } from './components/SettingsModal';
 import { ExportModal } from './components/ExportModal';
 import { ProjectsModal } from './components/ProjectsModal';
@@ -15,7 +16,7 @@ import { VoiceoverModal } from './components/VoiceoverModal';
 import { PermissionsModal } from './components/PermissionsModal';
 import { UpdateBanner } from './components/UpdateBanner';
 import { useEditorStore } from './store/editorStore';
-import { useUiStore, toast } from './store/uiStore';
+import { useUiStore, toast, clampLayoutForViewport, type PanelLayout } from './store/uiStore';
 import { matchShortcut } from './lib/shortcuts';
 import { isAndroid, isTauri, takeLaunchFiles, type PickedMediaFile } from './lib/platform';
 import { setElementFullscreen } from './lib/previewSync';
@@ -52,6 +53,7 @@ function resolveDropCoordinates(clientX: number, clientY: number): {
 export const App: React.FC = () => {
   const { t, lang } = useT();
   const mode = useEditorStore((s) => s.settings.mode);
+  const workspaceRef = useRef<HTMLElement | null>(null);
   const initApp = useEditorStore((s) => s.initApp);
   const importLocalPaths = useEditorStore((s) => s.importLocalPaths);
   const importPickedFiles = useEditorStore((s) => s.importPickedFiles);
@@ -491,9 +493,37 @@ export const App: React.FC = () => {
     });
   };
 
-  const effectiveLeft = mode === 'simple' ? Math.min(layout.leftPanelWidth, 320) : layout.leftPanelWidth;
-  const effectiveRight = mode === 'simple' ? Math.min(layout.rightPanelWidth, 290) : layout.rightPanelWidth;
-  const effectiveTimeline = mode === 'simple' ? Math.min(layout.timelineHeight, 240) : layout.timelineHeight;
+  // Panel sizes live in CSS variables: dragging a divider only rewrites the variables (one cheap
+  // layout pass per frame) and React state is committed once, when the pointer is released.
+  const applyLayoutVars = useCallback(
+    (l: PanelLayout) => {
+      const el = workspaceRef.current;
+      if (!el) return;
+      const simple = mode === 'simple';
+      el.style.setProperty('--left-w', `${simple ? Math.min(l.leftPanelWidth, 320) : l.leftPanelWidth}px`);
+      el.style.setProperty('--right-w', `${simple ? Math.min(l.rightPanelWidth, 290) : l.rightPanelWidth}px`);
+      el.style.setProperty('--timeline-h', `${simple ? Math.min(l.timelineHeight, 240) : l.timelineHeight}px`);
+    },
+    [mode],
+  );
+  useLayoutEffect(() => applyLayoutVars(layout), [layout, applyLayoutVars, isMobile]);
+  const resizeHandlers = (key: 'leftPanelWidth' | 'rightPanelWidth' | 'timelineHeight', sign: 1 | -1) => ({
+    onLive: (total: number) => {
+      const ui = useUiStore.getState();
+      applyLayoutVars(
+        clampLayoutForViewport(
+          { ...ui.layout, [key]: ui.layout[key] + sign * total },
+          ui.viewportWidth,
+          ui.viewportHeight,
+        ),
+      );
+    },
+    onCommit: (total: number) => {
+      updateLayout({ [key]: useUiStore.getState().layout[key] + sign * total });
+      applyLayoutVars(useUiStore.getState().layout);
+    },
+    onReset: () => resetLayoutKey(key),
+  });
 
   return (
     <div
@@ -509,30 +539,29 @@ export const App: React.FC = () => {
         <MobileWorkspace />
       ) : (
         <main
+          ref={workspaceRef}
           className={`workspace-main ${mode === 'simple' ? 'simple-mode' : ''}`}
           style={{
-            gridTemplateRows: `minmax(200px, 1fr) 6px ${effectiveTimeline}px`,
+            gridTemplateRows: 'minmax(200px, 1fr) 6px var(--timeline-h, 278px)',
           }}
         >
           <div
             className="studio-top"
             style={{
-              gridTemplateColumns: `${effectiveLeft}px 6px minmax(300px, 1fr) 6px ${effectiveRight}px`,
+              gridTemplateColumns: 'var(--left-w, 356px) 6px minmax(300px, 1fr) 6px var(--right-w, 312px)',
             }}
           >
             <AssetPanel />
             <SplitHandle
               orientation="vertical"
               title="Arraste para redimensionar a Biblioteca · Duplo clique para restaurar"
-              onDelta={(dx) => updateLayout({ leftPanelWidth: layout.leftPanelWidth + dx })}
-              onReset={() => resetLayoutKey('leftPanelWidth')}
+              {...resizeHandlers('leftPanelWidth', 1)}
             />
             <PreviewStage />
             <SplitHandle
               orientation="vertical"
               title="Arraste para redimensionar o Inspetor · Duplo clique para restaurar"
-              onDelta={(dx) => updateLayout({ rightPanelWidth: layout.rightPanelWidth - dx })}
-              onReset={() => resetLayoutKey('rightPanelWidth')}
+              {...resizeHandlers('rightPanelWidth', -1)}
             />
             <InspectorPanel />
           </div>
@@ -540,8 +569,7 @@ export const App: React.FC = () => {
           <SplitHandle
             orientation="horizontal"
             title="Arraste para redimensionar a Linha do Tempo · Duplo clique para restaurar"
-            onDelta={(dy) => updateLayout({ timelineHeight: layout.timelineHeight - dy })}
-            onReset={() => resetLayoutKey('timelineHeight')}
+            {...resizeHandlers('timelineHeight', -1)}
           />
 
           <Timeline />
@@ -567,6 +595,7 @@ export const App: React.FC = () => {
       )}
 
       <SupportModal />
+      <MediaPrepOverlay />
       <SettingsModal />
       <ExportModal />
       <ProjectsModal />

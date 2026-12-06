@@ -1,6 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowRightToLine,
+  AudioWaveform,
+  Layers,
+  ListPlus,
   CheckSquare,
   Copy,
   FoldHorizontal,
@@ -19,6 +22,7 @@ import {
 import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore } from '../store/uiStore';
 import { useT } from '../i18n';
+import { announceSyncResult } from '../lib/syncFeedback';
 
 export interface ClipMenuState {
   clipId: string;
@@ -69,6 +73,10 @@ export const ClipContextMenu: React.FC<{ state: ClipMenuState; onClose: () => vo
   const hasAudio = clip.kind === 'video';
   const inSelection = selectedIds.includes(clip.id);
   const canGroup = (selectedIds.length >= 2 && inSelection) || false;
+  const canSync = (clip.kind === 'video' || clip.kind === 'audio') && Boolean(clip.assetId);
+  const syncSelection = inSelection && selectedIds.length >= 2;
+  const otherTracks = store.compatibleTracks(clip.id).filter((track) => track.id !== clip.trackId).slice(0, 6);
+  const canNewTrack = clip.kind === 'video' || clip.kind === 'image' || clip.kind === 'audio';
   const overPlayhead = playhead > clip.start + 0.06 && playhead < clip.start + clip.duration - 0.06;
 
   const items: Array<{ icon: React.ReactNode; label: string; onClick: () => void; danger?: boolean; disabled?: boolean } | 'sep'> = [
@@ -126,6 +134,37 @@ export const ClipContextMenu: React.FC<{ state: ClipMenuState; onClose: () => vo
       : []),
     ...(hasAudio
       ? ([{ icon: <Unlink size={14} />, label: t('ctx.detachAudio'), onClick: run(() => store.detachAudio(clip.id)) }] as const)
+      : []),
+    ...(canSync
+      ? ([
+          {
+            icon: <AudioWaveform size={14} color="var(--ok)" />,
+            label: syncSelection ? t('ctx.syncSelection') : t('ctx.syncAudio'),
+            onClick: run(() => {
+              toast(t('sync.working'), 'info');
+              void store.syncClipsByAudio(clip.id).then((result) => announceSyncResult(result, t));
+            }),
+          },
+        ] as const)
+      : []),
+    ...(otherTracks.length || canNewTrack
+      ? ([
+          'sep',
+          ...otherTracks.map((track) => ({
+            icon: <Layers size={14} />,
+            label: t('ctx.moveToTrack', { name: track.name }),
+            onClick: run(() => store.moveClipToTrack(clip.id, track.id)),
+          })),
+          ...(canNewTrack
+            ? [
+                {
+                  icon: <ListPlus size={14} />,
+                  label: clip.kind === 'audio' ? t('ctx.moveToNewAudioTrack') : t('ctx.moveToNewVideoTrack'),
+                  onClick: run(() => store.moveClipToTrack(clip.id, 'new')),
+                },
+              ]
+            : []),
+        ] as const)
       : []),
     {
       icon: <Sparkles size={14} color="var(--gold)" />,
