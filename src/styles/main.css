@@ -2483,3 +2483,7 @@ input[type='range']::-webkit-slider-thumb {
 .key-swatch.active { border-color: var(--gold); box-shadow: 0 0 0 2px rgba(245, 185, 66, 0.35); }
 .btn.key-pick { padding: 5px 9px; }
 .btn.key-pick.active { border-color: var(--gold); color: var(--gold); }
+.btn.track-btn { width: 100%; justify-content: center; display: flex; gap: 6px; align-items: center; border-color: rgba(245, 185, 66, 0.5); }
+.track-progress { display: flex; align-items: center; gap: 8px; font-size: 11px; }
+.track-bar { flex: 1; height: 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.track-bar > div { height: 100%; background: linear-gradient(90deg, var(--accent), var(--gold)); transition: width 0.15s; }

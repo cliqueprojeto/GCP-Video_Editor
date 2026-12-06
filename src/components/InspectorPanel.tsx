@@ -63,6 +63,7 @@ import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore, type InspectorTab } from '../store/uiStore';
 import { MotionPanel } from './MotionPanel';
 import { KeyPanel } from './KeyPanel';
+import { TrackObjectButton } from './TrackObjectButton';
 import { FONT_LIBRARY } from '../lib/fonts';
 import { TEXT_EFFECTS } from '../lib/textEffects';
 import { useT } from '../i18n';
@@ -1416,6 +1417,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                       onChange={(invert) => updateClipMask(clip.id, { invert })}
                     />
                   </div>
+
+                  {clip.kind === 'video' && <TrackObjectButton clip={clip} />}
 
                   {/* Dynamic Keyframe Animation Studio Box */}
                   <div
