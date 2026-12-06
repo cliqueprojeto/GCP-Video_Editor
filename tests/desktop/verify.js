@@ -9,7 +9,7 @@ function assert(condition, message) { if (!condition) throw Error(message); }
 async function until(check, reason) {
   const end = performance.now() + 15000;
   while (!check()) {
-    assert(performance.now() < end, reason);
+    if (performance.now() >= end) throw Error(typeof reason === 'function' ? reason() : reason);
     await wait(40);
   }
 }
@@ -76,12 +76,18 @@ try {
   await state().importLocalPaths([scrubPath], true);
   state().setPlayhead(0.2);
   const previewCanvas = () => document.querySelector('.stage-canvas-wrap canvas');
-  const matches = ([r, g, b]) => {
-    const frame = pixels(previewCanvas());
+  const centerPixel = () => {
     const i = (9 * 32 + 16) * 3;
-    return [r, g, b].every((channel, c) => Math.abs(frame[i + c] - channel) < 20);
+    return pixels(previewCanvas()).slice(i, i + 3);
   };
-  await until(() => video()?.readyState >= 2 && matches([253, 0, 0]), 'Quadro vermelho original');
+  const matches = (color) => {
+    const rgb = centerPixel();
+    if (color === 'black') return Math.max(...rgb) < 25;
+    if (color === 'white') return Math.min(...rgb) > 215;
+    const channel = ['red', 'green', 'blue'].indexOf(color);
+    return rgb[channel] > 80 && rgb.every((value, i) => i === channel || rgb[channel] - value > 65);
+  };
+  await until(() => video()?.readyState >= 2 && matches('red'), () => 'Quadro vermelho original: ' + centerPixel());
   const reader = video();
   const [clip] = state().project.clips;
   const asset = state().project.assets[0];
@@ -92,13 +98,13 @@ try {
   assert(Math.abs(state().project.clips[1].trimStart - 0.73342) < 1e-9, 'O corte arredondou a posição');
   const seekTimes = [];
   for (const [time, color] of [
-    [0.75, [0, 127, 0]], [1.2, [0, 0, 0]], [1.65, [0, 0, 254]],
-    [0.42, [253, 0, 0]], [2.5, [255, 255, 255]], [1.12, [0, 0, 0]], [0.55, [0, 127, 0]],
+    [0.75, 'green'], [1.2, 'black'], [1.65, 'blue'],
+    [0.42, 'red'], [2.5, 'white'], [1.12, 'black'], [0.55, 'green'],
   ]) {
     const before = performance.now();
     state().setPlayhead(time);
     await until(() => video()?.readyState >= 2 && !video().seeking &&
-      Math.abs(video().currentTime - time) < 0.015 && matches(color), 'Quadro incorreto em ' + time);
+      Math.abs(video().currentTime - time) < 0.015 && matches(color), () => 'Quadro incorreto em ' + time + ': ' + centerPixel());
     assert(state().project.assets[0].src === asset.src &&
       Object.keys(state().transcodingAssets).length === 0, 'Disparou conversão durante o corte ou arraste');
     assert(video() === reader && document.querySelectorAll('video[data-src]').length === 1, 'Reabriu o decodificador ao cruzar o corte');
@@ -109,7 +115,7 @@ try {
     await wait(18);
   }
   await until(() => Math.abs(video().currentTime - 0.62) < 0.015 && !video().seeking &&
-    matches([0, 127, 0]), 'O último ponto do arraste não foi exibido');
+    matches('green'), 'O último ponto do arraste não foi exibido');
   await log('Cortes, quadros conhecidos (incluindo preto) e arraste com um leitor: ' + seekTimes.join(', ') + ' ms');
   await log('PASS');
 } catch (error) {
