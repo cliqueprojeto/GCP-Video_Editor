@@ -75,6 +75,10 @@ try {
   const scrubPath = await (await fetch('/test-scrub-path')).json();
   await state().importLocalPaths([scrubPath], true);
   state().setPlayhead(0.2);
+  const asset = state().project.assets[0];
+  const scrubReaders = () => [...document.querySelectorAll('video[data-src]')]
+    .filter(element => element.dataset.src === asset.src);
+  const scrubReader = () => scrubReaders()[0];
   const previewCanvas = () => document.querySelector('.stage-canvas-wrap canvas');
   const centerPixel = () => {
     const i = (9 * 32 + 16) * 3;
@@ -87,10 +91,9 @@ try {
     const channel = ['red', 'green', 'blue'].indexOf(color);
     return rgb[channel] > 80 && rgb.every((value, i) => i === channel || rgb[channel] - value > 65);
   };
-  await until(() => video()?.readyState >= 2 && matches('red'), () => 'Quadro vermelho original: ' + centerPixel());
-  const reader = video();
+  await until(() => scrubReader()?.readyState >= 2 && matches('red'), () => 'Quadro vermelho original: ' + centerPixel());
+  const reader = scrubReader();
   const [clip] = state().project.clips;
-  const asset = state().project.assets[0];
   state().setPlayhead(0.73342);
   assert(state().splitAtPlayhead(clip.id), 'Corte de teste');
   assert(state().project.assets.length === 1 && state().project.assets[0].id === asset.id &&
@@ -103,18 +106,18 @@ try {
   ]) {
     const before = performance.now();
     state().setPlayhead(time);
-    await until(() => video()?.readyState >= 2 && !video().seeking &&
-      Math.abs(video().currentTime - time) < 0.015 && matches(color), () => 'Quadro incorreto em ' + time + ': ' + centerPixel());
+    await until(() => scrubReader()?.readyState >= 2 && !scrubReader().seeking &&
+      Math.abs(scrubReader().currentTime - time) < 0.015 && matches(color), () => 'Quadro incorreto em ' + time + ': ' + centerPixel());
     assert(state().project.assets[0].src === asset.src &&
       Object.keys(state().transcodingAssets).length === 0, 'Disparou conversão durante o corte ou arraste');
-    assert(video() === reader && document.querySelectorAll('video[data-src]').length === 1, 'Reabriu o decodificador ao cruzar o corte');
+    assert(scrubReader() === reader && scrubReaders().length === 1, 'Reabriu o decodificador ao cruzar o corte');
     seekTimes.push(Math.round(performance.now() - before));
   }
   for (const time of [2.7, 1.8, 0.26, 1.35, 0.62]) {
     state().setPlayhead(time);
     await wait(18);
   }
-  await until(() => Math.abs(video().currentTime - 0.62) < 0.015 && !video().seeking &&
+  await until(() => Math.abs(scrubReader().currentTime - 0.62) < 0.015 && !scrubReader().seeking &&
     matches('green'), 'O último ponto do arraste não foi exibido');
   await log('Cortes, quadros conhecidos (incluindo preto) e arraste com um leitor: ' + seekTimes.join(', ') + ' ms');
   await log('PASS');
