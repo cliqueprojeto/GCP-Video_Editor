@@ -78,6 +78,7 @@ import { openUrl, pickMediaFiles, type PickedMediaFile } from '../lib/platform';
 import { playSfx } from '../lib/audioEngine';
 import { clipsToSrt, detectSilences, getNonSilentRanges, parseSrt } from '../lib/silenceDetector';
 import { PremiumVfxThumb } from './PremiumVfxThumb';
+import { TEXT_EFFECTS } from '../lib/textEffects';
 import { useT } from '../i18n';
 
 export interface AssetPanelProps {
@@ -1348,6 +1349,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                     ['title', 'text.catTitle'],
                     ['kinetic', 'text.catKinetic'],
                     ['cta', 'text.catCta'],
+                    ['premium', 'text.catPremium'],
                   ] as const
                 ).map(([cat, key]) => (
                   <button key={cat} style={pillStyle(textCat === cat)} onClick={() => setTextCat(cat)}>
@@ -1389,6 +1391,10 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
+                            ...(s.effect && s.effect !== 'none'
+                              ? (TEXT_EFFECTS.find((fx) => fx.id === s.effect)?.css as React.CSSProperties)
+                              : {}),
+                            ...(s.effect && s.effect !== 'none' ? { fontSize: 14 } : {}),
                           }}
                         >
                           {sampleLine}

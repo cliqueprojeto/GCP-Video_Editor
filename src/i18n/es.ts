@@ -200,6 +200,7 @@ export const es: TranslationDict = {
   'text.catTitle': 'Títulos',
   'text.catKinetic': 'Cinético / Redes',
   'text.catCta': 'Llamados / CTA',
+  'text.catPremium': 'Premium ✦',
 
   // Subtítulos
   'subtitles.title': 'Subtítulos',

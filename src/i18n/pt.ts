@@ -198,6 +198,7 @@ export const pt = {
   'text.catTitle': 'Títulos',
   'text.catKinetic': 'Cinético / Redes',
   'text.catCta': 'Chamadas / CTA',
+  'text.catPremium': 'Premium ✦',
 
   // Legendas
   'subtitles.title': 'Legendas',

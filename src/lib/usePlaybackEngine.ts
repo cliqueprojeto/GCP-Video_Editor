@@ -81,6 +81,17 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
     },
   });
 
+  // Repaint once bundled fonts finish loading (canvas text would otherwise keep the fallback).
+  useEffect(() => {
+    const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+    if (!fonts?.addEventListener) return;
+    const onDone = () => {
+      dirtyRef.current = true;
+    };
+    fonts.addEventListener('loadingdone', onDone);
+    return () => fonts.removeEventListener('loadingdone', onDone);
+  }, []);
+
   const project = useEditorStore((s) => s.project);
   const previewQuality = useEditorStore((s) => s.settings.hardware.previewQuality);
 

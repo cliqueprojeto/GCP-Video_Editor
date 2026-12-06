@@ -2398,3 +2398,76 @@ input[type='range']::-webkit-slider-thumb {
   user-select: none;
 }
 .vfx-layer-toggle input { accent-color: var(--gold); width: 15px; height: 15px; }
+
+/* Animation bank (Motion tab) */
+.motion-preview {
+  position: relative;
+  height: 96px;
+  border-radius: 10px;
+  overflow: hidden;
+  margin: 4px 0 6px;
+  background:
+    radial-gradient(circle at 26% 32%, rgba(255, 209, 102, 0.55) 0%, rgba(255, 209, 102, 0) 30%),
+    linear-gradient(180deg, #1b3b6f 0%, #3a506b 55%, #1f2438 100%);
+}
+.motion-preview-box {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 54px;
+  height: 34px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #0b1020;
+  background: linear-gradient(135deg, var(--gold, #f5b942), #fb923c);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  will-change: transform, opacity;
+}
+.motion-hint { font-size: 10.5px; opacity: 0.7; margin: 0 0 8px; line-height: 1.35; }
+.motion-section { margin-bottom: 10px; }
+.motion-section-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.75;
+  margin-bottom: 6px;
+}
+.motion-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.motion-chip {
+  position: relative;
+  padding: 5px 9px;
+  border-radius: 99px;
+  font-size: 11px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: var(--panel-2, rgba(255, 255, 255, 0.04));
+  color: inherit;
+  cursor: pointer;
+  min-height: 28px;
+}
+.motion-chip:hover { border-color: var(--accent); }
+.motion-chip.active { border-color: var(--gold); background: rgba(245, 185, 66, 0.16); color: var(--gold); }
+.motion-chip .motion-pro { margin-left: 4px; color: #fbbf24; font-size: 9px; }
+
+/* Font effects grid */
+.font-fx-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 6px; }
+.font-fx-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 7px 4px 5px;
+  border-radius: 9px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: #0b1020;
+  color: #fff;
+  cursor: pointer;
+}
+.font-fx-chip:hover { border-color: var(--accent); }
+.font-fx-chip.active { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold); }
+.font-fx-sample { font-size: 22px; font-weight: 800; line-height: 1.05; }
+.font-fx-name { font-size: 9.5px; opacity: 0.85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }

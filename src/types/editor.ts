@@ -92,7 +92,23 @@ export type TransitionType =
   | 'glitch-cut'
   | 'flash'
   | 'blur-dissolve'
-  | 'film-burn';
+  | 'film-burn'
+  | 'diamond'
+  | 'star-iris'
+  | 'heart-iris'
+  | 'clock-wipe'
+  | 'barn-door-h'
+  | 'barn-door-v'
+  | 'blinds'
+  | 'checkerboard'
+  | 'diagonal-wipe'
+  | 'zoom-blur'
+  | 'spin-zoom'
+  | 'bounce-in'
+  | 'light-leak'
+  | 'lightning-flash'
+  | 'shake-cut'
+  | 'bubbles-reveal';
 
 export type VfxType =
   | 'none'
@@ -193,6 +209,18 @@ export interface TransformConfig {
   blendMode: BlendMode;
 }
 
+/** Animation bank selection (see src/lib/motion.ts). 'none' disables a slot. */
+export interface MotionConfig {
+  in: string;
+  out: string;
+  loop: string;
+  path: string;
+  inDuration: number; // seconds
+  outDuration: number; // seconds
+  loopSpeed: number; // cycles per second
+  amount: number; // 0..2 strength multiplier
+}
+
 export interface AudioDspConfig {
   volume: number;         // 0..2
   muted: boolean;
@@ -239,7 +267,31 @@ export interface TextStyleConfig {
   animationIn: TextAnimationType;
   animationOut: TextAnimationType;
   highlightColor?: string;
+  /** Font effect (neon, gold, 3D…). See src/lib/textEffects.ts. */
+  effect?: TextEffectType;
+  /** Secondary color used by the font effect (glow, extrude, outline). */
+  effectColor?: string;
 }
+
+export type TextEffectType =
+  | 'none'
+  | 'neon'
+  | 'gold'
+  | 'chrome'
+  | 'fire'
+  | 'ice'
+  | 'gradient'
+  | 'rainbow'
+  | 'shine'
+  | 'extrude-3d'
+  | 'long-shadow'
+  | 'outline'
+  | 'double-outline'
+  | 'comic'
+  | 'glitch'
+  | 'retro-80s'
+  | 'hologram'
+  | 'emboss';
 
 export interface IconStyleConfig {
   iconName: string;
@@ -351,6 +403,8 @@ export interface TimelineClip {
   sfxId?: string;
   /** Clips sharing a groupId move, delete and duplicate together. */
   groupId?: string;
+  /** Animation bank: entrance / exit / loop / movement path. */
+  motion?: MotionConfig;
 }
 
 export interface TimelineTrack {

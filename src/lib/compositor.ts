@@ -17,6 +17,8 @@ import type {
 } from '../types/editor';
 import { computeClipGainEnvelope } from './audioEngine';
 import { drawPremiumVfx } from './vfxPremium';
+import { drawTextWithEffect } from './textEffects';
+import { applyMotionToTransform, evaluateMotion, hasMotion } from './motion';
 
 export type MediaSource =
   | HTMLVideoElement
@@ -704,6 +706,9 @@ interface TransitionRenderState {
   overlayAlpha: number;
   glitchAmount: number;
   filmBurnAmount: number;
+  /** Builds a clip path (shape reveal transitions). */
+  clipPath: ((ctx: CanvasRenderingContext2D) => void) | null;
+  lightLeakAmount: number;
 }
 
 function computeSingleTransition(
@@ -722,6 +727,8 @@ function computeSingleTransition(
     blurPx: 0,
     wipeRect: null,
     irisRadius: null,
+    clipPath: null,
+    lightLeakAmount: 0,
     overlayColor: null,
     overlayAlpha: 0,
     glitchAmount: 0,
@@ -808,6 +815,150 @@ function computeSingleTransition(
       base.filmBurnAmount = inv;
       base.alpha = Math.min(1, p * 1.25);
       break;
+    case 'diamond': {
+      const r = (w + h) * 0.55 * p;
+      base.clipPath = (c) => {
+        c.moveTo(w / 2, h / 2 - r);
+        c.lineTo(w / 2 + r, h / 2);
+        c.lineTo(w / 2, h / 2 + r);
+        c.lineTo(w / 2 - r, h / 2);
+        c.closePath();
+      };
+      break;
+    }
+    case 'star-iris': {
+      const R = Math.hypot(w, h) * 0.95 * p;
+      base.clipPath = (c) => {
+        for (let i = 0; i < 10; i++) {
+          const a = -Math.PI / 2 + (i * Math.PI) / 5 + p * 0.6;
+          const rr = i % 2 === 0 ? R : R * 0.45;
+          const x = w / 2 + Math.cos(a) * rr;
+          const y = h / 2 + Math.sin(a) * rr;
+          if (i === 0) c.moveTo(x, y);
+          else c.lineTo(x, y);
+        }
+        c.closePath();
+      };
+      break;
+    }
+    case 'heart-iris': {
+      const sz = Math.hypot(w, h) * 1.1 * p;
+      base.clipPath = (c) => {
+        const cx = w / 2;
+        const cy = h / 2 - sz * 0.15;
+        c.moveTo(cx, cy + sz * 0.35);
+        c.bezierCurveTo(cx - sz * 0.6, cy - sz * 0.05, cx - sz * 0.3, cy - sz * 0.55, cx, cy - sz * 0.25);
+        c.bezierCurveTo(cx + sz * 0.3, cy - sz * 0.55, cx + sz * 0.6, cy - sz * 0.05, cx, cy + sz * 0.35);
+        c.closePath();
+      };
+      break;
+    }
+    case 'clock-wipe': {
+      const R = Math.hypot(w, h);
+      base.clipPath = (c) => {
+        c.moveTo(w / 2, h / 2);
+        c.arc(w / 2, h / 2, R, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * p);
+        c.closePath();
+      };
+      break;
+    }
+    case 'barn-door-h':
+      base.clipPath = (c) => c.rect((w * inv) / 2, 0, w * p, h);
+      break;
+    case 'barn-door-v':
+      base.clipPath = (c) => c.rect(0, (h * inv) / 2, w, h * p);
+      break;
+    case 'blinds': {
+      const n = 10;
+      const bh = h / n;
+      base.clipPath = (c) => {
+        for (let i = 0; i < n; i++) c.rect(0, i * bh, w, bh * p);
+      };
+      break;
+    }
+    case 'checkerboard': {
+      const cols = 8;
+      const rows = Math.max(4, Math.round((cols * h) / w));
+      const cw = w / cols;
+      const ch = h / rows;
+      base.clipPath = (c) => {
+        for (let yy = 0; yy < rows; yy++) {
+          for (let xx = 0; xx < cols; xx++) {
+            const delay = ((xx + yy) % 2) * 0.5;
+            const k = clamp((rawProgress - delay) * 2, 0, 1);
+            if (k > 0) c.rect(xx * cw + (cw * (1 - k)) / 2, yy * ch + (ch * (1 - k)) / 2, cw * k, ch * k);
+          }
+        }
+      };
+      break;
+    }
+    case 'diagonal-wipe': {
+      const d = (w + h) * p;
+      base.clipPath = (c) => {
+        c.moveTo(0, 0);
+        c.lineTo(d, 0);
+        c.lineTo(0, d);
+        c.closePath();
+      };
+      break;
+    }
+    case 'zoom-blur':
+      base.scale = 1 + 0.9 * inv;
+      base.blurPx = inv * 18;
+      base.alpha = Math.min(1, p * 1.5);
+      break;
+    case 'spin-zoom':
+      base.rotationDeg = inv * 360 * dir;
+      base.scale = 0.1 + 0.9 * p;
+      base.alpha = Math.min(1, p * 2);
+      break;
+    case 'bounce-in': {
+      const b = (t: number) => {
+        const n1 = 7.5625;
+        const d1 = 2.75;
+        if (t < 1 / d1) return n1 * t * t;
+        if (t < 2 / d1) return n1 * (t -= 1.5 / d1) * t + 0.75;
+        if (t < 2.5 / d1) return n1 * (t -= 2.25 / d1) * t + 0.9375;
+        return n1 * (t -= 2.625 / d1) * t + 0.984375;
+      };
+      base.offsetY = -(1 - b(rawProgress)) * h * dir;
+      break;
+    }
+    case 'light-leak':
+      base.lightLeakAmount = Math.sin(inv * Math.PI * 0.9);
+      base.alpha = Math.min(1, p * 1.3);
+      break;
+    case 'lightning-flash': {
+      const flick = Math.abs(Math.sin(inv * 31)) > 0.55 ? 1 : 0.25;
+      base.overlayColor = '#e0e7ff';
+      base.overlayAlpha = inv * flick;
+      base.offsetX = (Math.sin(inv * 57) * w * 0.012) * inv;
+      base.alpha = Math.min(1, p * 1.6);
+      break;
+    }
+    case 'shake-cut':
+      base.offsetX = Math.sin(inv * 70) * w * 0.04 * inv;
+      base.offsetY = Math.cos(inv * 53) * h * 0.03 * inv;
+      base.scale = 1 + 0.08 * inv;
+      base.alpha = Math.min(1, p * 3);
+      break;
+    case 'bubbles-reveal': {
+      const R = Math.hypot(w, h) * 0.32;
+      base.clipPath = (c) => {
+        for (let i = 0; i < 9; i++) {
+          const hx = ((Math.sin(i * 12.9898) * 43758.5453) % 1 + 1) % 1;
+          const hy = ((Math.sin(i * 78.233) * 43758.5453) % 1 + 1) % 1;
+          const delay = (i / 9) * 0.45;
+          const k = clamp((rawProgress - delay) / 0.55, 0, 1);
+          if (k <= 0) continue;
+          const x = hx * w;
+          const y = hy * h;
+          c.moveTo(x + R * k * 1.4, y);
+          c.arc(x, y, R * k * 1.4, 0, Math.PI * 2);
+        }
+      };
+      break;
+    }
   }
 
   return base;
@@ -839,6 +990,8 @@ function computeClipTransitionState(
     blurPx: 0,
     wipeRect: null,
     irisRadius: null,
+    clipPath: null,
+    lightLeakAmount: 0,
     overlayColor: null,
     overlayAlpha: 0,
     glitchAmount: 0,
@@ -1504,11 +1657,25 @@ function drawTextOverlay(
             ? maxMeasuredW / 2
             : 0;
 
-      if ((style.strokeWidth || 0) > 0) {
-        ctx.strokeText(line, x, y);
+      if (style.effect && style.effect !== 'none') {
+        drawTextWithEffect(ctx, line, x, y, {
+          effect: style.effect,
+          color: style.color || '#ffffff',
+          effectColor: style.effectColor || '#22d3ee',
+          strokeColor: style.strokeColor || '#000000',
+          strokeWidth: (style.strokeWidth || 0) * scaleFactor * 2,
+          fontSize,
+          blockWidth: maxMeasuredW,
+          scale: scaleFactor,
+          time: localTime,
+        });
+      } else {
+        if ((style.strokeWidth || 0) > 0) {
+          ctx.strokeText(line, x, y);
+        }
+        ctx.fillStyle = style.color || '#ffffff';
+        ctx.fillText(line, x, y);
       }
-      ctx.fillStyle = style.color || '#ffffff';
-      ctx.fillText(line, x, y);
     }
   });
 
@@ -3026,6 +3193,9 @@ function drawVisualMediaClip(
   } else if (trState.irisRadius !== null) {
     lCtx.beginPath();
     lCtx.arc(w / 2, h / 2, Math.max(0, trState.irisRadius), 0, Math.PI * 2);
+    lCtx.clip();  } else if (trState.clipPath) {
+    lCtx.beginPath();
+    trState.clipPath(lCtx);
     lCtx.clip();
   }
 
@@ -3066,6 +3236,19 @@ function drawVisualMediaClip(
     lCtx.save();
     lCtx.globalCompositeOperation = 'screen';
     lCtx.fillStyle = grad;
+    lCtx.fillRect(0, 0, w, h);
+    lCtx.restore();
+  }
+
+  if (trState.lightLeakAmount > 0.01) {
+    const k = trState.lightLeakAmount;
+    const g = lCtx.createLinearGradient(0, 0, w, h);
+    g.addColorStop(0, `rgba(255, 170, 60, ${(0.95 * k).toFixed(3)})`);
+    g.addColorStop(0.45, `rgba(255, 80, 120, ${(0.55 * k).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(255, 220, 160, 0)');
+    lCtx.save();
+    lCtx.globalCompositeOperation = 'screen';
+    lCtx.fillStyle = g;
     lCtx.fillRect(0, 0, w, h);
     lCtx.restore();
   }
@@ -3206,8 +3389,17 @@ export function renderFrame(
     return getClipKindRank(a.kind) - getClipKindRank(b.kind);
   });
 
-  for (const clip of activeClips) {
-    const localTime = clamp(time - clip.start, 0, clip.duration);
+  for (const rawClip of activeClips) {
+    const localTime = clamp(time - rawClip.start, 0, rawClip.duration);
+    let clip = rawClip;
+    if (rawClip.kind !== 'effect' && hasMotion(rawClip.motion)) {
+      const m = evaluateMotion(rawClip.motion, localTime, rawClip.duration);
+      if (m.alpha <= 0.002) continue;
+      clip = {
+        ...rawClip,
+        transform: applyMotionToTransform(rawClip.transform, m, rawClip.kind === 'subtitle'),
+      };
+    }
 
     if (clip.kind === 'video' || clip.kind === 'image') {
       const source =

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo } from 'react';
 import * as LucideIcons from 'lucide-react';
 import {
   AlignCenter,
+  Sparkles,
   AlignLeft,
   AlignRight,
   ChevronLeft,
@@ -59,6 +60,9 @@ import {
 } from '../lib/presets';
 import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore, type InspectorTab } from '../store/uiStore';
+import { MotionPanel } from './MotionPanel';
+import { FONT_LIBRARY } from '../lib/fonts';
+import { TEXT_EFFECTS } from '../lib/textEffects';
 import { useT } from '../i18n';
 
 export interface InspectorPanelProps {
@@ -72,14 +76,7 @@ function getLucideIcon(name: string): LucideIconComponent {
   return map[name] ?? LucideIcons.Layers;
 }
 
-const FONT_FAMILIES = [
-  { label: 'Inter (Modern Sans)', value: 'Inter, system-ui, sans-serif' },
-  { label: 'Montserrat (Bold Studio)', value: 'Montserrat, Inter, sans-serif' },
-  { label: 'Impact (Viral Pop)', value: 'Impact, Montserrat, sans-serif' },
-  { label: 'Georgia (Cinema Serif)', value: 'Georgia, Times New Roman, serif' },
-  { label: 'JetBrains Mono (Code/Story)', value: 'JetBrains Mono, monospace' },
-  { label: 'Arial (Broadcast)', value: 'Arial, Helvetica, sans-serif' },
-];
+const FONT_FAMILIES = FONT_LIBRARY;
 
 const BLEND_MODES: Array<{ value: BlendMode; label: string }> = [
   { value: 'source-over', label: 'Normal' },
@@ -193,6 +190,9 @@ const LOCAL_STRINGS: Record<string, Record<Lang, string>> = {
   tabColor: { pt: 'Cor', en: 'Color', es: 'Color' },
   tabMask: { pt: 'Máscara', en: 'Mask', es: 'Máscara' },
   tabVfx: { pt: 'VFX', en: 'VFX', es: 'VFX' },
+  tabMotion: { pt: 'Animar', en: 'Animate', es: 'Animar' },
+  fontEffects: { pt: 'Efeitos de Fonte', en: 'Font Effects', es: 'Efectos de Fuente' },
+  effectColor: { pt: 'Cor do efeito', en: 'Effect color', es: 'Color del efecto' },
   tabStyle: { pt: 'Estilo', en: 'Style', es: 'Estilo' },
   tabAudio: { pt: 'Áudio', en: 'Audio', es: 'Audio' },
   tabSpeed: { pt: 'Veloc.', en: 'Speed', es: 'Veloc.' },
@@ -395,6 +395,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
     const list: Array<{ id: InspectorTab; label: string; icon: LucideIconComponent }> = [];
     if (isVisual) {
       list.push({ id: 'transform', label: tl('tabTransform'), icon: Move });
+      list.push({ id: 'motion', label: tl('tabMotion'), icon: Sparkles });
     }
     if (hasStyleEditor) {
       list.push({ id: 'text', label: tl('tabStyle'), icon: Type });
@@ -1086,6 +1087,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
         )}
 
         {/* ===================== COLOR GRADING ===================== */}
+        {effectiveTab === 'motion' && isVisual && <MotionPanel clip={clip} />}
+
         {effectiveTab === 'color' && isVisual && (
           <div className="prop-group">
             <div className="prop-group-title">
@@ -1844,8 +1847,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                       value={clip.textStyle.fontFamily}
                       onChange={(e) => updateClipText(clip.id, { fontFamily: e.target.value })}
                     >
+                      {!FONT_FAMILIES.some((ff) => ff.value === clip.textStyle?.fontFamily) && (
+                        <option value={clip.textStyle.fontFamily}>
+                          {clip.textStyle.fontFamily.split(',')[0].replace(/'/g, '')}
+                        </option>
+                      )}
                       {FONT_FAMILIES.map((ff) => (
-                        <option key={ff.value} value={ff.value}>
+                        <option key={ff.value} value={ff.value} style={{ fontFamily: ff.value }}>
                           {ff.label}
                         </option>
                       ))}
@@ -1890,6 +1898,46 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                         <IconAl size={13} />
                       </button>
                     ))}
+                  </div>
+                </div>
+
+                {/* Font effects */}
+                <div className="prop-group">
+                  <div className="prop-group-title">
+                    <span>{tl('fontEffects')}</span>
+                    {clip.textStyle.effect && clip.textStyle.effect !== 'none' && (
+                      <input
+                        type="color"
+                        title={tl('effectColor')}
+                        value={clip.textStyle.effectColor || '#22d3ee'}
+                        onChange={(e) => updateClipText(clip.id, { effectColor: e.target.value })}
+                        style={{ width: 34, height: 22, borderRadius: 6, border: '1px solid var(--border)', background: 'transparent' }}
+                      />
+                    )}
+                  </div>
+                  <div className="font-fx-grid">
+                    {TEXT_EFFECTS.map((fx) => {
+                      const active = (clip.textStyle?.effect || 'none') === fx.id;
+                      return (
+                        <button
+                          key={fx.id}
+                          type="button"
+                          className={`font-fx-chip ${active ? 'active' : ''}`}
+                          title={fx.name[lang]}
+                          onClick={() =>
+                            updateClipText(clip.id, { effect: fx.id, effectColor: fx.id === 'none' ? undefined : fx.color })
+                          }
+                        >
+                          <span className="font-fx-sample" style={{ ...(fx.css as React.CSSProperties), fontFamily: clip.textStyle?.fontFamily }}>
+                            Aa
+                          </span>
+                          <span className="font-fx-name">
+                            {fx.name[lang]}
+                            {fx.premium && <span className="motion-pro">✦</span>}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
