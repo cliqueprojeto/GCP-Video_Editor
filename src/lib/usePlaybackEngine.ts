@@ -1046,7 +1046,9 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
                 });
               }
               const stuckFor = now - Math.max(stallProgressAt, lastClockMovement);
-              if (!advancing && stuckFor > 1500 && now - lastKickAt > 1500) {
+              // Data already buffered but no progress: stuck after 0.6s. Still buffering: give it 1.5s.
+              const patience = video.readyState >= 3 ? 600 : 1500;
+              if (!advancing && stuckFor > patience && now - lastKickAt > patience) {
                 lastKickAt = now;
                 forceAlignPrimary = true;
                 alignPrimary = true;
