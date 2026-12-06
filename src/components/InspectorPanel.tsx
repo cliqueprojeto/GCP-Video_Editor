@@ -3,6 +3,7 @@ import * as LucideIcons from 'lucide-react';
 import {
   AlignCenter,
   Sparkles,
+  Pipette,
   AlignLeft,
   AlignRight,
   ChevronLeft,
@@ -61,6 +62,7 @@ import {
 import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore, type InspectorTab } from '../store/uiStore';
 import { MotionPanel } from './MotionPanel';
+import { KeyPanel } from './KeyPanel';
 import { FONT_LIBRARY } from '../lib/fonts';
 import { TEXT_EFFECTS } from '../lib/textEffects';
 import { useT } from '../i18n';
@@ -191,6 +193,7 @@ const LOCAL_STRINGS: Record<string, Record<Lang, string>> = {
   tabMask: { pt: 'Máscara', en: 'Mask', es: 'Máscara' },
   tabVfx: { pt: 'VFX', en: 'VFX', es: 'VFX' },
   tabMotion: { pt: 'Animar', en: 'Animate', es: 'Animar' },
+  tabKey: { pt: 'Chroma', en: 'Chroma', es: 'Chroma' },
   fontEffects: { pt: 'Efeitos de Fonte', en: 'Font Effects', es: 'Efectos de Fuente' },
   effectColor: { pt: 'Cor do efeito', en: 'Effect color', es: 'Color del efecto' },
   tabStyle: { pt: 'Estilo', en: 'Style', es: 'Estilo' },
@@ -403,6 +406,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
     if (isVisual) {
       list.push({ id: 'color', label: tl('tabColor'), icon: Palette });
       list.push({ id: 'mask', label: tl('tabMask'), icon: Scissors });
+      if (clip && (clip.kind === 'video' || clip.kind === 'image')) {
+        list.push({ id: 'key', label: tl('tabKey'), icon: Pipette });
+      }
       list.push({ id: 'vfx', label: tl('tabVfx'), icon: Wand2 });
     }
     if (clip?.kind === 'effect') {
@@ -1088,6 +1094,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
 
         {/* ===================== COLOR GRADING ===================== */}
         {effectiveTab === 'motion' && isVisual && <MotionPanel clip={clip} />}
+
+        {effectiveTab === 'key' && (clip.kind === 'video' || clip.kind === 'image') && <KeyPanel clip={clip} />}
 
         {effectiveTab === 'color' && isVisual && (
           <div className="prop-group">

@@ -209,6 +209,21 @@ export interface TransformConfig {
   blendMode: BlendMode;
 }
 
+/** Chroma key / color-select background removal (see src/lib/chromaKey.ts). */
+export interface KeyConfig {
+  enabled: boolean;
+  /** chroma: green/blue screen · color: any picked color · luma-dark / luma-light: remove dark or light areas */
+  mode: 'chroma' | 'color' | 'luma-dark' | 'luma-light';
+  color: string;
+  similarity: number; // 0..100
+  smoothness: number; // 0..100
+  spill: number; // 0..100
+  /** What replaces the removed area. */
+  bgMode: 'transparent' | 'color' | 'blur';
+  bgColor: string;
+  invert?: boolean;
+}
+
 /** Animation bank selection (see src/lib/motion.ts). 'none' disables a slot. */
 export interface MotionConfig {
   in: string;
@@ -405,6 +420,8 @@ export interface TimelineClip {
   groupId?: string;
   /** Animation bank: entrance / exit / loop / movement path. */
   motion?: MotionConfig;
+  /** Chroma key / background replacement for video and image clips. */
+  key?: KeyConfig;
 }
 
 export interface TimelineTrack {

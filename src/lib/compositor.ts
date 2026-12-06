@@ -18,6 +18,7 @@ import type {
 import { computeClipGainEnvelope } from './audioEngine';
 import { drawPremiumVfx } from './vfxPremium';
 import { drawTextWithEffect } from './textEffects';
+import { renderKeyedSource } from './chromaKey';
 import { applyMotionToTransform, evaluateMotion, hasMotion } from './motion';
 
 export type MediaSource =
@@ -3206,7 +3207,8 @@ function drawVisualMediaClip(
     clip.transform.flipH ? -finalScale : finalScale,
     clip.transform.flipV ? -finalScale : finalScale
   );
-  lCtx.drawImage(source, -drawW / 2, -drawH / 2, drawW, drawH);
+  const keyed = clip.key?.enabled ? renderKeyedSource(source as CanvasImageSource, drawW, drawH, clip.key) : null;
+  lCtx.drawImage(keyed ?? source, -drawW / 2, -drawH / 2, drawW, drawH);
   lCtx.restore();
 
   // Temperature, tint, vignette & film grain overlays

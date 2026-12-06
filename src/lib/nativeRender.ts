@@ -7,6 +7,7 @@
  * preview and streamed to FFmpeg (JPEG over raw IPC), which encodes with the verified GPU encoder
  * and mixes every audio clip natively (trim, speed, volume, pan, fades, EQ, noise reduction).
  */
+import { setChromaKeyQuality } from './chromaKey';
 import type { MediaAsset, ProjectData, TimelineClip } from '../types/editor';
 import { renderFrame, type MediaSource } from './compositor';
 
@@ -308,6 +309,7 @@ export async function renderWithFfmpeg(
       const ctx = canvas.getContext('2d', { alpha: false });
       if (!ctx) throw new Error('Canvas 2D indisponível para renderização.');
       const quality = opts.videoBitrateKbps > 12000 ? 0.95 : 0.92;
+      setChromaKeyQuality(Math.min(1920, canvas.width));
       const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
 
       let pending: Promise<unknown> | null = null;
@@ -338,10 +340,12 @@ export async function renderWithFfmpeg(
       if (pending) await pending;
     }
     onProgress({ stage: 'finalizing', progress: 0.995, frame: totalFrames, totalFrames });
+    setChromaKeyQuality(1280);
     const out = await invoke<string>('render_finish');
     onProgress({ stage: 'finalizing', progress: 1, frame: totalFrames, totalFrames });
     return out;
   } catch (err) {
+    setChromaKeyQuality(1280);
     await invoke('cancel_export').catch(() => {});
     throw err;
   } finally {

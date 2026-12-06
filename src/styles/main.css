@@ -2471,3 +2471,15 @@ input[type='range']::-webkit-slider-thumb {
 .font-fx-chip.active { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold); }
 .font-fx-sample { font-size: 22px; font-weight: 800; line-height: 1.05; }
 .font-fx-name { font-size: 9.5px; opacity: 0.85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.stage-canvas-wrap canvas.eyedropper-on { cursor: crosshair; outline: 2px dashed var(--gold); outline-offset: -2px; }
+
+/* Chroma key panel */
+.key-toggle { display: flex; align-items: center; gap: 8px; font-size: 12px; margin: 4px 0 8px; cursor: pointer; }
+.key-toggle input { accent-color: var(--gold); width: 16px; height: 16px; }
+.btn.key-auto { width: 100%; justify-content: center; margin-bottom: 10px; display: flex; gap: 6px; align-items: center; }
+.key-color-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.key-color-row input[type='color'] { width: 38px; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: transparent; }
+.key-swatch { width: 24px; height: 24px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.25); cursor: pointer; }
+.key-swatch.active { border-color: var(--gold); box-shadow: 0 0 0 2px rgba(245, 185, 66, 0.35); }
+.btn.key-pick { padding: 5px 9px; }
+.btn.key-pick.active { border-color: var(--gold); color: var(--gold); }
