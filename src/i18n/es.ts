@@ -462,6 +462,7 @@ export const es: TranslationDict = {
   'timeline.stop': 'Detener',
   'timeline.stepBack': 'Retroceder 1 fotograma',
   'timeline.stepForward': 'Avanzar 1 fotograma',
+  'timeline.scrubHint': 'Arrastra para mover el cabezal fotograma a fotograma. Mantén Shift para ajuste fino (8× más preciso).',
   'timeline.split': 'Cortar en el cabezal',
   'timeline.duplicate': 'Duplicar clip',
   'timeline.delete': 'Eliminar clip',

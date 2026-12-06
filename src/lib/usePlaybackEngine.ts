@@ -17,6 +17,7 @@ import {
 } from './hardwareTuning';
 import { setChromaKeyQuality } from './chromaKey';
 import { isAndroid, isTauri } from './platform';
+import { FRAME_SEEK_EPSILON } from './frameGrid';
 
 type MediaEl = HTMLVideoElement | HTMLImageElement | HTMLAudioElement;
 
@@ -165,7 +166,8 @@ function mediaTimeFor(clip: TimelineClip, t: number): number {
 }
 
 function seekTarget(element: HTMLMediaElement, clip: TimelineClip, time: number, mobile: boolean): number {
-  const target = mediaTimeFor(clip, time);
+  // Land inside the requested frame, never on the edge of the previous one.
+  const target = mediaTimeFor(clip, time) + (clip.reversed || clip.frozen ? 0 : FRAME_SEEK_EPSILON);
   const duration = element.duration;
   return Number.isFinite(duration) && duration > 0
     ? Math.min(target, Math.max(0, duration - (mobile ? 0.03 : 0.001)))

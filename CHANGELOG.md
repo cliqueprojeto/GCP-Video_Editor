@@ -10,6 +10,11 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 - A reprodução segue de um vídeo para o próximo na linha do tempo, mesmo quando são arquivos diferentes. Antes, a prévia podia parar em tela preta no início do clipe seguinte e só continuava depois de pausar e dar play de novo.
 - O próximo vídeo é preparado antes do corte e já começa a tocar ao chegar nele, também no Linux (WebKitGTK/GStreamer).
 - Se um vídeo demorar para entregar o primeiro quadro, a prévia o reinicia sozinha e a agulha não congela.
+- A agulha da linha do tempo para sempre em um quadro exato do projeto, ao arrastar, clicar ou avançar quadro a quadro (← / →), sem acumular desvio.
+- Segure **Shift** enquanto arrasta a agulha para o ajuste fino: o movimento fica 8 vezes mais lento e preciso.
+- O zoom da linha do tempo vai até o nível de quadro (até 1600 px por segundo). A régua mostra minutos, segundos e quadros, com uma marca por quadro quando há espaço.
+- Durante o arraste, a agulha mostra o timecode e o número do quadro.
+- A prévia exibe exatamente o quadro indicado pela agulha, sem cair no quadro anterior por arredondamento de tempo do arquivo.
 
 ## [1.7.2] — 2026-12-06
 

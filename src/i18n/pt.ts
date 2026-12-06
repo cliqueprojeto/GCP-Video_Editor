@@ -460,6 +460,7 @@ export const pt = {
   'timeline.stop': 'Parar',
   'timeline.stepBack': 'Voltar 1 quadro',
   'timeline.stepForward': 'Avançar 1 quadro',
+  'timeline.scrubHint': 'Arraste para mover a agulha quadro a quadro. Segure Shift para ajuste fino (8× mais preciso).',
   'timeline.split': 'Cortar na agulha',
   'timeline.duplicate': 'Duplicar clipe',
   'timeline.delete': 'Excluir clipe',

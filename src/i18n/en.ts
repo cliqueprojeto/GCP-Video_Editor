@@ -462,6 +462,7 @@ export const en: TranslationDict = {
   'timeline.stop': 'Stop',
   'timeline.stepBack': 'Step back 1 frame',
   'timeline.stepForward': 'Step forward 1 frame',
+  'timeline.scrubHint': 'Drag to move the playhead frame by frame. Hold Shift for fine scrubbing (8× more precise).',
   'timeline.split': 'Split at playhead',
   'timeline.duplicate': 'Duplicate clip',
   'timeline.delete': 'Delete clip',

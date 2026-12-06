@@ -69,6 +69,7 @@ import type { AiTimelineAction } from '../ai/actions';
 import { autoTransformKeyframes, canEditVisualAt, clipTime, evaluateTransform, frameTolerance, rebaseClipKeyframes, TRANSFORM_FIELDS, transformValues } from '../lib/keyframes';
 import { DEFAULT_MOTION } from '../lib/motion';
 import { DEFAULT_KEY } from '../lib/chromaKey';
+import { MAX_ZOOM, MIN_ZOOM, snapToFrame } from '../lib/frameGrid';
 
 const SETTINGS_KEY = 'gcp_video_editor_settings_v1';
 const PROJECT_KEY = 'gcp_video_editor_autosave_v1';
@@ -1217,8 +1218,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
     stepFrames: (frames) => {
       const { project, playhead } = get();
-      const dt = frames / (project.fps || 30);
-      set({ playhead: Math.max(0, playhead + dt), playing: false });
+      const fps = project.fps || 30;
+      // Step on the project's frame grid (no drift after many presses).
+      const frame = Math.max(0, Math.round(playhead * fps) + frames);
+      set({ playhead: snapToFrame(frame / fps, fps), playing: false });
     },
 
     setPlaying: (playing) => set({ playing }),
@@ -1230,7 +1233,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
         const restart = end > 0 && s.playhead >= end - 0.05;
         return { playing: end > 0, playhead: restart ? (s.project.inPoint ?? 0) : s.playhead };
       }),
-    setZoom: (pxPerSec) => set({ zoomPxPerSec: Math.max(16, Math.min(260, pxPerSec)) }),
+    setZoom: (pxPerSec) => set({ zoomPxPerSec: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, pxPerSec)) }),
     toggleSnap: () => set((s) => ({ snapEnabled: !s.snapEnabled })),
     toggleMagneticGaps: () => set((s) => ({ magneticGaps: !s.magneticGaps })),
     closeTrackGaps: (trackId) => {

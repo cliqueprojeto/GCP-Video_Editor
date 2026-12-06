@@ -205,7 +205,7 @@ Qualquer vídeo, áudio, imagem ou projeto `.gcpvid` passado por linha de comand
 
 | Versão | Plataforma | Destaques |
 |---|---|---|
-| **1.7.3** (06/12/2026) | Linux · Android · Windows · macOS | Reprodução contínua entre vídeos diferentes na linha do tempo, sem parar em tela preta no corte. [Notas da versão](docs/release-notes/v1.7.3.md) |
+| **1.7.3** (06/12/2026) | Linux · Android · Windows · macOS | Reprodução contínua entre vídeos diferentes, agulha precisa quadro a quadro com ajuste fino (Shift), zoom até o nível de quadro e prévia exibindo o quadro exato. [Notas da versão](docs/release-notes/v1.7.3.md) |
 | **1.7.2** (06/12/2026) | Linux · Android · Windows · macOS | Auto-Keyframe para conteúdos, máscaras em textos e animações da biblioteca aplicadas à máscara. [Notas da versão](docs/release-notes/v1.7.2.md) |
 | **1.7.1** (06/12/2026) | Linux · Android · Windows · macOS | Prévia seguindo a agulha no desktop, decodificador reaproveitado nos cortes e preparação de mídia em fila. [Notas da versão](docs/release-notes/v1.7.1.md) |
 | **1.7.0** (06/12/2026) | 💻 Linux · 📱 Android · 🪟 Windows · 🍎 macOS | **Edição fluida, sincronização A/V e multitrilha:** **sincronização automática de áudio e vídeo** (botão direito ou *Sincronizar A/V*), **múltiplas trilhas de vídeo** com arraste vertical entre trilhas, cortes sem travada com efeitos e transições (clipes divididos continuam no mesmo decodificador e leitores são reaproveitados), **mídia preparada ao importar** com janela de progresso, agulha em tempo real, **ajuste automático por RAM/CPU/GPU**, painéis redimensionáveis fluidos, **biblioteca em grade ou lista**, `Ctrl`/`Alt` + rolagem na linha do tempo e barra de rolagem horizontal maior. |
