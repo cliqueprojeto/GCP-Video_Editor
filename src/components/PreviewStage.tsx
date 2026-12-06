@@ -305,7 +305,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
                 </option>
               ))}
             </select>
-            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{project.fps} FPS</span>
+            <span className="pv-fps" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{project.fps} FPS</span>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -315,7 +315,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
               title={t('draw.toggle')}
               disabled={detached}
             >
-              <Pencil size={13} /> {t('draw.title')}
+              <Pencil size={13} /> <span className="pv-label">{t('draw.title')}</span>
             </button>
             <button
               className="icon-btn"
@@ -463,7 +463,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
           </button>
         </div>
 
-        <div className="hide-sm" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+        <div className="hide-sm pv-clipcount" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
           {project.clips.length} {t('timeline.clipsCount')}
         </div>
       </div>

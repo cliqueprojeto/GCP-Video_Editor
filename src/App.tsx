@@ -171,6 +171,17 @@ export const App: React.FC = () => {
       const ui = useUiStore.getState();
       if (ui.settingsOpen) return;
 
+      // Ctrl+G groups the multi-selection, Ctrl+Shift+G ungroups the selected clip.
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          if (state.ungroupClips()) toast(t('ctx.ungrouped'), 'ok');
+        } else if (state.groupClips()) {
+          toast(t('ctx.grouped'), 'ok');
+        }
+        return;
+      }
+
       const action = matchShortcut(e, state.settings.shortcuts);
       if (!action) return;
       e.preventDefault();

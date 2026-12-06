@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bell,
   Cpu,
@@ -16,6 +16,7 @@ import {
   Sun,
   Undo2,
   Wand2,
+  MoreVertical,
 } from 'lucide-react';
 import { Logo } from './Logo';
 import { useEditorStore } from '../store/editorStore';
@@ -50,6 +51,124 @@ export const Topbar: React.FC = () => {
   const toggleLightDark = () => {
     setTheme(currentScheme === 'dark' ? 'imovie-clean' : 'midnight-studio');
   };
+
+  const isMobile = useUiStore((s) => s.isMobile);
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = () => setMenuOpen(false);
+    window.addEventListener('resize', close);
+    return () => window.removeEventListener('resize', close);
+  }, [menuOpen]);
+
+  if (isMobile) {
+    const run = (fn: () => void) => () => {
+      setMenuOpen(false);
+      fn();
+    };
+    return (
+      <header className="topbar topbar-compact">
+        <Logo size={26} />
+        <input
+          className="project-name-input"
+          value={project.name}
+          onChange={(e) => setProjectName(e.target.value)}
+          aria-label={t('topbar.projectName')}
+          title={t('topbar.projectName')}
+        />
+        <div className="topbar-compact-actions">
+          <button className="icon-btn" disabled={pastLen === 0} onClick={undo} title={t('topbar.undo')} aria-label={t('topbar.undo')}>
+            <Undo2 size={16} />
+          </button>
+          <button className="icon-btn" disabled={futureLen === 0} onClick={redo} title={t('topbar.redo')} aria-label={t('topbar.redo')}>
+            <Redo2 size={16} />
+          </button>
+          <button className="icon-btn ai-glow" onClick={() => openModal('ai', true)} title={t('topbar.aiStudio')} aria-label={t('topbar.aiStudio')}>
+            <BrainCircuit size={16} color="var(--gold)" />
+          </button>
+          <button className="icon-btn primary-icon" onClick={() => openModal('export', true)} title={t('topbar.export')} aria-label={t('topbar.export')}>
+            <Download size={16} />
+          </button>
+          <button
+            className={`icon-btn ${menuOpen ? 'active' : ''}`}
+            onClick={() => setMenuOpen((v) => !v)}
+            title={t('topbar.more')}
+            aria-label={t('topbar.more')}
+            aria-expanded={menuOpen}
+          >
+            <MoreVertical size={16} />
+            {updateRelease && <span className="badge-dot" />}
+          </button>
+        </div>
+
+        {menuOpen && (
+          <>
+            <div className="topbar-menu-scrim" onClick={() => setMenuOpen(false)} />
+            <div className="topbar-menu" role="menu">
+              <div className="segmented" style={{ width: '100%' }} aria-label={t('topbar.workspaceMode')}>
+                <button className={settings.mode === 'simple' ? 'active' : ''} style={{ flex: 1 }} onClick={run(() => setMode('simple'))}>
+                  <Wand2 size={12} /> {t('topbar.simpleMode')}
+                </button>
+                <button className={settings.mode === 'pro' ? 'active' : ''} style={{ flex: 1 }} onClick={run(() => setMode('pro'))}>
+                  <Layers size={12} /> {t('topbar.proMode')}
+                </button>
+              </div>
+              <button className="topbar-menu-item" onClick={run(() => useUiStore.getState().setProjectsOpen(true))}>
+                <LayoutGrid size={15} /> {t('projects.button')}
+              </button>
+              <button
+                className="topbar-menu-item"
+                onClick={run(() => {
+                  newProject(project.aspectRatio);
+                  toast(t('toast.newProject'), 'ok');
+                })}
+              >
+                <Plus size={15} /> {t('topbar.newProject')}
+              </button>
+              <button
+                className="topbar-menu-item"
+                onClick={run(async () => {
+                  if (await openProjectFile()) toast(t('toast.projectLoaded'), 'ok');
+                })}
+              >
+                <FolderOpen size={15} /> {t('topbar.openProject')}
+              </button>
+              <button
+                className="topbar-menu-item"
+                onClick={run(async () => {
+                  if (await saveProjectFile()) toast(t('toast.projectSaved'), 'ok');
+                })}
+              >
+                <Save size={15} /> {t('topbar.saveProject')}
+              </button>
+              <div className="segmented lang-pill" style={{ width: '100%' }} aria-label={t('settings.language')}>
+                {(['pt', 'en', 'es'] as Lang[]).map((code) => (
+                  <button key={code} style={{ flex: 1 }} className={lang === code ? 'active' : ''} onClick={() => setLang(code, true)}>
+                    {code.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+              <button className="topbar-menu-item" onClick={run(toggleLightDark)}>
+                {currentScheme === 'dark' ? <Sun size={15} /> : <Moon size={15} />} {t('settings.themes')}
+              </button>
+              <button
+                className="topbar-menu-item"
+                onClick={run(() => {
+                  setSettingsTab(updateRelease ? 'updates' : 'general');
+                  openModal('settings', true);
+                })}
+              >
+                {updateRelease ? <Bell size={15} /> : <Settings size={15} />} {t('topbar.settings')}
+              </button>
+              <button className="topbar-menu-item heart" onClick={run(() => openModal('support', true))}>
+                <Heart size={15} fill="currentColor" /> {t('support.eyebrow')}
+              </button>
+            </div>
+          </>
+        )}
+      </header>
+    );
+  }
 
   return (
     <header className="topbar">

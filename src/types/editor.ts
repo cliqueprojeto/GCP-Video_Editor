@@ -345,6 +345,8 @@ export interface TimelineClip {
   shapeStyle?: ShapeStyleConfig;
   strokes?: DrawingStroke[];
   sfxId?: string;
+  /** Clips sharing a groupId move, delete and duplicate together. */
+  groupId?: string;
 }
 
 export interface TimelineTrack {

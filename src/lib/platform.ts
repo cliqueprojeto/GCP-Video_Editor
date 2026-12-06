@@ -31,6 +31,7 @@ export interface OpenedProjectResult {
 
 export interface GcpNativeBridge {
   setLightBars?: (light: boolean) => void;
+  setImmersive?: (on: boolean) => void;
   openUrl?: (url: string) => void;
   hasAllPermissions?: () => boolean;
   allGranted?: () => boolean;

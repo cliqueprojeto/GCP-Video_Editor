@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Film,
   Flame,
@@ -31,7 +31,8 @@ export const MobileWorkspace: React.FC = () => {
   const setMobileSheetOpen = useUiStore((s) => s.setMobileSheetOpen);
   const openModal = useUiStore((s) => s.openModal);
   const splitAtPlayhead = useEditorStore((s) => s.splitAtPlayhead);
-  const [drawerMode, setDrawerMode] = useState<'assets' | 'inspector'>('assets');
+  const drawerMode = useUiStore((s) => s.mobileDrawerMode);
+  const setDrawerMode = useUiStore((s) => s.setMobileDrawerMode);
 
   const openAssetDrawer = (tab: AssetTab) => {
     setAssetTab(tab);
@@ -136,7 +137,7 @@ export const MobileWorkspace: React.FC = () => {
         </button>
         <button className="mobile-nav-btn" onClick={() => splitAtPlayhead()}>
           <Scissors size={17} color="var(--gold)" />
-          <span>{t('timeline.split')}</span>
+          <span>{t('mobile.split')}</span>
         </button>
         <button
           className={`mobile-nav-btn ${mobileSheetOpen && drawerMode === 'inspector' ? 'active' : ''}`}

@@ -93,11 +93,19 @@ class MainActivity : TauriActivity() {
       isAppearanceLightNavigationBars = false
     }
 
+    // A interface nunca fica sob a barra de status, o entalhe (câmera) ou a barra de navegação:
+    // o conteúdo recebe o recuo nativo das áreas do sistema, que ficam pintadas com a cor do app.
     val root = findViewById<View>(android.R.id.content)
-    ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+    root.setBackgroundColor(Color.parseColor("#0e101c"))
+    ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+      val bars = insets.getInsets(
+        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+      )
+      val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+      v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
       updateInsetsScript(insets)
       pushInsets()
-      insets
+      WindowInsetsCompat.CONSUMED
     }
 
     // Processa arquivos recebidos via "Abrir com" ou "Compartilhar" na abertura do app
@@ -138,12 +146,14 @@ class MainActivity : TauriActivity() {
     fun px(v: Int) = "${(v / d).toInt()}px"
     val kb = maxOf(0, ime.bottom - bars.bottom)
     val orient = orientationName()
+    // O recuo já é aplicado nativamente; o CSS recebe zero para não somar duas vezes.
     lastInsetsJs = "(function(r){var s=r.style;" +
-      "s.setProperty('--safe-t','${px(bars.top)}');" +
-      "s.setProperty('--safe-b','${px(bars.bottom)}');" +
-      "s.setProperty('--safe-l','${px(bars.left)}');" +
-      "s.setProperty('--safe-r','${px(bars.right)}');" +
-      "s.setProperty('--kb','${px(kb)}');" +
+      "s.setProperty('--safe-t','0px');" +
+      "s.setProperty('--safe-b','0px');" +
+      "s.setProperty('--safe-l','0px');" +
+      "s.setProperty('--safe-r','0px');" +
+      "s.setProperty('--sys-t','${px(bars.top)}');" +
+      "s.setProperty('--kb','0px');" +
       "s.setProperty('--orientation','$orient');" +
       "r.classList.toggle('kb-open',${kb > 0});" +
       "r.classList.toggle('orientation-landscape',${orient == "landscape"});" +
@@ -169,6 +179,22 @@ class MainActivity : TauriActivity() {
           val c = WindowCompat.getInsetsController(window, window.decorView)
           c.isAppearanceLightStatusBars = light
           c.isAppearanceLightNavigationBars = light
+        }
+      }
+
+      /** Tela cheia imersiva (prévia em tela cheia): esconde barras de status e navegação. */
+      @JavascriptInterface
+      fun setImmersive(on: Boolean) {
+        runOnUiThread {
+          val c = WindowCompat.getInsetsController(window, window.decorView)
+          if (on) {
+            c.systemBarsBehavior =
+              androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            c.hide(WindowInsetsCompat.Type.systemBars())
+          } else {
+            c.show(WindowInsetsCompat.Type.systemBars())
+          }
+          ViewCompat.requestApplyInsets(findViewById<View>(android.R.id.content))
         }
       }
 

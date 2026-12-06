@@ -81,6 +81,7 @@ export const SettingsModal: React.FC = () => {
   const { t, lang } = useT();
   const open = useUiStore((s) => s.settingsOpen);
   const activeTab = useUiStore((s) => s.settingsTab);
+  const isMobile = useUiStore((s) => s.isMobile);
   const setActiveTab = useUiStore((s) => s.setSettingsTab);
   const close = () => useUiStore.getState().openModal('settings', false);
 
@@ -293,8 +294,6 @@ export const SettingsModal: React.FC = () => {
   const availableEncoders = Array.from(
     new Set(['auto', ...hardwareDetected.gpuEncoders, 'libx264', 'libx265']),
   );
-
-  const isMobile = useUiStore((s) => s.isMobile);
 
   return (
     <div className="modal-backdrop" onClick={close}>

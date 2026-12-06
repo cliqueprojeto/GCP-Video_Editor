@@ -1,0 +1,202 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  ArrowRightToLine,
+  CheckSquare,
+  Copy,
+  FoldHorizontal,
+  Gauge,
+  Group,
+  Pause,
+  Repeat,
+  Scissors,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Trash2,
+  Ungroup,
+  Unlink,
+} from 'lucide-react';
+import { useEditorStore } from '../store/editorStore';
+import { toast, useUiStore } from '../store/uiStore';
+import { useT } from '../i18n';
+
+export interface ClipMenuState {
+  clipId: string;
+  x: number;
+  y: number;
+}
+
+/** Quick actions for a timeline clip (right click on desktop, long press on touch screens). */
+export const ClipContextMenu: React.FC<{ state: ClipMenuState; onClose: () => void }> = ({ state, onClose }) => {
+  const { t } = useT();
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState({ left: state.x, top: state.y });
+  const store = useEditorStore.getState();
+  const clip = useEditorStore((s) => s.project.clips.find((c) => c.id === state.clipId));
+  const selectedIds = useEditorStore((s) => s.selectedClipIds);
+  const playhead = useEditorStore((s) => s.playhead);
+
+  // Keep the menu inside the window (corners, small phones, landscape).
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const pad = 8;
+    let left = state.x;
+    let top = state.y;
+    if (left + r.width > window.innerWidth - pad) left = Math.max(pad, window.innerWidth - r.width - pad);
+    if (top + r.height > window.innerHeight - pad) top = Math.max(pad, window.innerHeight - r.height - pad);
+    setPos({ left, top });
+  }, [state.x, state.y]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onClose);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onClose);
+    };
+  }, [onClose]);
+
+  if (!clip) return null;
+
+  const run = (fn: () => void) => () => {
+    fn();
+    onClose();
+  };
+  const isMedia = clip.kind === 'video' || clip.kind === 'image';
+  const hasAudio = clip.kind === 'video';
+  const inSelection = selectedIds.includes(clip.id);
+  const canGroup = (selectedIds.length >= 2 && inSelection) || false;
+  const overPlayhead = playhead > clip.start + 0.06 && playhead < clip.start + clip.duration - 0.06;
+
+  const items: Array<{ icon: React.ReactNode; label: string; onClick: () => void; danger?: boolean; disabled?: boolean } | 'sep'> = [
+    {
+      icon: <Scissors size={14} color="var(--gold)" />,
+      label: t('ctx.split'),
+      disabled: !overPlayhead,
+      onClick: run(() => {
+        store.splitClipAt(clip.id, playhead);
+        toast(t('toast.clipSplit'), 'ok');
+      }),
+    },
+    { icon: <Copy size={14} />, label: t('ctx.duplicate'), onClick: run(() => store.duplicateClip(clip.id)) },
+    {
+      icon: <ArrowRightToLine size={14} />,
+      label: t('ctx.moveToPlayhead'),
+      onClick: run(() => {
+        store.pushHistory();
+        store.moveClip(clip.id, playhead);
+      }),
+    },
+    'sep',
+    {
+      icon: inSelection ? <CheckSquare size={14} color="var(--accent)" /> : <Square size={14} />,
+      label: inSelection ? t('ctx.unselect') : t('ctx.addToSelection'),
+      onClick: run(() => store.toggleClipSelection(clip.id)),
+    },
+    {
+      icon: <Group size={14} />,
+      label: canGroup ? t('ctx.groupN', { n: selectedIds.length }) : t('ctx.group'),
+      disabled: !canGroup,
+      onClick: run(() => {
+        if (store.groupClips()) toast(t('ctx.grouped'), 'ok');
+      }),
+    },
+    {
+      icon: <Ungroup size={14} />,
+      label: t('ctx.ungroup'),
+      disabled: !clip.groupId,
+      onClick: run(() => {
+        if (store.ungroupClips(clip.id)) toast(t('ctx.ungrouped'), 'ok');
+      }),
+    },
+    'sep',
+    ...(isMedia
+      ? ([
+          {
+            icon: <Gauge size={14} />,
+            label: clip.speed === 2 ? t('ctx.speedNormal') : t('ctx.speed2x'),
+            onClick: run(() => store.updateClip(clip.id, { speed: clip.speed === 2 ? 1 : 2 }, true)),
+          },
+          { icon: <Repeat size={14} />, label: t('ctx.reverse'), onClick: run(() => store.reverseClip(clip.id)) },
+          { icon: <Pause size={14} />, label: t('ctx.freeze'), onClick: run(() => store.freezeFrameAtPlayhead(clip.id)) },
+        ] as const)
+      : []),
+    ...(hasAudio
+      ? ([{ icon: <Unlink size={14} />, label: t('ctx.detachAudio'), onClick: run(() => store.detachAudio(clip.id)) }] as const)
+      : []),
+    {
+      icon: <Sparkles size={14} color="var(--gold)" />,
+      label: t('ctx.animate'),
+      onClick: run(() => {
+        store.selectClip(clip.id);
+        const ui = useUiStore.getState();
+        ui.setInspectorTab('motion');
+        if (ui.isMobile) {
+          ui.setMobileDrawerMode('inspector');
+          ui.setMobileSheetOpen(true);
+        }
+      }),
+    },
+    {
+      icon: <SlidersHorizontal size={14} />,
+      label: t('ctx.properties'),
+      onClick: run(() => {
+        store.selectClip(clip.id);
+        const ui = useUiStore.getState();
+        if (ui.isMobile) {
+          ui.setMobileDrawerMode('inspector');
+          ui.setMobileSheetOpen(true);
+        }
+      }),
+    },
+    'sep',
+    {
+      icon: <FoldHorizontal size={14} />,
+      label: t('ctx.rippleDelete'),
+      onClick: run(() => store.rippleDeleteClip(clip.id)),
+    },
+    {
+      icon: <Trash2 size={14} />,
+      label: clip.groupId || inSelection ? t('ctx.deleteGroup') : t('ctx.delete'),
+      danger: true,
+      onClick: run(() => store.deleteClip(clip.id)),
+    },
+  ];
+
+  return (
+    <>
+      <div
+        className="ctx-scrim"
+        onPointerDown={onClose}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+      />
+      <div ref={ref} className="ctx-menu" role="menu" style={{ left: pos.left, top: pos.top }}>
+        <div className="ctx-title" title={clip.name}>
+          {clip.name}
+        </div>
+        {items.map((it, i) =>
+          it === 'sep' ? (
+            <div key={`s${i}`} className="ctx-sep" />
+          ) : (
+            <button
+              key={it.label}
+              role="menuitem"
+              className={`ctx-item ${it.danger ? 'danger' : ''}`}
+              disabled={it.disabled}
+              onClick={it.onClick}
+            >
+              {it.icon}
+              <span>{it.label}</span>
+            </button>
+          ),
+        )}
+      </div>
+    </>
+  );
+};
