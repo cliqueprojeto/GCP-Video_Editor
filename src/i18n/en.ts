@@ -316,6 +316,10 @@ export const en: TranslationDict = {
   'vfx.catLight': 'Light & Glow',
   'vfx.catWeather': 'Weather & Particles',
   'vfx.catStylize': 'Stylize',
+  'vfx.catFire': 'Fire & Explosions',
+  'vfx.catTech': 'Tech & Hacker',
+  'vfx.catParty': 'Party & Celebration',
+  'vfx.catPremium': 'Premium ✦',
 
   // Masks
   'masks.title': 'Masks & Crops',

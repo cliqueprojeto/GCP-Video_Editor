@@ -314,6 +314,10 @@ export const pt = {
   'vfx.catLight': 'Luz & Brilho',
   'vfx.catWeather': 'Clima & Partículas',
   'vfx.catStylize': 'Estilização',
+  'vfx.catFire': 'Fogo & Explosões',
+  'vfx.catTech': 'Tech & Hacker',
+  'vfx.catParty': 'Festa & Celebração',
+  'vfx.catPremium': 'Premium ✦',
 
   // Máscaras
   'masks.title': 'Máscaras e Recortes',

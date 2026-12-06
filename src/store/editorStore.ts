@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type {
+  VfxType,
   AppSettings,
   AspectRatioId,
   AudioDspConfig,
@@ -509,6 +510,8 @@ export interface EditorState {
   addStickerClip: (emoji: string, atTime?: number) => string;
   addIconClip: (iconName: string, style?: Partial<IconStyleConfig>, atTime?: number) => string;
   addShapeClip: (shape: ShapeKind, style?: Partial<ShapeStyleConfig>, atTime?: number) => string;
+  /** Adds an effect (adjustment) layer that applies a VFX over everything below it. */
+  addEffectClip: (vfx: VfxType, name: string, intensity?: number, speed?: number, atTime?: number) => string;
   addDrawingStroke: (stroke: DrawingStroke) => void;
   undoLastDrawingStroke: () => void;
   addSfxClip: (sfxId: string, name: string, atTime?: number) => Promise<string>;
@@ -1462,6 +1465,23 @@ export const useEditorStore = create<EditorState>((set, get) => {
       });
       commitProject((p) => ({ ...p, clips: [...p.clips, clip] }));
       set({ selectedClipId: clip.id });
+      return clip.id;
+    },
+
+    addEffectClip: (vfx, name, intensity = 75, speed = 1, atTime) => {
+      const { project, playhead } = get();
+      get().pushHistory();
+      const trackId = findTrackByKind(project, 'overlay');
+      const clip = createBaseClip({
+        trackId,
+        kind: 'effect',
+        name,
+        start: Math.max(0, atTime ?? playhead),
+        duration: 4,
+      });
+      clip.vfx = { ...clip.vfx, type: vfx, intensity, speed };
+      commitProject((p) => ({ ...p, clips: [...p.clips, clip] }));
+      set({ selectedClipId: clip.id, selectedClipIds: [] });
       return clip.id;
     },
 

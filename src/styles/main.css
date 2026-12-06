@@ -2368,3 +2368,33 @@ input[type='range']::-webkit-slider-thumb {
     font-size: 13.5px;
   }
 }
+
+/* Premium procedural VFX thumbnails */
+.premium-vfx-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.fx-badge.fx-premium {
+  left: 5px;
+  right: auto;
+  color: #fde68a;
+  background: linear-gradient(135deg, rgba(180, 83, 9, 0.9), rgba(234, 88, 12, 0.9));
+  letter-spacing: 0.06em;
+}
+.tl-clip.kind-effect {
+  background: linear-gradient(135deg, rgba(234, 88, 12, 0.85), rgba(147, 51, 234, 0.85));
+}
+.vfx-layer-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-dim, #9aa3b8);
+  margin: 0 0 10px;
+  cursor: pointer;
+  user-select: none;
+}
+.vfx-layer-toggle input { accent-color: var(--gold); width: 15px; height: 15px; }

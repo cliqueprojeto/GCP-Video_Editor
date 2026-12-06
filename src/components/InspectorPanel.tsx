@@ -209,6 +209,7 @@ const LOCAL_STRINGS: Record<string, Record<Lang, string>> = {
   kindIcon: { pt: 'Ícone', en: 'Icon', es: 'Ícono' },
   kindShape: { pt: 'Forma', en: 'Shape', es: 'Forma' },
   kindDrawing: { pt: 'Desenho', en: 'Drawing', es: 'Dibujo' },
+  kindEffect: { pt: 'Camada de Efeito', en: 'Effect Layer', es: 'Capa de Efecto' },
   focusMasksTitle: { pt: 'Máscaras de Foco & Destaque', en: 'Focus & Spotlight Masks', es: 'Máscaras de Enfoque' },
   focusBadge: { pt: 'FOCO', en: 'FOCUS', es: 'FOCO' },
   classicMasksTitle: { pt: 'Máscaras Clássicas', en: 'Classic Masks', es: 'Máscaras Clásicas' },
@@ -380,8 +381,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
   );
 
   const isVisual = Boolean(
-    clip && !['audio', 'voiceover', 'sfx'].includes(clip.kind),
+    clip && !['audio', 'voiceover', 'sfx', 'effect'].includes(clip.kind),
   );
+  const isEffect = clip?.kind === 'effect';
   const hasAudio = Boolean(
     clip && ['video', 'audio', 'voiceover', 'sfx'].includes(clip.kind),
   );
@@ -400,6 +402,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
     if (isVisual) {
       list.push({ id: 'color', label: tl('tabColor'), icon: Palette });
       list.push({ id: 'mask', label: tl('tabMask'), icon: Scissors });
+      list.push({ id: 'vfx', label: tl('tabVfx'), icon: Wand2 });
+    }
+    if (clip?.kind === 'effect') {
       list.push({ id: 'vfx', label: tl('tabVfx'), icon: Wand2 });
     }
     if (hasAudio) {
@@ -551,6 +556,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
     icon: tl('kindIcon'),
     shape: tl('kindShape'),
     drawing: tl('kindDrawing'),
+    effect: tl('kindEffect'),
   };
 
   const colorFields: Array<{
@@ -1677,7 +1683,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
         })()}
 
         {/* ===================== VFX & TRANSITIONS ===================== */}
-        {effectiveTab === 'vfx' && isVisual && (
+        {effectiveTab === 'vfx' && (isVisual || isEffect) && (
           <>
             <div className="prop-group">
               <div className="prop-group-title">

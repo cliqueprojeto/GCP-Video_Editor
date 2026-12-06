@@ -16,6 +16,7 @@ import type {
   VfxConfig,
 } from '../types/editor';
 import { computeClipGainEnvelope } from './audioEngine';
+import { drawPremiumVfx } from './vfxPremium';
 
 export type MediaSource =
   | HTMLVideoElement
@@ -1199,6 +1200,7 @@ function applyPostVfxToLayer(
     }
 
     default:
+      drawPremiumVfx(ctx, layerCanvas, activeType, inten, t);
       break;
   }
 }
@@ -3115,9 +3117,37 @@ function getClipKindRank(kind: TimelineClip['kind']): number {
       return 4;
     case 'subtitle':
       return 5;
+    case 'effect':
+      return 6;
     default:
       return -1;
   }
+}
+
+/**
+ * Effect (adjustment) layer: runs the clip's VFX over everything already composited.
+ * Short automatic fade in/out so the effect never pops.
+ */
+function drawEffectLayer(ctx: CanvasRenderingContext2D, clip: TimelineClip, localTime: number): void {
+  if (!clip.vfx || clip.vfx.type === 'none') return;
+  const fadeIn = Math.min(0.4, clip.duration / 4);
+  const fadeOut = Math.min(0.4, clip.duration / 4);
+  let k = clamp(clip.transform?.opacity ?? 1, 0, 1);
+  if (fadeIn > 0 && localTime < fadeIn) k *= localTime / fadeIn;
+  if (fadeOut > 0 && localTime > clip.duration - fadeOut) k *= Math.max(0, (clip.duration - localTime) / fadeOut);
+  if (k <= 0.01) return;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.filter = 'none';
+  applyPostVfxToLayer(
+    ctx,
+    ctx.canvas as HTMLCanvasElement,
+    { ...clip.vfx, intensity: (clip.vfx.intensity || 0) * k },
+    localTime,
+  );
+  ctx.restore();
 }
 
 /**
@@ -3195,6 +3225,8 @@ export function renderFrame(
       drawIconOverlay(ctx, clip, localTime, w, h);
     } else if (clip.kind === 'text' || clip.kind === 'subtitle') {
       drawTextOverlay(ctx, clip, localTime, w, h);
+    } else if (clip.kind === 'effect') {
+      drawEffectLayer(ctx, clip, localTime);
     }
   }
 

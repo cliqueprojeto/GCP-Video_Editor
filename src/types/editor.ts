@@ -1,3 +1,4 @@
+import type { PremiumVfxType } from '../lib/vfxPremium';
 export type Lang = 'pt' | 'en' | 'es';
 
 export type ThemeId =
@@ -28,7 +29,9 @@ export type ClipKind =
   | 'sticker'
   | 'icon'
   | 'shape'
-  | 'drawing';
+  | 'drawing'
+  /** Adjustment layer: applies its VFX to everything composited below it. */
+  | 'effect';
 
 export type BlendMode =
   | 'source-over'
@@ -109,7 +112,8 @@ export type VfxType =
   | 'snow'
   | 'rain'
   | 'bokeh'
-  | 'halftone';
+  | 'halftone'
+  | PremiumVfxType;
 
 export type TextAnimationType =
   | 'none'
