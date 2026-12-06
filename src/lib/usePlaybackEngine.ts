@@ -301,6 +301,9 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
     /** Set by the stall watchdog: the next sync re-seeks the primary decoder even within tolerance. */
     let forceAlignPrimary = false;
     let lastKickAt = 0;
+    /** Decoder time and moment of its last progress while the clock is stalled. */
+    let stallMediaTime = -1;
+    let stallProgressAt = 0;
     const playRequestedAt = new WeakMap<HTMLMediaElement, number>();
     let continuations = new Map<string, string>();
     let clipsById = new Map<string, TimelineClip>();
@@ -509,7 +512,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
               // WebKitGTK/GStreamer can sit on metadata only (no decoded frame) until a seek
               // prerolls the pipeline: without it the cut stays black and the clock waits forever.
               (!mobile && reader instanceof HTMLVideoElement && reader.readyState < 2 &&
-                now - (lastSeekAtRef.current.get(clip.id) ?? 0) > 700))) {
+                now - (lastSeekAtRef.current.get(clip.id) ?? 0) > 2000))) {
           reader.currentTime = start;
           lastSeekAtRef.current.set(clip.id, now);
           prewarmedRef.current.delete(clip.id);
@@ -724,6 +727,11 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           const target = seekTarget(el, entry.clip, t, mobile);
           if (ready && (isPlaying || Math.abs(el.currentTime - target) <= 0.001)) {
             out.set(clipId, el);
+          } else if (isPlaying && clipId !== lastVideo &&
+              now - (waitingSinceRef.current.get(clipId) ?? now) > 300) {
+            // A second layer (masked copy, picture in picture, effect over video) that is still
+            // decoding must not freeze every other layer: draw without it for now.
+            continue;
           } else if (!isPlaying && nativeFrames.get(clipId) === target && holdRef.current.has(clipId)) {
             out.set(clipId, holdRef.current.get(clipId)!);
           } else if (!el.error || !failedSources.has(el.getAttribute('data-src') ?? '')) {
@@ -960,6 +968,8 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
             lastVideo = primary?.id;
             lastVideoReader = reader;
             lastClockMovement = now;
+            stallProgressAt = now;
+            stallMediaTime = reader instanceof HTMLMediaElement ? reader.currentTime : -1;
             videoReady = false;
           }
 
@@ -995,31 +1005,44 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
                 next = Math.min(next, end);
               }
             }
-            if (next > t) lastClockMovement = now;
+            if (next > t) {
+              lastClockMovement = now;
+              stallProgressAt = now;
+              if (video instanceof HTMLMediaElement) stallMediaTime = video.currentTime;
+            }
             const stalledFor = now - lastClockMovement;
-            // Stall watchdog: a decoder that never presents the cut's first frame (paused,
-            // stuck in preroll or with frame callbacks suspended) is kicked instead of
-            // waiting for the user to press pause and play again.
-            if (stalledFor > 450 && now - lastKickAt > 900 && video instanceof HTMLMediaElement &&
-                !video.seeking && !video.error) {
-              lastKickAt = now;
-              forceAlignPrimary = true;
-              alignPrimary = true;
-              naturalCut = false;
-              videoReady = false;
-              if (video.paused) {
+            // Stall watchdog. A slow decoder that is still working (seeking, prerolling or
+            // advancing its time) is left alone: re-seeking it would only restart the work.
+            // Only a decoder that is truly stuck is kicked, instead of waiting for the user to
+            // press pause and play again.
+            if (stalledFor > 450 && video instanceof HTMLMediaElement && !video.seeking && !video.error) {
+              const advancing = Math.abs(video.currentTime - stallMediaTime) > 0.01;
+              if (advancing) {
+                stallMediaTime = video.currentTime;
+                stallProgressAt = now;
+                // Frames are decoding but their callbacks stopped: follow the decoder clock.
+                if (!video.paused && video.readyState >= 2 &&
+                    (fallbackAt === undefined || fallbackAt < lastClockMovement)) fallbackAt = now;
+              }
+              if (video.paused && now - (playRequestedAt.get(video) ?? 0) > 400) {
                 playRequestedAt.set(video, now);
                 video.play().catch(() => {
                   video.muted = true;
                   void video.play().catch(() => {});
                 });
               }
-              // Frame callbacks may be suspended for this element: follow its decoder clock.
-              if (!video.paused && video.readyState >= 2) fallbackAt = now;
+              const stuckFor = now - Math.max(stallProgressAt, lastClockMovement);
+              if (!advancing && stuckFor > 1500 && now - lastKickAt > 1500) {
+                lastKickAt = now;
+                forceAlignPrimary = true;
+                alignPrimary = true;
+                naturalCut = false;
+                videoReady = false;
+              }
             }
-            // Never freeze the timeline: after a long stall the clock follows the wall clock
-            // and the preview keeps the last good frame until the decoder catches up.
-            if (stalledFor > 2500 && elapsed > 0) {
+            // Never freeze the timeline: when the decoder makes no progress for a long time the
+            // clock follows the wall clock and the preview keeps the last good frame.
+            if (stalledFor > 3000 && now - stallProgressAt > 3000 && elapsed > 0) {
               next = Math.min(t + elapsed, primary.start + primary.duration);
               lastClockMovement = now;
             }

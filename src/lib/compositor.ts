@@ -50,6 +50,8 @@ export interface CanvasExportOptions {
   format?: 'webm' | 'mp4';
   startTime?: number;
   endTime?: number;
+  /** Positions every visible clip's own decoder for a frame (see loadFrameSources). */
+  prepareFrame?: (time: number) => Promise<void>;
 }
 
 export interface CanvasExportResult {
@@ -3904,7 +3906,8 @@ export async function exportCanvasVideo(
           currentTime >= c.start &&
           currentTime <= c.start + c.duration
       );
-      for (const vClip of activeVideos) {
+      if (options.prepareFrame) await options.prepareFrame(currentTime);
+      else for (const vClip of activeVideos) {
         const media =
           getMediaEntry(mediaMap, vClip.id) ?? getMediaEntry(mediaMap, vClip.assetId);
         if (typeof HTMLVideoElement !== 'undefined' && media instanceof HTMLVideoElement) {

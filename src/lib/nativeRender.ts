@@ -160,6 +160,97 @@ export async function seekVideoExact(video: HTMLVideoElement, target: number): P
   });
 }
 
+function loadVideoReader(src: string): Promise<HTMLVideoElement | null> {
+  return new Promise((resolve) => {
+    const vid = document.createElement('video');
+    vid.crossOrigin = 'anonymous';
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.preload = 'auto';
+    vid.width = 2;
+    vid.height = 2;
+    const timeout = window.setTimeout(() => resolve(vid.readyState >= 1 ? vid : null), 15000);
+    vid.onloadeddata = () => {
+      window.clearTimeout(timeout);
+      resolve(vid);
+    };
+    vid.onerror = () => {
+      window.clearTimeout(timeout);
+      vid.remove();
+      resolve(null);
+    };
+    vid.src = src;
+    host().appendChild(vid);
+    vid.load();
+  });
+}
+
+/**
+ * Per-frame media for export. Every visible video clip gets its own decoder positioned on its
+ * own frame: two layers of the same file at once (a masked copy over the original, picture in
+ * picture of the same take) no longer share one reader and one frame.
+ */
+export interface FrameSources {
+  map: Map<string, MediaSource>;
+  /** Positions the decoders of every clip visible at `time` and maps them by clip id. */
+  sync: (time: number) => Promise<void>;
+  dispose: () => void;
+}
+
+export async function loadFrameSources(project: ProjectData): Promise<FrameSources> {
+  const base = await loadVisualSources(project.assets);
+  const map = new Map(base.map);
+  const assets = new Map(project.assets.map((asset) => [asset.id, asset]));
+  const tracks = new Map(project.tracks.map((track) => [track.id, track]));
+  const extra = new Map<string, HTMLVideoElement[]>();
+  const created: HTMLVideoElement[] = [];
+  let clipKeys: string[] = [];
+  return {
+    map,
+    sync: async (time) => {
+      for (const id of clipKeys) map.delete(id);
+      clipKeys = [];
+      const byAsset = new Map<string, TimelineClip[]>();
+      for (const clip of project.clips) {
+        if (clip.kind !== 'video' || !clip.assetId) continue;
+        if (time < clip.start || time >= clip.start + clip.duration) continue;
+        if (tracks.get(clip.trackId)?.hidden) continue;
+        const list = byAsset.get(clip.assetId);
+        if (list) list.push(clip);
+        else byAsset.set(clip.assetId, [clip]);
+      }
+      for (const [assetId, clips] of byAsset) {
+        const first = base.map.get(assetId);
+        if (!(first instanceof HTMLVideoElement)) continue;
+        const pool = extra.get(assetId) ?? [];
+        extra.set(assetId, pool);
+        for (let i = 0; i < clips.length; i++) {
+          let reader: HTMLVideoElement | null = i === 0 ? first : pool[i - 1] ?? null;
+          if (!reader) {
+            const src = assets.get(assetId)?.src;
+            reader = src ? await loadVideoReader(src) : null;
+            if (!reader) continue;
+            pool.push(reader);
+            created.push(reader);
+          }
+          await seekVideoExact(reader, mediaTime(clips[i], time));
+          map.set(clips[i].id, reader);
+          clipKeys.push(clips[i].id);
+        }
+      }
+    },
+    dispose: () => {
+      for (const v of created) {
+        v.pause();
+        v.removeAttribute('src');
+        v.load();
+        v.remove();
+      }
+      base.dispose();
+    },
+  };
+}
+
 function mediaTime(clip: TimelineClip, t: number): number {
   const speed = clip.speed || 1;
   if (clip.frozen) return clip.trimStart || 0;
@@ -298,11 +389,11 @@ export async function renderWithFfmpeg(
     },
   });
 
-  let sources: { map: Map<string, MediaSource>; dispose: () => void } | null = null;
+  let sources: FrameSources | null = null;
   try {
     if (!opts.audioOnly) {
       onProgress({ stage: 'preparing', progress: 0.02, frame: 0, totalFrames });
-      sources = await loadVisualSources(project.assets);
+      sources = await loadFrameSources(project);
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(16, Math.round(opts.width / 2) * 2);
       canvas.height = Math.max(16, Math.round(opts.height / 2) * 2);
@@ -316,13 +407,7 @@ export async function renderWithFfmpeg(
       for (let frame = 0; frame < totalFrames; frame++) {
         if (signal.aborted) throw new DOMException('Export cancelled by user.', 'AbortError');
         const t = opts.startTime + frame / fps;
-        for (const clip of project.clips) {
-          if (clip.kind !== 'video' || !clip.assetId) continue;
-          if (t < clip.start || t >= clip.start + clip.duration) continue;
-          if (trackMap.get(clip.trackId)?.hidden) continue;
-          const media = sources.map.get(clip.assetId);
-          if (media instanceof HTMLVideoElement) await seekVideoExact(media, mediaTime(clip, t));
-        }
+        await sources.sync(t);
         renderFrame(ctx, project, t, sources.map);
         const bytes = await canvasToJpeg(canvas, quality);
         // Keep one frame in flight: encode the next frame while FFmpeg consumes this one.

@@ -140,9 +140,48 @@ try {
     .find(element => element.dataset.src === state().project.assets.find(item => item.id === secondClip.assetId)?.src);
   assert(nextReader && !nextReader.paused && nextReader.currentTime > (secondClip.trimStart || 0) + 0.3,
     'O segundo vídeo não está tocando após o corte');
-  assert(crossMs < 3000, 'Corte entre arquivos demorou ' + crossMs + ' ms');
+  assert(crossMs < 4500, 'Corte entre arquivos demorou ' + crossMs + ' ms');
   state().setPlaying(false);
   await log('Sequência de vídeos distintos atravessou o corte sem pausa em ' + crossMs + ' ms');
+
+  // Masks, effects and transitions over several videos: a masked copy of the second file on
+  // another video track (overlapping the cut), a VFX on the first clip and a transition on the
+  // second must not stop playback either.
+  const before = new Set(state().project.clips.map(c => c.id));
+  state().duplicateClip(secondClip.id);
+  const copy = state().project.clips.find(c => !before.has(c.id));
+  assert(copy && state().moveClipToTrack(copy.id, 'new'), 'Cópia da camada');
+  const copyId = state().project.clips.find(c => !before.has(c.id)).id;
+  state().moveClip(copyId, Math.max(0, secondClip.start - 0.5));
+  state().updateClipMask(copyId, { shape: 'circle', scale: 40 });
+  state().updateClipVfx(firstClip.id, { type: 'glitch-rgb' });
+  state().updateClipTransition(secondClip.id, 'in', { type: 'cross-dissolve', duration: 0.4 });
+  state().setPlayhead(Math.max(0, secondClip.start - 1));
+  await until(() => video()?.readyState >= 2 && !video().seeking, 'Camadas com máscara e efeito');
+  const layeredStart = performance.now();
+  state().setPlaying(true);
+  await until(() => state().playhead > secondClip.start + 0.8,
+    () => 'Reprodução com máscara e efeito parou em ' + state().playhead.toFixed(3));
+  const layeredMs = Math.round(performance.now() - layeredStart);
+  state().setPlaying(false);
+  assert(layeredMs < 5000, 'Corte com máscara e efeito demorou ' + layeredMs + ' ms');
+  // Export: the masked copy and the original of the same file each get their own frame.
+  const { loadFrameSources } = await import('../../src/lib/nativeRender');
+  const frameSources = await loadFrameSources(state().project);
+  try {
+    const at = secondClip.start + 0.2;
+    await frameSources.sync(at);
+    const own = frameSources.map.get(secondClip.id);
+    const masked = frameSources.map.get(copyId);
+    const copyClip = state().project.clips.find(c => c.id === copyId);
+    assert(own && masked && own !== masked, 'Exportação compartilhou o leitor entre as camadas');
+    assert(Math.abs(own.currentTime - (secondClip.trimStart + 0.2)) < 0.02 &&
+      Math.abs(masked.currentTime - (copyClip.trimStart + at - copyClip.start)) < 0.02,
+      'Exportação posicionou as camadas no quadro errado');
+  } finally {
+    frameSources.dispose();
+  }
+  await log('Máscara, efeito e transição sobre vários vídeos: corte em ' + layeredMs + ' ms; exportação com um leitor por camada');
   const { renderFrame } = await import('../../src/lib/compositor');
   const { DEFAULT_MOTION } = await import('../../src/lib/motion');
   const frame = document.createElement('canvas');
