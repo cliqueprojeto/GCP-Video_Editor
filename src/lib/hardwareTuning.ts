@@ -64,5 +64,22 @@ export function computeAutoTune(hw: DetectedHardware): Partial<HardwareSettings>
 
 /** Preview canvas scale for a quality level (fraction of the project resolution). */
 export function previewScale(quality: HardwareSettings['previewQuality']): number {
-  return quality === 'quarter' ? 0.42 : quality === 'half' ? 0.6 : 1;
+  return quality === 'quarter' ? 0.25 : quality === 'half' ? 0.5 : 1;
+}
+
+/** Hard cap on the longest preview canvas edge so 4K/1080p stays silky-smooth in Ultra/Half modes. */
+export function previewMaxEdge(quality: HardwareSettings['previewQuality']): number {
+  return quality === 'quarter' ? 480 : quality === 'half' ? 854 : 1920;
+}
+
+/** Particle/procedural VFX density multiplier for live preview (export always uses 1.0). */
+export function previewVfxDensity(quality?: HardwareSettings['previewQuality']): number {
+  if (quality === 'quarter') return 0.42;
+  if (quality === 'half') return 0.7;
+  return 1;
+}
+
+/** Max chroma-key processing width during live preview (export raises this to 1920). */
+export function previewChromaKeyWidth(quality: HardwareSettings['previewQuality']): number {
+  return quality === 'quarter' ? 360 : quality === 'half' ? 640 : 960;
 }

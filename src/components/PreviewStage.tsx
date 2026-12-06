@@ -400,6 +400,22 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
               ))}
             </select>
             <span className="pv-fps" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{project.fps} FPS</span>
+            <select
+              className="select"
+              style={{ width: 'auto', padding: '3px 7px', fontSize: 11 }}
+              value={useEditorStore((s) => s.settings.hardware.previewQuality)}
+              onChange={(e) =>
+                useEditorStore.getState().updateHardwareSettings({
+                  previewQuality: e.target.value as 'quarter' | 'half' | 'full',
+                })
+              }
+              title={t('settings.previewQuality')}
+              aria-label={t('settings.previewQuality')}
+            >
+              <option value="quarter">25% Ultra</option>
+              <option value="half">50% Leve</option>
+              <option value="full">100% Full</option>
+            </select>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>

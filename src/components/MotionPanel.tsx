@@ -26,26 +26,32 @@ const L: Record<string, Record<Lang, string>> = {
 
 const CATS: MotionCategory[] = ['in', 'loop', 'path', 'out'];
 
-/** Small live preview of the current (or hovered) combination. */
+/** Small live preview of the current (or hovered) combination. Pauses during main video playback. */
 const MotionPreview: React.FC<{ motion: MotionConfig }> = ({ motion }) => {
   const ref = useRef<HTMLDivElement | null>(null);
+  const playing = useEditorStore((s) => s.playing);
   useEffect(() => {
+    if (playing) return;
     let raf = 0;
     const t0 = performance.now();
+    let lastDraw = 0;
     const cycle = 3.2;
     const loop = (now: number) => {
-      const el = ref.current;
-      if (el) {
-        const lt = (((now - t0) / 1000) % (cycle + 0.4));
-        const s = evaluateMotion(motion, Math.min(lt, cycle), cycle);
-        el.style.transform = `translate(${(s.dx / 100) * 50}%, ${(s.dy / 100) * 50}%) translate(-50%, -50%) rotate(${s.rot}deg) scale(${s.scale})`;
-        el.style.opacity = String(lt > cycle ? 0 : s.alpha);
+      if (now - lastDraw >= 33) {
+        lastDraw = now;
+        const el = ref.current;
+        if (el) {
+          const lt = (((now - t0) / 1000) % (cycle + 0.4));
+          const s = evaluateMotion(motion, Math.min(lt, cycle), cycle);
+          el.style.transform = `translate(${(s.dx / 100) * 50}%, ${(s.dy / 100) * 50}%) translate(-50%, -50%) rotate(${s.rot}deg) scale(${s.scale})`;
+          el.style.opacity = String(lt > cycle ? 0 : s.alpha);
+        }
       }
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [motion]);
+  }, [motion, playing]);
   return (
     <div className="motion-preview">
       <div className="motion-preview-box" ref={ref}>

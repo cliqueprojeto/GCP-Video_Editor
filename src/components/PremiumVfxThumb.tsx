@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { drawPremiumVfx } from '../lib/vfxPremium';
+import { useEditorStore } from '../store/editorStore';
 
 const W = 192;
 const H = 120;
@@ -30,13 +31,15 @@ function drawScene(ctx: CanvasRenderingContext2D) {
 }
 
 /**
- * Live preview of a premium procedural effect. Shows a still frame and animates while the
- * card is hovered/focused or applied, so a grid of cards stays cheap on phones.
+ * Live preview of a premium procedural effect. Shows a still frame by default, animates at 15fps
+ * only while hovered or active when playback is paused, and pauses completely during video playback
+ * so sidebar thumbnails never steal CPU from the main preview canvas.
  */
 export const PremiumVfxThumb: React.FC<{ type: string; active?: boolean }> = ({ type, active }) => {
   const ref = useRef<HTMLCanvasElement | null>(null);
   const [hover, setHover] = useState(false);
-  const animate = hover || !!active;
+  const playing = useEditorStore((s) => s.playing);
+  const animate = !playing && (hover || !!active);
 
   useEffect(() => {
     const canvas = ref.current;
@@ -49,7 +52,7 @@ export const PremiumVfxThumb: React.FC<{ type: string; active?: boolean }> = ({ 
       ctx.filter = 'none';
       drawScene(ctx);
       try {
-        drawPremiumVfx(ctx, canvas, type, 0.85, t);
+        drawPremiumVfx(ctx, canvas, type, 0.85, t, 0.45);
       } catch {
         /* a thumbnail must never break the panel */
       }
@@ -60,8 +63,12 @@ export const PremiumVfxThumb: React.FC<{ type: string; active?: boolean }> = ({ 
     }
     let raf = 0;
     const t0 = performance.now();
+    let lastDraw = 0;
     const loop = (now: number) => {
-      render(1.35 + (now - t0) / 1000);
+      if (now - lastDraw >= 66) {
+        lastDraw = now;
+        render(1.35 + (now - t0) / 1000);
+      }
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);

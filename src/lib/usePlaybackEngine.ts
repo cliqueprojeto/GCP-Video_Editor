@@ -20,7 +20,13 @@ import type { DrawingStroke, MediaAsset, ProjectData, TimelineClip } from '../ty
 import { renderFrame, type MediaSource } from './compositor';
 import { audioEngine } from './audioEngine';
 import { useEditorStore } from '../store/editorStore';
-import { previewScale, isLowSpecMachine } from './hardwareTuning';
+import {
+  previewScale,
+  previewMaxEdge,
+  previewChromaKeyWidth,
+  isLowSpecMachine,
+} from './hardwareTuning';
+import { setChromaKeyQuality } from './chromaKey';
 import { isAndroid, isTauri } from './platform';
 
 type MediaEl = HTMLVideoElement | HTMLImageElement | HTMLAudioElement;
@@ -192,9 +198,12 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
     dirtyRef.current = true;
   }, [project, previewQuality, opts.selectedClipId, opts.renderEnabled]);
 
-  // Resume Web Audio when playback starts (user gesture just happened)
+  // Resume Web Audio when playback starts (user gesture just happened) and pause sidebar CSS animations
   const playing = useEditorStore((s) => s.playing);
   useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('is-playing', playing);
+    }
     if (playing && opts.withAudio) void audioEngine.resume();
     if (!playing) {
       for (const el of mediaRef.current.values()) {
@@ -203,7 +212,17 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       lastSeekTargetRef.current.clear();
       dirtyRef.current = true;
     }
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.documentElement.classList.remove('is-playing');
+      }
+    };
   }, [playing, opts.withAudio]);
+
+  // Keep chroma-key preview processing width aligned with preview quality (export sets 1920)
+  useEffect(() => {
+    setChromaKeyQuality(previewChromaKeyWidth(previewQuality));
+  }, [previewQuality]);
 
   // ------------------------------------------------------------ main loop
   useEffect(() => {
@@ -519,7 +538,10 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
             ...useEditorStore.getState().hardwareDetected,
             isAndroid: isAndroid(),
           });
-          const holdInterval = lowSpec ? 14 : 6;
+          // During smooth active playback once a real frame is confirmed, avoid frequent getImageData()
+          // CPU/GPU readbacks and hold-canvas copies (probe every ~48 frames instead of every 6).
+          const confirmed = hasRealVideoFrameRef.current.has(clipId);
+          const holdInterval = confirmed ? (lowSpec ? 60 : 42) : (lowSpec ? 14 : 6);
           const checkFrame =
             !isPlaying || seekAge < 450 || !hasGoodHold || frameCounter % holdInterval === 0;
           if (!checkFrame) {
@@ -539,7 +561,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
               holdRef.current.delete(clipId);
               holdRef.current.set(clipId, hCanvas);
             }
-            const maxHoldCount = lowSpec ? 3 : 8;
+            const maxHoldCount = lowSpec ? 3 : 6;
             while (holdRef.current.size > maxHoldCount) {
               const oldestKey = [...holdRef.current.keys()].find((key) => !active.has(key));
               if (!oldestKey) break;
@@ -551,7 +573,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
               holdRef.current.delete(oldestKey);
               holdGoodRef.current.delete(oldestKey);
             }
-            const maxHoldEdge = lowSpec ? 540 : 960;
+            const maxHoldEdge = lowSpec ? 480 : 720;
             const holdScale = Math.min(1, maxHoldEdge / Math.max(el.videoWidth, el.videoHeight));
             const hw = Math.max(1, Math.round(el.videoWidth * holdScale));
             const hh = Math.max(1, Math.round(el.videoHeight * holdScale));
@@ -611,6 +633,12 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       return { sources: out, needsRetry };
     };
 
+    // Adaptive playback resolution scaler: keeps playback fluid on CPU Cairo / integrated GPUs
+    // when heavy VFX/transitions stack, and snaps back to 100% crispness the instant playback pauses.
+    let adaptiveScale = 1;
+    let emaFrameMs = 12;
+    let fastFrameStreak = 0;
+
     const draw = (
       t: number,
       active: Map<string, { clip: TimelineClip }>,
@@ -622,7 +650,12 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       if (!canvas || !o.renderEnabled) return false;
       const st = useEditorStore.getState();
       const proj = st.project;
-      const scale = previewScale(st.settings.hardware.previewQuality);
+      const quality = st.settings.hardware.previewQuality;
+      if (!isPlaying) {
+        adaptiveScale = 1;
+        fastFrameStreak = 0;
+      }
+      const scale = previewScale(quality) * (isPlaying ? adaptiveScale : 1);
       const { width, height } = viewportSize.current;
       const fit = width > 0 && height > 0
         ? Math.min(width / proj.width, height / proj.height)
@@ -632,7 +665,10 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       if (canvas.style.width !== `${cssWidth}px`) canvas.style.width = `${cssWidth}px`;
       if (canvas.style.height !== `${cssHeight}px`) canvas.style.height = `${cssHeight}px`;
       const monitorScale = Math.min(fit, 1);
-      const renderScale = Math.min(scale, monitorScale, (o.maxCanvasEdge ?? 1920) / Math.max(proj.width, proj.height));
+      const maxEdge = Math.min(o.maxCanvasEdge ?? 1920, previewMaxEdge(quality));
+      const minFloorScale = Math.min(1, 320 / Math.max(proj.width, proj.height));
+      const baseScale = Math.min(scale, monitorScale, maxEdge / Math.max(proj.width, proj.height));
+      const renderScale = Math.max(minFloorScale, baseScale);
       const w = Math.max(1, Math.round(proj.width * renderScale));
       const h = Math.max(1, Math.round(proj.height * renderScale));
       if (canvas.width !== w || canvas.height !== h) {
@@ -642,10 +678,29 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       const ctx = canvas.getContext('2d', { alpha: false });
       if (!ctx) return false;
       const { sources, needsRetry } = visualSources(active, t, isPlaying, now);
+      const drawStart = performance.now();
       renderFrame(ctx, proj, t, sources, {
+        previewQuality: isPlaying && adaptiveScale < 0.75 ? 'quarter' : quality,
+        isPlaying,
         selectedClipId: o.selectedClipId ?? undefined,
         activeStroke: o.activeStrokeRef?.current ?? undefined,
       });
+      if (isPlaying) {
+        const elapsedMs = performance.now() - drawStart;
+        emaFrameMs = emaFrameMs * 0.75 + elapsedMs * 0.25;
+        if (emaFrameMs > 26 && adaptiveScale > 0.5) {
+          adaptiveScale = Math.max(0.5, Number((adaptiveScale * 0.8).toFixed(2)));
+          fastFrameStreak = 0;
+        } else if (emaFrameMs < 11 && adaptiveScale < 1) {
+          fastFrameStreak += 1;
+          if (fastFrameStreak >= 24) {
+            adaptiveScale = Math.min(1, Number((adaptiveScale * 1.15).toFixed(2)));
+            fastFrameStreak = 0;
+          }
+        } else {
+          fastFrameStreak = 0;
+        }
+      }
       return needsRetry;
     };
 

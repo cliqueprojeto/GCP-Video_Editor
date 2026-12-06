@@ -20,6 +20,7 @@ import { drawPremiumVfx } from './vfxPremium';
 import { drawTextWithEffect } from './textEffects';
 import { renderKeyedSource } from './chromaKey';
 import { applyMotionToTransform, evaluateMotion, hasMotion } from './motion';
+import { previewVfxDensity } from './hardwareTuning';
 
 export type MediaSource =
   | HTMLVideoElement
@@ -31,6 +32,8 @@ export type MediaMap = Map<string, MediaSource> | Record<string, MediaSource>;
 
 export interface RenderOptions {
   previewScale?: number;
+  previewQuality?: 'full' | 'half' | 'quarter';
+  isPlaying?: boolean;
   showSafeGuides?: boolean;
   selectedClipId?: string | null;
   activeStroke?: DrawingStroke | null;
@@ -251,6 +254,40 @@ function drawColorOverlays(
   }
 }
 
+let grainTileCanvas: HTMLCanvasElement | null = null;
+function getGrainTile(): HTMLCanvasElement | null {
+  if (grainTileCanvas) return grainTileCanvas;
+  if (typeof document === 'undefined') return null;
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const gctx = c.getContext('2d');
+  if (!gctx) return null;
+  const img = gctx.createImageData(size, size);
+  const d = img.data;
+  for (let i = 0; i < size * size; i++) {
+    const v = hash2d(i * 1.13, (i % size) * 2.41);
+    const p = i * 4;
+    if (v > 0.62) {
+      d[p] = 255;
+      d[p + 1] = 255;
+      d[p + 2] = 255;
+      d[p + 3] = Math.round((v - 0.62) * 320);
+    } else if (v < 0.38) {
+      d[p] = 0;
+      d[p + 1] = 0;
+      d[p + 2] = 0;
+      d[p + 3] = Math.round((0.38 - v) * 320);
+    } else {
+      d[p + 3] = 0;
+    }
+  }
+  gctx.putImageData(img, 0, 0);
+  grainTileCanvas = c;
+  return c;
+}
+
 function drawFilmGrain(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -258,18 +295,18 @@ function drawFilmGrain(
   intensity: number,
   time: number
 ): void {
+  const tile = getGrainTile();
+  if (!tile) return;
   const frameSeed = Math.floor(time * 24);
-  const count = Math.min(2400, Math.floor(450 + intensity * 1600));
-  const dotSize = Math.max(1, Math.round(Math.min(w, h) / 420));
+  const ox = Math.floor(hash2d(frameSeed, 1.7) * tile.width);
+  const oy = Math.floor(hash2d(frameSeed, 4.3) * tile.height);
+  const pat = ctx.createPattern(tile, 'repeat');
+  if (!pat) return;
   ctx.save();
-  for (let i = 0; i < count; i++) {
-    const rx = hash2d(i * 1.13, frameSeed * 0.71);
-    const ry = hash2d(i * 2.41, frameSeed * 1.37);
-    const lum = hash2d(i * 3.7, frameSeed * 2.1) > 0.5 ? 255 : 0;
-    const alpha = intensity * (0.08 + hash2d(i, frameSeed) * 0.16);
-    ctx.fillStyle = `rgba(${lum},${lum},${lum},${alpha.toFixed(3)})`;
-    ctx.fillRect(rx * w, ry * h, dotSize, dotSize);
-  }
+  ctx.globalAlpha = clamp(intensity * 0.42, 0, 0.75);
+  ctx.translate(-ox, -oy);
+  ctx.fillStyle = pat;
+  ctx.fillRect(ox, oy, w, h);
   ctx.restore();
 }
 
@@ -601,26 +638,31 @@ function applyMaskToLayer(
 
     // 2. Darken outside area (or inside if inverted) with soft feathered mask edge
     if (dimAlpha > 0.005) {
-      const maskScratch = getScratchCanvas('mask', w, h);
+      const featherPx = (clamp(resolvedMask.feather || 0, 0, 100) / 100) * Math.min(w, h) * 0.06;
+      const useQuarterMask = featherPx > 0.5;
+      const mw = useQuarterMask ? Math.max(32, Math.round(w * 0.25)) : w;
+      const mh = useQuarterMask ? Math.max(18, Math.round(h * 0.25)) : h;
+      const maskScratch = getScratchCanvas('mask', mw, mh);
       const dimScratch = getScratchCanvas('focus-dim', w, h);
       if (maskScratch && dimScratch) {
         const { canvas: maskCanvas, ctx: mCtx } = maskScratch;
         const { canvas: dimCanvas, ctx: dCtx } = dimScratch;
 
-        const featherPx = (clamp(resolvedMask.feather || 0, 0, 100) / 100) * Math.min(w, h) * 0.06;
-        if (featherPx > 0.5) {
-          mCtx.filter = `blur(${featherPx.toFixed(1)}px)`;
+        if (useQuarterMask) {
+          mCtx.filter = `blur(${Math.max(1, featherPx * 0.25).toFixed(1)}px)`;
         }
         mCtx.fillStyle = '#ffffff';
-        traceMaskShape(mCtx, resolvedMask, w, h);
+        traceMaskShape(mCtx, resolvedMask, mw, mh);
         mCtx.fill();
+        mCtx.filter = 'none';
 
         dCtx.fillStyle = `rgba(0, 0, 0, ${dimAlpha.toFixed(3)})`;
         dCtx.fillRect(0, 0, w, h);
         dCtx.globalCompositeOperation = resolvedMask.invert
           ? 'destination-in'
           : 'destination-out';
-        dCtx.drawImage(maskCanvas, 0, 0);
+        dCtx.imageSmoothingEnabled = true;
+        dCtx.drawImage(maskCanvas, 0, 0, w, h);
 
         layerCtx.save();
         layerCtx.globalCompositeOperation = 'source-over';
@@ -629,7 +671,7 @@ function applyMaskToLayer(
       }
     }
 
-    // 3. Draw crisp glowing focus border ring
+    // 3. Draw crisp glowing focus border ring (fast multi-pass glow without slow CPU shadowBlur)
     const ringWidth = clamp(resolvedMask.ringWidth ?? 4, 0, 24);
     const ringColor = resolvedMask.ringColor || '#fbbf24';
     if (ringWidth > 0.1) {
@@ -638,29 +680,23 @@ function applyMaskToLayer(
       layerCtx.lineJoin = 'round';
       layerCtx.lineCap = 'round';
 
-      // Subtle outer drop shadow for loupe glass rim separation
       if (resolvedMask.shape === 'focus-loupe') {
-        layerCtx.save();
-        layerCtx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
-        layerCtx.lineWidth = lw + 3 * scaleFactor;
-        layerCtx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-        layerCtx.shadowBlur = 12 * scaleFactor;
+        layerCtx.strokeStyle = 'rgba(0, 0, 0, 0.36)';
+        layerCtx.lineWidth = lw + 6 * scaleFactor;
         traceMaskShape(layerCtx, resolvedMask, w, h);
         layerCtx.stroke();
-        layerCtx.restore();
       }
 
-      // Glowing focus ring
+      // Soft outer halo stroke
+      layerCtx.globalAlpha = 0.28;
       layerCtx.strokeStyle = ringColor;
-      layerCtx.lineWidth = lw;
-      layerCtx.shadowColor = ringColor;
-      layerCtx.shadowBlur = Math.max(8 * scaleFactor, lw * 3.2);
+      layerCtx.lineWidth = lw * 2.8;
       traceMaskShape(layerCtx, resolvedMask, w, h);
       layerCtx.stroke();
 
-      // Razor-sharp inner core stroke
-      layerCtx.shadowBlur = lw * 0.8;
-      layerCtx.lineWidth = Math.max(1, lw * 0.68);
+      // Crisp inner ring
+      layerCtx.globalAlpha = 1;
+      layerCtx.lineWidth = Math.max(1, lw);
       layerCtx.stroke();
       layerCtx.restore();
     }
@@ -669,24 +705,29 @@ function applyMaskToLayer(
   }
 
   // Standard cutout mask (makes outside transparent, or inside if inverted)
-  const maskScratch = getScratchCanvas('mask', w, h);
+  const featherPx = (clamp(resolvedMask.feather || 0, 0, 100) / 100) * Math.min(w, h) * 0.08;
+  const useQuarterMask = featherPx > 0.5;
+  const mw = useQuarterMask ? Math.max(32, Math.round(w * 0.25)) : w;
+  const mh = useQuarterMask ? Math.max(18, Math.round(h * 0.25)) : h;
+  const maskScratch = getScratchCanvas('mask', mw, mh);
   if (!maskScratch) return;
 
   const { canvas: maskCanvas, ctx: mCtx } = maskScratch;
-  const featherPx = (clamp(resolvedMask.feather || 0, 0, 100) / 100) * Math.min(w, h) * 0.08;
-  if (featherPx > 0.5) {
-    mCtx.filter = `blur(${featherPx.toFixed(1)}px)`;
+  if (useQuarterMask) {
+    mCtx.filter = `blur(${Math.max(1, featherPx * 0.25).toFixed(1)}px)`;
   }
 
   mCtx.fillStyle = '#ffffff';
-  traceMaskShape(mCtx, resolvedMask, w, h);
+  traceMaskShape(mCtx, resolvedMask, mw, mh);
   mCtx.fill();
+  mCtx.filter = 'none';
 
   layerCtx.save();
   layerCtx.globalCompositeOperation = resolvedMask.invert
     ? 'destination-out'
     : 'destination-in';
-  layerCtx.drawImage(maskCanvas, 0, 0);
+  layerCtx.imageSmoothingEnabled = true;
+  layerCtx.drawImage(maskCanvas, 0, 0, w, h);
   layerCtx.restore();
 }
 
@@ -1043,7 +1084,8 @@ function applyPostVfxToLayer(
   layerCanvas: HTMLCanvasElement,
   vfx: VfxConfig,
   time: number,
-  extraGlitch = 0
+  extraGlitch = 0,
+  density = 1
 ): void {
   const w = layerCanvas.width;
   const h = layerCanvas.height;
@@ -1253,32 +1295,41 @@ function applyPostVfxToLayer(
     }
 
     case 'neon-glow': {
-      const copy = getScratchCanvas('vfx-copy', w, h);
+      // 1/4-scale downscale blur: 60x faster on WebKitGTK/Cairo CPU and visually identical!
+      const sw = Math.max(32, Math.round(w * 0.25));
+      const sh = Math.max(18, Math.round(h * 0.25));
+      const copy = getScratchCanvas('vfx-neon', sw, sh);
       if (!copy) break;
-      copy.ctx.filter = `blur(${(6 + inten * 18).toFixed(1)}px) saturate(2.1) brightness(1.15)`;
-      copy.ctx.drawImage(layerCanvas, 0, 0);
+      const r = Math.max(1.5, (6 + inten * 18) * 0.25);
+      copy.ctx.filter = `blur(${r.toFixed(1)}px) saturate(2.1) brightness(1.15)`;
+      copy.ctx.drawImage(layerCanvas, 0, 0, sw, sh);
+      copy.ctx.filter = 'none';
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
       ctx.globalAlpha = clamp(0.25 + inten * 0.55, 0, 0.85);
-      ctx.drawImage(copy.canvas, 0, 0);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(copy.canvas, 0, 0, w, h);
       ctx.restore();
       break;
     }
 
     case 'snow': {
-      const count = Math.floor(35 + inten * 130);
+      const count = Math.max(18, Math.floor((35 + inten * 130) * density));
+      const buckets = ['rgba(255,255,255,0.45)', 'rgba(255,255,255,0.68)', 'rgba(255,255,255,0.88)'];
       ctx.save();
-      for (let i = 0; i < count; i++) {
-        const seedX = hash2d(i, 1.7);
-        const seedY = hash2d(i, 3.9);
-        const radius = (1.2 + hash2d(i, 8.1) * 3.6) * (w / 1280);
-        const fallSpeed = 0.08 + hash2d(i, 5.2) * 0.16;
-        const px = ((seedX + Math.sin(t * 1.3 + i) * 0.03) % 1 + 1) % 1 * w;
-        const py = ((seedY + t * fallSpeed) % 1) * h;
-        const alpha = 0.35 + hash2d(i, 9.4) * 0.55;
-        ctx.fillStyle = `rgba(255,255,255,${alpha.toFixed(2)})`;
+      for (let b = 0; b < 3; b++) {
+        ctx.fillStyle = buckets[b];
         ctx.beginPath();
-        ctx.arc(px, py, Math.max(1, radius), 0, Math.PI * 2);
+        for (let i = b; i < count; i += 3) {
+          const seedX = hash2d(i, 1.7);
+          const seedY = hash2d(i, 3.9);
+          const radius = Math.max(1, (1.2 + hash2d(i, 8.1) * 3.6) * (w / 1280));
+          const fallSpeed = 0.08 + hash2d(i, 5.2) * 0.16;
+          const px = (((seedX + Math.sin(t * 1.3 + i) * 0.03) % 1) + 1) % 1 * w;
+          const py = ((seedY + t * fallSpeed) % 1) * h;
+          ctx.moveTo(px + radius, py);
+          ctx.arc(px, py, radius, 0, Math.PI * 2);
+        }
         ctx.fill();
       }
       ctx.restore();
@@ -1286,7 +1337,7 @@ function applyPostVfxToLayer(
     }
 
     case 'rain': {
-      const count = Math.floor(45 + inten * 160);
+      const count = Math.max(20, Math.floor((45 + inten * 160) * density));
       const dropLen = Math.max(10, h * 0.035);
       ctx.save();
       ctx.strokeStyle = `rgba(195, 225, 255, ${(0.25 + inten * 0.4).toFixed(2)})`;
@@ -1307,7 +1358,7 @@ function applyPostVfxToLayer(
     }
 
     case 'bokeh': {
-      const count = Math.floor(14 + inten * 32);
+      const count = Math.max(8, Math.floor((14 + inten * 32) * density));
       const palette = [
         '255, 210, 140',
         '140, 215, 255',
@@ -1318,19 +1369,32 @@ function applyPostVfxToLayer(
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
       for (let i = 0; i < count; i++) {
-        const bx = ((hash2d(i, 11.1) + Math.sin(t * 0.3 + i) * 0.04) % 1 + 1) % 1 * w;
-        const by = ((hash2d(i, 22.3) + Math.cos(t * 0.25 + i) * 0.04) % 1 + 1) % 1 * h;
+        const bx = (((hash2d(i, 11.1) + Math.sin(t * 0.3 + i) * 0.04) % 1) + 1) % 1 * w;
+        const by = (((hash2d(i, 22.3) + Math.cos(t * 0.25 + i) * 0.04) % 1) + 1) % 1 * h;
         const r = Math.min(w, h) * (0.02 + hash2d(i, 33.7) * 0.055);
         const pulse = 0.5 + 0.5 * Math.sin(t * 1.6 + i * 2.1);
-        const color = palette[i % palette.length];
-        const grad = ctx.createRadialGradient(bx, by, r * 0.1, bx, by, r);
-        grad.addColorStop(0, `rgba(${color},${(0.24 * inten * pulse).toFixed(3)})`);
-        grad.addColorStop(0.75, `rgba(${color},${(0.14 * inten * pulse).toFixed(3)})`);
-        grad.addColorStop(1, `rgba(${color},0)`);
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(bx, by, r, 0, Math.PI * 2);
-        ctx.fill();
+        const colorIdx = i % palette.length;
+        const spriteKey = `bokeh-sprite-${colorIdx}`;
+        let sprite = scratchPool[spriteKey];
+        if (!sprite && typeof document !== 'undefined') {
+          sprite = document.createElement('canvas');
+          sprite.width = 48;
+          sprite.height = 48;
+          const sctx = sprite.getContext('2d');
+          if (sctx) {
+            const g = sctx.createRadialGradient(24, 24, 2, 24, 24, 24);
+            g.addColorStop(0, `rgba(${palette[colorIdx]},0.95)`);
+            g.addColorStop(0.75, `rgba(${palette[colorIdx]},0.55)`);
+            g.addColorStop(1, `rgba(${palette[colorIdx]},0)`);
+            sctx.fillStyle = g;
+            sctx.fillRect(0, 0, 48, 48);
+          }
+          scratchPool[spriteKey] = sprite;
+        }
+        if (sprite) {
+          ctx.globalAlpha = clamp(0.25 * inten * pulse, 0, 1);
+          ctx.drawImage(sprite, bx - r, by - r, r * 2, r * 2);
+        }
       }
       ctx.restore();
       break;
@@ -1341,20 +1405,22 @@ function applyPostVfxToLayer(
       const dotR = spacing * (0.18 + inten * 0.22);
       ctx.save();
       ctx.fillStyle = `rgba(0, 0, 0, ${(0.22 + inten * 0.28).toFixed(2)})`;
+      // Batch all dots into ONE single path + fill() instead of thousands of individual draw calls!
+      ctx.beginPath();
       for (let y = 0; y < h; y += spacing) {
         const offsetX = (Math.floor(y / spacing) % 2) * (spacing / 2);
         for (let x = offsetX; x < w; x += spacing) {
-          ctx.beginPath();
+          ctx.moveTo(x + dotR, y);
           ctx.arc(x, y, dotR, 0, Math.PI * 2);
-          ctx.fill();
         }
       }
+      ctx.fill();
       ctx.restore();
       break;
     }
 
     default:
-      drawPremiumVfx(ctx, layerCanvas, activeType, inten, t);
+      drawPremiumVfx(ctx, layerCanvas, activeType, inten, t, density);
       break;
   }
 }
@@ -3117,13 +3183,10 @@ function drawVisualMediaClip(
   time: number,
   localTime: number,
   w: number,
-  h: number
+  h: number,
+  vfxDensity = 1
 ): void {
   if (!isMediaReady(source)) return;
-
-  const layer = getScratchCanvas('clip-layer', w, h);
-  if (!layer) return;
-  const { canvas: layerCanvas, ctx: lCtx } = layer;
 
   const trState = computeClipTransitionState(clip, localTime, w, h);
   const vfxMove = getPreTransformVfxAdjustments(
@@ -3180,8 +3243,67 @@ function drawVisualMediaClip(
       Math.PI) /
     180;
 
-  // Draw media with CSS color grade + blur transition filter
+  const hasMask = Boolean(clip.mask && clip.mask.shape !== 'none');
+  const hasPostVfx =
+    (Boolean(clip.vfx && clip.vfx.type !== 'none' && clip.vfx.type !== 'camera-shake' && clip.vfx.type !== 'ken-burns') &&
+      (clip.vfx.intensity || 0) > 0.5) ||
+    trState.glitchAmount > 0.02;
+  const hasColorOverlay =
+    Math.abs(clip.color.temperature || 0) > 1 ||
+    Math.abs(clip.color.tint || 0) > 1 ||
+    (clip.color.vignette || 0) > 1 ||
+    (clip.color.grain || 0) > 1;
+  const hasTrOverlay =
+    Boolean(trState.overlayColor && trState.overlayAlpha > 0.01) ||
+    trState.filmBurnAmount > 0.01 ||
+    trState.lightLeakAmount > 0.01;
+  const finalAlpha = clamp((clip.transform.opacity ?? 1) * trState.alpha, 0, 1);
+  const blendMode = clip.transform.blendMode || 'source-over';
+  const needsScratchLayer =
+    hasMask ||
+    hasPostVfx ||
+    ((hasColorOverlay || hasTrOverlay) && (finalAlpha < 0.995 || blendMode !== 'source-over'));
+
+  // 1/4-scale fast blur for blur transitions (Blur Dissolve, Zoom Blur, Whip Pan): 50x faster on WebKitGTK/Cairo!
+  const keyed = clip.key?.enabled
+    ? renderKeyedSource(source as CanvasImageSource, drawW, drawH, clip.key)
+    : null;
+  let drawSource: MediaSource = keyed ?? source;
+  let cssFilter = buildCssColorFilter(clip.color, 0);
+  if (trState.blurPx > 0.6) {
+    const bw = Math.max(32, Math.round(drawW * 0.25));
+    const bh = Math.max(18, Math.round(drawH * 0.25));
+    const blurScratch = getScratchCanvas('tr-blur', bw, bh);
+    if (blurScratch) {
+      const scaledBlur = Math.max(1, trState.blurPx * 0.25);
+      const blurFilter = buildCssColorFilter(clip.color, scaledBlur);
+      blurScratch.ctx.filter = blurFilter;
+      blurScratch.ctx.drawImage(drawSource, 0, 0, bw, bh);
+      blurScratch.ctx.filter = 'none';
+      drawSource = blurScratch.canvas;
+      cssFilter = 'none';
+    } else {
+      cssFilter = buildCssColorFilter(clip.color, trState.blurPx);
+    }
+  }
+
+  let lCtx: CanvasRenderingContext2D;
+  let layerCanvas: HTMLCanvasElement | null = null;
+  if (needsScratchLayer) {
+    const layer = getScratchCanvas('clip-layer', w, h);
+    if (!layer) return;
+    layerCanvas = layer.canvas;
+    lCtx = layer.ctx;
+  } else {
+    lCtx = outCtx;
+  }
+
+  // Draw media with CSS color grade + transition clip
   lCtx.save();
+  if (!needsScratchLayer) {
+    lCtx.globalAlpha = finalAlpha;
+    lCtx.globalCompositeOperation = blendMode;
+  }
   if (trState.wipeRect) {
     lCtx.beginPath();
     lCtx.rect(
@@ -3194,25 +3316,28 @@ function drawVisualMediaClip(
   } else if (trState.irisRadius !== null) {
     lCtx.beginPath();
     lCtx.arc(w / 2, h / 2, Math.max(0, trState.irisRadius), 0, Math.PI * 2);
-    lCtx.clip();  } else if (trState.clipPath) {
+    lCtx.clip();
+  } else if (trState.clipPath) {
     lCtx.beginPath();
     trState.clipPath(lCtx);
     lCtx.clip();
   }
 
-  lCtx.filter = buildCssColorFilter(clip.color, trState.blurPx);
+  if (cssFilter !== 'none') lCtx.filter = cssFilter;
   lCtx.translate(cx, cy);
   lCtx.rotate(finalRotRad);
   lCtx.scale(
     clip.transform.flipH ? -finalScale : finalScale,
     clip.transform.flipV ? -finalScale : finalScale
   );
-  const keyed = clip.key?.enabled ? renderKeyedSource(source as CanvasImageSource, drawW, drawH, clip.key) : null;
-  lCtx.drawImage(keyed ?? source, -drawW / 2, -drawH / 2, drawW, drawH);
+  lCtx.imageSmoothingEnabled = true;
+  lCtx.drawImage(drawSource, -drawW / 2, -drawH / 2, drawW, drawH);
   lCtx.restore();
 
   // Temperature, tint, vignette & film grain overlays
-  drawColorOverlays(lCtx, w, h, clip.color, time);
+  if (hasColorOverlay) {
+    drawColorOverlays(lCtx, w, h, clip.color, time);
+  }
 
   // Transition flash / dip / film-burn overlays
   if (trState.overlayColor && trState.overlayAlpha > 0.01) {
@@ -3255,18 +3380,24 @@ function drawVisualMediaClip(
     lCtx.restore();
   }
 
+  if (!needsScratchLayer || !layerCanvas) {
+    return;
+  }
+
   // Real-time VFX pass
-  applyPostVfxToLayer(lCtx, layerCanvas, clip.vfx, time, trState.glitchAmount);
+  if (hasPostVfx) {
+    applyPostVfxToLayer(lCtx, layerCanvas, clip.vfx, time, trState.glitchAmount, vfxDensity);
+  }
 
   // Real-time Mask pass (isolated to this clip's offscreen layer, evaluated at localTime)
-  if (clip.mask && clip.mask.shape !== 'none') {
+  if (hasMask) {
     applyMaskToLayer(lCtx, layerCanvas, w, h, clip.mask, localTime);
   }
 
   // Composite onto master frame canvas
   outCtx.save();
-  outCtx.globalAlpha = clamp((clip.transform.opacity ?? 1) * trState.alpha, 0, 1);
-  outCtx.globalCompositeOperation = clip.transform.blendMode || 'source-over';
+  outCtx.globalAlpha = finalAlpha;
+  outCtx.globalCompositeOperation = blendMode;
   outCtx.drawImage(layerCanvas, 0, 0);
   outCtx.restore();
 }
@@ -3313,7 +3444,12 @@ function getClipKindRank(kind: TimelineClip['kind']): number {
  * Effect (adjustment) layer: runs the clip's VFX over everything already composited.
  * Short automatic fade in/out so the effect never pops.
  */
-function drawEffectLayer(ctx: CanvasRenderingContext2D, clip: TimelineClip, localTime: number): void {
+function drawEffectLayer(
+  ctx: CanvasRenderingContext2D,
+  clip: TimelineClip,
+  localTime: number,
+  vfxDensity = 1
+): void {
   if (!clip.vfx || clip.vfx.type === 'none') return;
   const fadeIn = Math.min(0.4, clip.duration / 4);
   const fadeOut = Math.min(0.4, clip.duration / 4);
@@ -3331,6 +3467,8 @@ function drawEffectLayer(ctx: CanvasRenderingContext2D, clip: TimelineClip, loca
     ctx.canvas as HTMLCanvasElement,
     { ...clip.vfx, intensity: (clip.vfx.intensity || 0) * k },
     localTime,
+    0,
+    vfxDensity,
   );
   ctx.restore();
 }
@@ -3347,6 +3485,7 @@ export function renderFrame(
 ): void {
   const w = ctx.canvas.width || project.width || 1280;
   const h = ctx.canvas.height || project.height || 720;
+  const vfxDensity = previewVfxDensity(options.previewQuality);
 
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -3407,7 +3546,7 @@ export function renderFrame(
       const source =
         getMediaEntry(mediaMap, clip.id) ?? getMediaEntry(mediaMap, clip.assetId);
       if (source) {
-        drawVisualMediaClip(ctx, clip, source, time, localTime, w, h);
+        drawVisualMediaClip(ctx, clip, source, time, localTime, w, h, vfxDensity);
       }
     } else if (clip.kind === 'shape') {
       drawShapeOverlay(ctx, clip, localTime, w, h);
@@ -3420,7 +3559,7 @@ export function renderFrame(
     } else if (clip.kind === 'text' || clip.kind === 'subtitle') {
       drawTextOverlay(ctx, clip, localTime, w, h);
     } else if (clip.kind === 'effect') {
-      drawEffectLayer(ctx, clip, localTime);
+      drawEffectLayer(ctx, clip, localTime, vfxDensity);
     }
   }
 

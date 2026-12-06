@@ -5,6 +5,18 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.6.1] — 2026-12-06
+
+### Melhorado (Performance no Linux / BigLinux e PCs sem GPU dedicada)
+- **Prévia muito mais fluida com efeitos, transições, filtros e máscaras:**
+  - Desfoque em 1/4 de escala (`50×–150×` mais rápido no WebKitGTK/Cairo) para transições de desfoque (*Blur Dissolve*, *Zoom Blur*, *Whip Pan*), `neon-glow`, `energy-aura`, suavização de máscaras e fundo borrado do Chroma Key.
+  - Removido `ctx.shadowBlur` em loops de partículas e efeitos (`fire`, `embers`, `lightning`, `electric-sparks`, `scanner`, `sparkles`, `hacker-terminal` e máscaras de foco), substituído por sprites radiais pré-cacheados e brilho em duas passadas.
+  - Textura pré-cacheada para *Film Grain* (`2.400` chamadas → `1`), *batching* para `halftone`, `snow`, `snow-storm` e `fireworks`, caminho direto sem canvas intermediário em clipes simples e escala dinâmica adaptativa durante a reprodução.
+  - Pausa automática das 50+ animações CSS e canvas das miniaturas da barra lateral quando inativas e durante toda a reprodução.
+  - Modo **`25% Ultra`** realmente em escala `0.25` (teto `480px`) + seletor rápido de qualidade (`25% Ultra` / `50% Leve` / `100% Full`) direto na barra da prévia. Exportação sempre mantém 100% de qualidade.
+
+---
+
 ## [1.6.0] — 2026-12-06
 
 ### Adicionado

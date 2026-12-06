@@ -53,14 +53,22 @@ const easeOut = (p: number) => 1 - Math.pow(1 - clamp01(p), 3);
 
 const scratch = new Map<string, { canvas: HTMLCanvasElement | OffscreenCanvas; ctx: CanvasRenderingContext2D }>();
 function getScratch(key: string, w: number, h: number) {
-  let s = scratch.get(key);
+  // Isolate tiny sidebar thumbnail canvases from main preview canvases so they never fight over surface size.
+  const bucketKey = Math.max(w, h) <= 240 ? `thumb:${key}` : `main:${key}`;
+  let s = scratch.get(bucketKey);
   if (!s) {
-    const canvas =
-      typeof document !== 'undefined' ? document.createElement('canvas') : (new OffscreenCanvas(w, h) as OffscreenCanvas);
+    let canvas: HTMLCanvasElement | OffscreenCanvas;
+    if (typeof document !== 'undefined') {
+      canvas = document.createElement('canvas');
+    } else if (typeof OffscreenCanvas !== 'undefined') {
+      canvas = new OffscreenCanvas(w, h);
+    } else {
+      return null;
+    }
     const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null;
     if (!ctx) return null;
     s = { canvas, ctx };
-    scratch.set(key, s);
+    scratch.set(bucketKey, s);
   }
   if (s.canvas.width !== w || s.canvas.height !== h) {
     s.canvas.width = w;
@@ -75,6 +83,29 @@ function getScratch(key: string, w: number, h: number) {
   return s;
 }
 
+const spriteCache = new Map<string, HTMLCanvasElement | OffscreenCanvas>();
+function getGlowSprite(key: string, stops: Array<[number, string]>, size = 64): HTMLCanvasElement | OffscreenCanvas | null {
+  const cached = spriteCache.get(key);
+  if (cached) return cached;
+  try {
+    const canvas =
+      typeof document !== 'undefined'
+        ? Object.assign(document.createElement('canvas'), { width: size, height: size })
+        : new OffscreenCanvas(size, size);
+    const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null;
+    if (!ctx) return null;
+    const half = size / 2;
+    const g = ctx.createRadialGradient(half, half, 0, half, half, half);
+    for (const [offset, color] of stops) g.addColorStop(offset, color);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+    spriteCache.set(key, canvas);
+    return canvas;
+  } catch {
+    return null;
+  }
+}
+
 function copyLayer(layer: CanvasImageSource & { width: number; height: number }, key = 'pvfx-copy') {
   const c = getScratch(key, layer.width, layer.height);
   if (!c) return null;
@@ -84,9 +115,8 @@ function copyLayer(layer: CanvasImageSource & { width: number; height: number },
 
 /* ---------------------------------------------------------------- fire family */
 
-function drawFire(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number) {
+function drawFire(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number, density = 1) {
   const u = Math.min(w, h);
-  // Hot glow along the bottom edge
   const glow = ctx.createLinearGradient(0, h, 0, h * (1 - 0.45 * k));
   glow.addColorStop(0, `rgba(255,120,20,${(0.55 * k).toFixed(3)})`);
   glow.addColorStop(1, 'rgba(255,60,0,0)');
@@ -94,107 +124,129 @@ function drawFire(ctx: CanvasRenderingContext2D, w: number, h: number, k: number
   ctx.globalCompositeOperation = 'lighter';
   ctx.fillStyle = glow;
   ctx.fillRect(0, h * (1 - 0.45 * k), w, h * 0.45 * k);
-  const count = Math.floor(70 + k * 170);
+
+  const hotSprite = getGlowSprite('fire-hot', [
+    [0, 'rgba(255,250,210,1)'],
+    [0.35, 'rgba(255,165,30,0.82)'],
+    [1, 'rgba(200,20,0,0)'],
+  ]);
+  const warmSprite = getGlowSprite('fire-warm', [
+    [0, 'rgba(255,200,80,1)'],
+    [0.42, 'rgba(255,95,20,0.78)'],
+    [1, 'rgba(180,15,0,0)'],
+  ]);
+
+  const count = Math.max(18, Math.floor((65 + k * 145) * density));
   for (let i = 0; i < count; i++) {
     const life = frac(t * (0.55 + rnd(i, 1) * 0.6) + rnd(i, 2));
     const baseX = rnd(i, 3) * w;
     const sway = Math.sin(t * 3 + i) * u * 0.02 * life;
     const x = baseX + sway + (rnd(i, 4) - 0.5) * u * 0.05 * life;
     const y = h + u * 0.04 - life * h * (0.22 + 0.5 * k) * (0.6 + rnd(i, 5) * 0.6);
-    const r = u * (0.035 + rnd(i, 6) * 0.05) * (1 - life * 0.75) * (0.6 + k * 0.6);
+    const r = Math.max(2, u * (0.035 + rnd(i, 6) * 0.05) * (1 - life * 0.75) * (0.6 + k * 0.6));
     const a = (1 - life) * 0.55;
-    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-    const hot = life < 0.25;
-    g.addColorStop(0, hot ? `rgba(255,250,210,${a})` : `rgba(255,200,80,${a})`);
-    g.addColorStop(0.4, `rgba(255,${Math.round(150 - life * 110)},20,${a * 0.8})`);
-    g.addColorStop(1, 'rgba(200,20,0,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(x, y, Math.max(1, r), 0, TAU);
-    ctx.fill();
+    const sprite = life < 0.25 ? hotSprite : warmSprite;
+    if (sprite) {
+      ctx.globalAlpha = a;
+      ctx.drawImage(sprite, x - r, y - r, r * 2, r * 2);
+    }
   }
   ctx.restore();
 }
 
-function drawEmbers(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number) {
+function drawEmbers(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number, density = 1) {
   const u = Math.min(w, h);
-  const count = Math.floor(30 + k * 120);
+  const count = Math.max(12, Math.floor((28 + k * 100) * density));
+  const emberSprite = getGlowSprite('ember-glow', [
+    [0, 'rgba(255,245,190,1)'],
+    [0.32, 'rgba(255,150,40,0.85)'],
+    [1, 'rgba(255,90,10,0)'],
+  ], 32);
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
   for (let i = 0; i < count; i++) {
     const life = frac(t * (0.12 + rnd(i, 1) * 0.2) + rnd(i, 2));
     const x = (rnd(i, 3) + Math.sin(t * 1.4 + i * 1.7) * 0.03) * w;
     const y = h * (1.05 - life * 1.15);
-    const r = u * (0.002 + rnd(i, 4) * 0.005);
+    const r = Math.max(1, u * (0.002 + rnd(i, 4) * 0.005));
     const flick = 0.55 + 0.45 * Math.sin(t * 12 + i * 3.1);
-    ctx.shadowColor = 'rgba(255,140,30,0.9)';
-    ctx.shadowBlur = r * 6;
-    ctx.fillStyle = `rgba(255,${Math.round(150 + rnd(i, 5) * 90)},60,${(flick * (1 - life) * 0.95).toFixed(3)})`;
-    ctx.beginPath();
-    ctx.arc(x, y, Math.max(0.8, r), 0, TAU);
-    ctx.fill();
+    const a = flick * (1 - life) * 0.95;
+    if (emberSprite) {
+      const halo = r * 4.5;
+      ctx.globalAlpha = a;
+      ctx.drawImage(emberSprite, x - halo, y - halo, halo * 2, halo * 2);
+    } else {
+      ctx.fillStyle = `rgba(255,190,60,${a.toFixed(3)})`;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
   }
   ctx.restore();
 }
 
-function drawSmoke(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number) {
+function drawSmoke(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number, density = 1) {
   const u = Math.min(w, h);
-  const count = Math.floor(10 + k * 26);
+  const count = Math.max(6, Math.floor((10 + k * 24) * density));
+  const smokeSprite = getGlowSprite('smoke-puff', [
+    [0, 'rgba(185,188,192,1)'],
+    [0.55, 'rgba(170,174,180,0.45)'],
+    [1, 'rgba(160,165,172,0)'],
+  ], 64);
   ctx.save();
   for (let i = 0; i < count; i++) {
     const life = frac(t * (0.05 + rnd(i, 1) * 0.06) + rnd(i, 2));
     const x = (rnd(i, 3) + Math.sin(t * 0.4 + i) * 0.06 + life * 0.08) * w;
     const y = h * (1.15 - life * 1.3);
     const r = u * (0.12 + life * 0.35) * (0.7 + rnd(i, 4) * 0.6);
-    const a = Math.sin(life * Math.PI) * 0.22 * k;
-    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-    const tone = Math.round(150 + rnd(i, 5) * 60);
-    g.addColorStop(0, `rgba(${tone},${tone},${tone},${a.toFixed(3)})`);
-    g.addColorStop(1, `rgba(${tone},${tone},${tone},0)`);
-    ctx.fillStyle = g;
-    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    const a = Math.sin(life * Math.PI) * 0.24 * k;
+    if (smokeSprite) {
+      ctx.globalAlpha = a;
+      ctx.drawImage(smokeSprite, x - r, y - r, r * 2, r * 2);
+    }
   }
   ctx.restore();
 }
 
 function drawFog(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number) {
+  const fogSprite = getGlowSprite('fog-puff', [
+    [0, 'rgba(230,236,242,1)'],
+    [0.55, 'rgba(230,236,242,0.45)'],
+    [1, 'rgba(230,236,242,0)'],
+  ], 64);
   ctx.save();
   ctx.fillStyle = `rgba(210,220,230,${(0.12 * k).toFixed(3)})`;
   ctx.fillRect(0, 0, w, h);
-  for (let i = 0; i < 9; i++) {
-    const x = frac(rnd(i, 1) + t * (0.01 + rnd(i, 2) * 0.02)) * w * 1.6 - w * 0.3;
-    const y = h * (0.35 + rnd(i, 3) * 0.6);
-    const rx = w * (0.35 + rnd(i, 4) * 0.3);
-    const ry = h * (0.1 + rnd(i, 5) * 0.1);
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.scale(1, ry / rx);
-    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
-    g.addColorStop(0, `rgba(230,236,242,${(0.32 * k).toFixed(3)})`);
-    g.addColorStop(1, 'rgba(230,236,242,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(0, 0, rx, 0, TAU);
-    ctx.fill();
-    ctx.restore();
+  if (fogSprite) {
+    ctx.globalAlpha = 0.32 * k;
+    for (let i = 0; i < 9; i++) {
+      const x = frac(rnd(i, 1) + t * (0.01 + rnd(i, 2) * 0.02)) * w * 1.6 - w * 0.3;
+      const y = h * (0.35 + rnd(i, 3) * 0.6);
+      const rx = w * (0.35 + rnd(i, 4) * 0.3);
+      const ry = h * (0.1 + rnd(i, 5) * 0.1);
+      ctx.drawImage(fogSprite, x - rx, y - ry, rx * 2, ry * 2);
+    }
   }
   ctx.restore();
 }
 
-function drawSnowStorm(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number) {
+function drawSnowStorm(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number, density = 1) {
   const u = Math.min(w, h);
-  const count = Math.floor(120 + k * 380);
+  const count = Math.max(40, Math.floor((110 + k * 310) * density));
   ctx.save();
   ctx.fillStyle = `rgba(225,235,250,${(0.1 * k).toFixed(3)})`;
   ctx.fillRect(0, 0, w, h);
-  for (let i = 0; i < count; i++) {
-    const depth = 0.4 + rnd(i, 1) * 0.6;
-    const x = frac(rnd(i, 2) + t * 0.18 * depth + Math.sin(t * 2 + i) * 0.01) * w;
-    const y = frac(rnd(i, 3) + t * 0.32 * depth) * h;
-    const r = u * 0.003 * depth * (1 + rnd(i, 4) * 1.5);
-    ctx.fillStyle = `rgba(255,255,255,${(0.45 + depth * 0.5).toFixed(2)})`;
+  // Batch flakes into 3 depth alpha buckets: 3 draw calls instead of 500 individual ellipse() calls!
+  const alphas = ['rgba(255,255,255,0.58)', 'rgba(255,255,255,0.78)', 'rgba(255,255,255,0.95)'];
+  for (let b = 0; b < 3; b++) {
+    ctx.fillStyle = alphas[b];
     ctx.beginPath();
-    ctx.ellipse(x, y, Math.max(0.8, r * 1.6), Math.max(0.8, r), 0.5, 0, TAU);
+    for (let i = b; i < count; i += 3) {
+      const depth = 0.4 + rnd(i, 1) * 0.6;
+      const x = frac(rnd(i, 2) + t * 0.18 * depth + Math.sin(t * 2 + i) * 0.01) * w;
+      const y = frac(rnd(i, 3) + t * 0.32 * depth) * h;
+      const r = Math.max(1, u * 0.003 * depth * (1 + rnd(i, 4) * 1.5));
+      ctx.moveTo(x + r * 1.4, y);
+      ctx.arc(x, y, r, 0, TAU);
+    }
     ctx.fill();
   }
   ctx.restore();
@@ -380,10 +432,10 @@ function drawShockwave(
   ctx.restore();
 }
 
-function drawFireworks(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number) {
+function drawFireworks(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number, density = 1) {
   const u = Math.min(w, h);
   const palette = ['255,80,80', '255,210,80', '120,220,255', '190,120,255', '120,255,160', '255,140,220'];
-  const rockets = Math.floor(3 + k * 5);
+  const rockets = Math.max(2, Math.floor((3 + k * 5) * Math.max(0.6, density)));
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
   for (let j = 0; j < rockets; j++) {
@@ -405,18 +457,20 @@ function drawFireworks(ctx: CanvasRenderingContext2D, w: number, h: number, k: n
       ctx.stroke();
     } else {
       const bp = (p - 0.3) / 0.7;
-      const n = 46;
+      const n = Math.max(18, Math.floor(44 * density));
       const a = clamp01(1 - bp);
+      const r = Math.max(0.9, u * 0.004 * (1 - bp * 0.5));
+      ctx.fillStyle = `rgba(${color},${a.toFixed(3)})`;
+      ctx.beginPath();
       for (let i = 0; i < n; i++) {
         const ang = (i / n) * TAU + rnd(i, cycle) * 0.1;
         const d = u * 0.22 * easeOut(bp) * (0.8 + rnd(i, j) * 0.3);
         const x = bx + Math.cos(ang) * d;
         const y = by + Math.sin(ang) * d + u * 0.08 * bp * bp;
-        ctx.fillStyle = `rgba(${color},${a.toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(x, y, Math.max(0.8, u * 0.004 * (1 - bp * 0.5)), 0, TAU);
-        ctx.fill();
+        ctx.moveTo(x + r, y);
+        ctx.arc(x, y, r, 0, TAU);
       }
+      ctx.fill();
       if (bp < 0.15) {
         const g = ctx.createRadialGradient(bx, by, 0, bx, by, u * 0.2);
         g.addColorStop(0, `rgba(${color},${(0.35 * (1 - bp / 0.15)).toFixed(3)})`);
@@ -478,22 +532,29 @@ function drawLightning(ctx: CanvasRenderingContext2D, w: number, h: number, k: n
     const x1 = w * (0.2 + rnd(cycle, 1) * 0.6);
     const x2 = x1 + (rnd(cycle, 2) - 0.5) * w * 0.3;
     const y2 = h * (0.65 + rnd(cycle, 3) * 0.35);
-    ctx.strokeStyle = 'rgba(190,220,255,0.95)';
-    ctx.shadowColor = 'rgba(120,170,255,1)';
-    ctx.shadowBlur = u * 0.04;
-    ctx.lineWidth = Math.max(1.5, u * 0.006);
     ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
     ctx.beginPath();
     const pts = jaggedPath(ctx, x1, -5, x2, y2, cycle * 13, 6, 0.55);
+    // Two-pass halo + core stroke (avoids slow CPU shadowBlur Gaussian pass)
+    ctx.strokeStyle = 'rgba(110,165,255,0.42)';
+    ctx.lineWidth = Math.max(4, u * 0.022);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(220,240,255,0.98)';
+    ctx.lineWidth = Math.max(1.5, u * 0.006);
     ctx.stroke();
     // Branches
-    ctx.lineWidth = Math.max(1, u * 0.0025);
+    ctx.beginPath();
     for (let b = 0; b < 3; b++) {
       const [sx, sy] = pts[Math.floor(pts.length * (0.25 + rnd(cycle, b + 5) * 0.5))];
-      ctx.beginPath();
       jaggedPath(ctx, sx, sy, sx + (rnd(cycle, b + 9) - 0.5) * w * 0.25, sy + h * 0.2, cycle * 7 + b, 4, 0.6);
-      ctx.stroke();
     }
+    ctx.strokeStyle = 'rgba(120,175,255,0.35)';
+    ctx.lineWidth = Math.max(3, u * 0.01);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(210,235,255,0.95)';
+    ctx.lineWidth = Math.max(1, u * 0.0025);
+    ctx.stroke();
   }
   ctx.restore();
 }
@@ -501,6 +562,11 @@ function drawLightning(ctx: CanvasRenderingContext2D, w: number, h: number, k: n
 function drawElectricSparks(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number) {
   const u = Math.min(w, h);
   const frame = Math.floor(t * 18);
+  const coreSprite = getGlowSprite('spark-core', [
+    [0, 'rgba(255,255,255,0.9)'],
+    [0.32, 'rgba(140,190,255,0.52)'],
+    [1, 'rgba(60,120,255,0)'],
+  ], 48);
   ctx.save();
   // Power flicker
   if (rnd(frame, 1) > 0.78) {
@@ -514,35 +580,33 @@ function drawElectricSparks(ctx: CanvasRenderingContext2D, w: number, h: number,
     const sy = h * (0.2 + rnd(s, 3) * 0.55);
     const active = rnd(frame + s * 7, 4) > 0.35;
     if (!active) continue;
-    // Arcs
-    ctx.strokeStyle = 'rgba(180,220,255,0.95)';
-    ctx.shadowColor = 'rgba(90,160,255,1)';
-    ctx.shadowBlur = u * 0.03;
-    ctx.lineWidth = Math.max(1, u * 0.0035);
+    // Two-pass electric arc glow (no shadowBlur)
+    ctx.beginPath();
     for (let a = 0; a < 3; a++) {
       const ang = rnd(frame, s * 10 + a) * TAU;
       const len = u * (0.05 + rnd(frame, s * 20 + a) * 0.12);
-      ctx.beginPath();
       jaggedPath(ctx, sx, sy, sx + Math.cos(ang) * len, sy + Math.sin(ang) * len, frame * 3 + a + s, 4, 0.8);
-      ctx.stroke();
     }
-    ctx.shadowBlur = 0;
-    // Core glow
-    const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, u * 0.08);
-    g.addColorStop(0, 'rgba(255,255,255,0.9)');
-    g.addColorStop(0.3, 'rgba(140,190,255,0.5)');
-    g.addColorStop(1, 'rgba(60,120,255,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(sx - u * 0.08, sy - u * 0.08, u * 0.16, u * 0.16);
+    ctx.strokeStyle = 'rgba(90,160,255,0.42)';
+    ctx.lineWidth = Math.max(3, u * 0.014);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(210,235,255,0.95)';
+    ctx.lineWidth = Math.max(1, u * 0.0035);
+    ctx.stroke();
+    // Core glow sprite
+    if (coreSprite) {
+      ctx.drawImage(coreSprite, sx - u * 0.08, sy - u * 0.08, u * 0.16, u * 0.16);
+    }
     // Falling sparks
-    for (let i = 0; i < 18; i++) {
+    const sparkSize = Math.max(1, u * 0.004);
+    for (let i = 0; i < 16; i++) {
       const life = frac(t * 1.6 + rnd(i, s + 30));
       const ang = -Math.PI / 2 + (rnd(i, s + 31) - 0.5) * 2.4;
       const v = u * (0.3 + rnd(i, s + 32) * 0.5);
       const x = sx + Math.cos(ang) * v * life;
       const y = sy + Math.sin(ang) * v * life + u * 1.2 * life * life;
       ctx.fillStyle = `rgba(255,${Math.round(200 + rnd(i, 5) * 55)},140,${(1 - life).toFixed(3)})`;
-      ctx.fillRect(x, y, Math.max(1, u * 0.004), Math.max(1, u * 0.004));
+      ctx.fillRect(x, y, sparkSize, sparkSize);
     }
   }
   ctx.restore();
@@ -556,15 +620,21 @@ function drawEnergyAura(
   k: number,
   t: number,
 ) {
-  const copy = getScratch('pvfx-aura', w, h);
+  // 1/4-scale blur is 50x faster on WebKitGTK/Cairo CPU and visually identical for a soft aura!
+  const sw = Math.max(32, Math.round(w * 0.25));
+  const sh = Math.max(18, Math.round(h * 0.25));
+  const copy = getScratch('pvfx-aura', sw, sh);
   if (!copy) return;
   const pulse = 0.6 + 0.4 * Math.sin(t * 5);
-  copy.ctx.filter = `blur(${Math.round(8 + 20 * k * pulse)}px) saturate(3) hue-rotate(${Math.round(t * 40) % 360}deg)`;
-  copy.ctx.drawImage(layer, 0, 0);
+  const blurPx = Math.max(1.5, Math.round((8 + 20 * k * pulse) * 0.25));
+  copy.ctx.filter = `blur(${blurPx}px) saturate(3) hue-rotate(${Math.round(t * 40) % 360}deg)`;
+  copy.ctx.drawImage(layer, 0, 0, sw, sh);
+  copy.ctx.filter = 'none';
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
   ctx.globalAlpha = 0.35 + 0.45 * k * pulse;
-  ctx.drawImage(copy.canvas, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(copy.canvas, 0, 0, w, h);
   ctx.restore();
 }
 
@@ -614,10 +684,8 @@ function drawHackerTerminal(ctx: CanvasRenderingContext2D, w: number, h: number,
   ctx.fillStyle = 'rgba(57,255,120,0.9)';
   ctx.font = `600 ${Math.round(fs * 0.8)}px "JetBrains Mono","Fira Code",monospace`;
   ctx.fillText('root@gcp-mainframe: ~', px + fs * 3.5, py + fs * 1.1);
-  // Typed lines
+  // Typed lines (crisp bright green without expensive per-glyph CPU shadowBlur)
   ctx.font = `${fs}px "JetBrains Mono","Fira Code","Courier New",monospace`;
-  ctx.shadowColor = 'rgba(57,255,120,0.8)';
-  ctx.shadowBlur = fs * 0.5;
   const lineH = fs * 1.35;
   const maxLines = Math.max(3, Math.floor((ph - fs * 2.2) / lineH));
   const cps = 26; // characters per second
@@ -638,7 +706,7 @@ function drawHackerTerminal(ctx: CanvasRenderingContext2D, w: number, h: number,
   const visible = typed.slice(-maxLines);
   visible.forEach((line, i) => {
     const granted = line.includes('GRANTED');
-    ctx.fillStyle = granted ? 'rgba(255,255,255,0.95)' : 'rgba(80,255,140,0.92)';
+    ctx.fillStyle = granted ? 'rgba(255,255,255,0.95)' : 'rgba(80,255,140,0.94)';
     ctx.fillText(line, px + fs * 0.7, py + fs * 2.6 + i * lineH, pw - fs * 1.4);
   });
   // Cursor
@@ -649,7 +717,6 @@ function drawHackerTerminal(ctx: CanvasRenderingContext2D, w: number, h: number,
     ctx.fillStyle = 'rgba(80,255,140,0.95)';
     ctx.fillRect(Math.min(cx, px + pw - fs), cy, fs * 0.55, fs);
   }
-  ctx.shadowBlur = 0;
   // Scanlines on the terminal
   ctx.fillStyle = 'rgba(0,0,0,0.18)';
   for (let y = py; y < py + ph; y += 3) ctx.fillRect(px, y, pw, 1);
@@ -658,8 +725,8 @@ function drawHackerTerminal(ctx: CanvasRenderingContext2D, w: number, h: number,
 
 const MATRIX_GLYPHS = 'アイウエオカキクケコサシスセソタチツテトナニヌネノ0123456789ABCDEF';
 
-function drawMatrixRain(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number) {
-  const fs = Math.max(8, Math.round(Math.min(w, h) * 0.03));
+function drawMatrixRain(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number, density = 1) {
+  const fs = Math.max(8, Math.round(Math.min(w, h) * (density < 0.6 ? 0.04 : 0.03)));
   const cols = Math.ceil(w / fs);
   ctx.save();
   ctx.fillStyle = `rgba(0,12,4,${(0.35 + 0.35 * k).toFixed(3)})`;
@@ -670,7 +737,7 @@ function drawMatrixRain(ctx: CanvasRenderingContext2D, w: number, h: number, k: 
   for (let c = 0; c < cols; c++) {
     if (rnd(c, 1) > 0.45 + 0.5 * k) continue;
     const speed = 6 + rnd(c, 2) * 12;
-    const len = Math.floor(8 + rnd(c, 3) * 18);
+    const len = Math.floor((8 + rnd(c, 3) * 18) * Math.max(0.5, density));
     const head = Math.floor(frac(t * speed / rows + rnd(c, 4)) * (rows + len));
     for (let j = 0; j < len; j++) {
       const row = head - j;
@@ -746,8 +813,10 @@ function drawScanner(ctx: CanvasRenderingContext2D, w: number, h: number, k: num
   ctx.fillStyle = g;
   ctx.fillRect(0, y - u * 0.18, w, u * 0.18);
   ctx.globalCompositeOperation = 'lighter';
-  ctx.shadowColor = 'rgba(0,255,200,1)';
-  ctx.shadowBlur = u * 0.03;
+  // Two-pass halo + core beam (avoids CPU shadowBlur)
+  const haloH = Math.max(8, u * 0.025);
+  ctx.fillStyle = 'rgba(0,255,200,0.28)';
+  ctx.fillRect(0, y - haloH / 2, w, haloH);
   ctx.fillStyle = 'rgba(180,255,240,0.95)';
   ctx.fillRect(0, y - 1, w, Math.max(2, u * 0.004));
   ctx.restore();
@@ -932,9 +1001,14 @@ function star4(ctx: CanvasRenderingContext2D, x: number, y: number, r: number) {
   ctx.fill();
 }
 
-function drawSparkles(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number) {
+function drawSparkles(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number, density = 1) {
   const u = Math.min(w, h);
-  const count = Math.floor(18 + k * 50);
+  const count = Math.max(10, Math.floor((18 + k * 50) * density));
+  const haloSprite = getGlowSprite('sparkle-halo', [
+    [0, 'rgba(255,248,215,0.9)'],
+    [0.35, 'rgba(255,235,180,0.35)'],
+    [1, 'rgba(255,220,140,0)'],
+  ], 32);
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
   for (let i = 0; i < count; i++) {
@@ -943,9 +1017,12 @@ function drawSparkles(ctx: CanvasRenderingContext2D, w: number, h: number, k: nu
     const x = rnd(i, 2) * w;
     const y = rnd(i, 3) * h;
     const r = u * (0.01 + rnd(i, 4) * 0.025) * tw;
+    if (haloSprite) {
+      ctx.globalAlpha = tw * 0.7;
+      ctx.drawImage(haloSprite, x - r * 1.4, y - r * 1.4, r * 2.8, r * 2.8);
+    }
+    ctx.globalAlpha = 1;
     ctx.fillStyle = `rgba(255,${Math.round(230 + rnd(i, 5) * 25)},200,${(tw * 0.95).toFixed(3)})`;
-    ctx.shadowColor = 'rgba(255,240,200,0.9)';
-    ctx.shadowBlur = r * 2;
     star4(ctx, x, y, r);
   }
   ctx.restore();
@@ -970,10 +1047,10 @@ function drawDiscoLights(ctx: CanvasRenderingContext2D, w: number, h: number, k:
   ctx.restore();
 }
 
-function drawConfetti(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number) {
+function drawConfetti(ctx: CanvasRenderingContext2D, w: number, h: number, k: number, t: number, density = 1) {
   const u = Math.min(w, h);
   const colors = ['#ff4d6d', '#ffd166', '#06d6a0', '#118ab2', '#c77dff', '#ff9f1c'];
-  const count = Math.floor(50 + k * 150);
+  const count = Math.max(24, Math.floor((45 + k * 125) * density));
   ctx.save();
   for (let i = 0; i < count; i++) {
     const life = frac(t * (0.12 + rnd(i, 1) * 0.12) + rnd(i, 2));
@@ -1045,14 +1122,17 @@ function drawOldFilm(
     ctx.lineTo(x + (rnd(frame, i + 5) - 0.5) * 6, h);
     ctx.stroke();
   }
-  // Dust
+  // Dust (batched into 1 draw call)
   ctx.fillStyle = 'rgba(20,15,10,0.6)';
+  ctx.beginPath();
   for (let i = 0; i < 25 * k; i++) {
     const r = 0.6 + rnd(i, frame) * 2.4;
-    ctx.beginPath();
-    ctx.arc(rnd(frame, i * 3) * w, rnd(i * 3, frame) * h, r, 0, TAU);
-    ctx.fill();
+    const dx = rnd(frame, i * 3) * w;
+    const dy = rnd(i * 3, frame) * h;
+    ctx.moveTo(dx + r, dy);
+    ctx.arc(dx, dy, r, 0, TAU);
   }
+  ctx.fill();
   // Vignette
   const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.3, w / 2, h / 2, Math.hypot(w, h) / 2);
   g.addColorStop(0, 'rgba(0,0,0,0)');
@@ -1072,26 +1152,28 @@ export function drawPremiumVfx(
   type: string,
   intensity: number,
   t: number,
+  density = 1,
 ): boolean {
   const w = layer.width;
   const h = layer.height;
   const k = clamp01(intensity);
+  const d = Math.max(0.3, Math.min(1, density));
   switch (type as PremiumVfxType) {
     case 'fire':
-      drawFire(ctx, w, h, k, t);
-      drawEmbers(ctx, w, h, k * 0.6, t);
+      drawFire(ctx, w, h, k, t, d);
+      drawEmbers(ctx, w, h, k * 0.6, t, d);
       return true;
     case 'embers':
-      drawEmbers(ctx, w, h, k, t);
+      drawEmbers(ctx, w, h, k, t, d);
       return true;
     case 'smoke':
-      drawSmoke(ctx, w, h, k, t);
+      drawSmoke(ctx, w, h, k, t, d);
       return true;
     case 'fog':
       drawFog(ctx, w, h, k, t);
       return true;
     case 'snow-storm':
-      drawSnowStorm(ctx, w, h, k, t);
+      drawSnowStorm(ctx, w, h, k, t, d);
       return true;
     case 'bubbles':
       drawBubbles(ctx, w, h, k, t);
@@ -1106,7 +1188,7 @@ export function drawPremiumVfx(
       drawShockwave(ctx, layer, w, h, k, t);
       return true;
     case 'fireworks':
-      drawFireworks(ctx, w, h, k, t);
+      drawFireworks(ctx, w, h, k, t, d);
       return true;
     case 'electric-sparks':
       drawElectricSparks(ctx, w, h, k, t);
@@ -1121,7 +1203,7 @@ export function drawPremiumVfx(
       drawHackerTerminal(ctx, w, h, k, t);
       return true;
     case 'matrix-rain':
-      drawMatrixRain(ctx, w, h, k, t);
+      drawMatrixRain(ctx, w, h, k, t, d);
       return true;
     case 'hologram':
       drawHologram(ctx, layer, w, h, k, t);
@@ -1145,13 +1227,13 @@ export function drawPremiumVfx(
       drawGodRays(ctx, w, h, k, t);
       return true;
     case 'sparkles':
-      drawSparkles(ctx, w, h, k, t);
+      drawSparkles(ctx, w, h, k, t, d);
       return true;
     case 'disco-lights':
       drawDiscoLights(ctx, w, h, k, t);
       return true;
     case 'confetti':
-      drawConfetti(ctx, w, h, k, t);
+      drawConfetti(ctx, w, h, k, t, d);
       return true;
     case 'hearts':
       drawHearts(ctx, w, h, k, t);

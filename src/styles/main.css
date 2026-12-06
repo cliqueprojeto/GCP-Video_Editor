@@ -796,6 +796,34 @@ button {
 @keyframes vfxHue { from { filter: hue-rotate(0deg) saturate(1.9); } to { filter: hue-rotate(360deg) saturate(1.9); } }
 @keyframes vfxFall { from { transform: translateY(-18px); } to { transform: translateY(34px); } }
 
+/* Performance guard (Linux WebKitGTK / CPU Cairo): pause 50+ sidebar FX/transition thumbnail
+   CSS animations when idle, animating ONLY on hover/focus, and force-pause all during playback! */
+.fx-thumb .mini-scene,
+.fx-thumb .mini-scene-b,
+.fx-thumb::after,
+.fx-thumb::before {
+  animation-play-state: paused !important;
+}
+
+.fx-card:hover .fx-thumb .mini-scene,
+.fx-card:hover .fx-thumb .mini-scene-b,
+.fx-card:hover .fx-thumb::after,
+.fx-card:hover .fx-thumb::before,
+.fx-card:focus-visible .fx-thumb .mini-scene,
+.fx-card:focus-visible .fx-thumb .mini-scene-b,
+.fx-card:focus-visible .fx-thumb::after,
+.fx-card:focus-visible .fx-thumb::before {
+  animation-play-state: running !important;
+}
+
+html.is-playing .fx-thumb .mini-scene,
+html.is-playing .fx-thumb .mini-scene-b,
+html.is-playing .fx-thumb::after,
+html.is-playing .fx-thumb::before,
+html.is-playing .motion-preview-box {
+  animation-play-state: paused !important;
+}
+
 /* Live Text Template Preview Card */
 .text-preview-thumb {
   display: grid;
