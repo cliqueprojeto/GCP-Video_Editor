@@ -71,6 +71,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
 
   const mediaRef = useRef<Map<string, MediaEl>>(new Map());
   const holdRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const primedRef = useRef(new Set<string>());
   const reportedRef = useRef<Set<string>>(new Set());
   const dirtyRef = useRef(true);
   const mutedFallbackRef = useRef<Set<string>>(new Set());
@@ -79,6 +80,17 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       dirtyRef.current = true;
     },
   });
+
+  // Repaint once bundled fonts finish loading (canvas text would otherwise keep the fallback).
+  useEffect(() => {
+    const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+    if (!fonts?.addEventListener) return;
+    const onDone = () => {
+      dirtyRef.current = true;
+    };
+    fonts.addEventListener('loadingdone', onDone);
+    return () => fonts.removeEventListener('loadingdone', onDone);
+  }, []);
 
   const project = useEditorStore((s) => s.project);
   const previewQuality = useEditorStore((s) => s.settings.hardware.previewQuality);
@@ -130,6 +142,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         }
         media.addEventListener('loadeddata', markDirty);
         media.addEventListener('seeked', markDirty);
+        media.addEventListener('canplay', markDirty);
         media.addEventListener('error', () => {
           if (asset.kind !== 'video' || reportedRef.current.has(asset.id)) return;
           reportedRef.current.add(asset.id);
@@ -260,6 +273,28 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           }
         } else if (!shouldPlay && !el.paused) {
           el.pause();
+        }
+        // Android WebView / Safari: a paused element loaded with preload=metadata may never decode a
+        // frame, which leaves the preview black. Prime it once with a muted play → pause.
+        if (!shouldPlay && el instanceof HTMLVideoElement && el.readyState < 2 && !primedRef.current.has(assetId)) {
+          primedRef.current.add(assetId);
+          el.preload = 'auto';
+          const wasMuted = el.muted;
+          el.muted = true;
+          el.play()
+            .then(() => {
+              if (!useEditorStore.getState().playing) el.pause();
+              el.muted = wasMuted;
+              try {
+                el.currentTime = target;
+              } catch {
+                /* ignore */
+              }
+              dirtyRef.current = true;
+            })
+            .catch(() => {
+              el.muted = wasMuted;
+            });
         }
       }
       return active;

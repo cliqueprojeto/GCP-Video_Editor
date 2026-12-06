@@ -23,6 +23,7 @@ import { useUiStore, toast } from '../store/uiStore';
 import { useT } from '../i18n';
 import { ASPECT_RATIOS } from '../lib/presets';
 import { captureCanvasSnapshot } from '../lib/compositor';
+import { rgbToHex } from '../lib/chromaKey';
 import { usePlaybackEngine } from '../lib/usePlaybackEngine';
 import {
   canDetachPreview,
@@ -60,6 +61,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
 
   const drawBrush = useUiStore((s) => s.drawBrush);
   const setDrawBrush = useUiStore((s) => s.setDrawBrush);
+  const eyedropperOn = useUiStore((s) => !!s.eyedropper);
   const detached = useUiStore((s) => s.previewDetached);
   const setDetached = useUiStore((s) => s.setPreviewDetached);
   const fullscreen = useUiStore((s) => s.previewFullscreen);
@@ -192,6 +194,32 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const picker = useUiStore.getState().eyedropper;
+    if (picker) {
+      const cv = e.currentTarget;
+      const r = cv.getBoundingClientRect();
+      const x = Math.round(((e.clientX - r.left) / Math.max(1, r.width)) * cv.width);
+      const y = Math.round(((e.clientY - r.top) / Math.max(1, r.height)) * cv.height);
+      try {
+        const px = cv.getContext('2d')?.getImageData(Math.max(0, x - 2), Math.max(0, y - 2), 5, 5).data;
+        if (px) {
+          let rr = 0;
+          let gg = 0;
+          let bb = 0;
+          const n = px.length / 4;
+          for (let i = 0; i < px.length; i += 4) {
+            rr += px[i];
+            gg += px[i + 1];
+            bb += px[i + 2];
+          }
+          picker(rgbToHex(rr / n, gg / n, bb / n));
+        }
+      } catch {
+        /* ignore */
+      }
+      useUiStore.getState().setEyedropper(null);
+      return;
+    }
     if (drawBrush.active) {
       e.currentTarget.setPointerCapture(e.pointerId);
       const pt = toNormalizedPoint(e);
@@ -305,7 +333,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
                 </option>
               ))}
             </select>
-            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{project.fps} FPS</span>
+            <span className="pv-fps" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{project.fps} FPS</span>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -315,7 +343,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
               title={t('draw.toggle')}
               disabled={detached}
             >
-              <Pencil size={13} /> {t('draw.title')}
+              <Pencil size={13} /> <span className="pv-label">{t('draw.title')}</span>
             </button>
             <button
               className="icon-btn"
@@ -430,6 +458,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
             >
               <canvas
                 ref={canvasRef}
+                className={eyedropperOn ? 'eyedropper-on' : undefined}
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
@@ -463,7 +492,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
           </button>
         </div>
 
-        <div className="hide-sm" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+        <div className="hide-sm pv-clipcount" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
           {project.clips.length} {t('timeline.clipsCount')}
         </div>
       </div>

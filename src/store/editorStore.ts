@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type {
+  VfxType,
   AppSettings,
   AspectRatioId,
   AudioDspConfig,
@@ -38,6 +39,7 @@ import {
   defaultTransform,
   defaultTransition,
   defaultVfx,
+  VFX_PRESETS,
 } from '../lib/presets';
 import { DEFAULT_SHORTCUTS } from '../lib/shortcuts';
 import { applyTheme } from '../lib/themes';
@@ -60,6 +62,8 @@ import {
 } from '../lib/localDb';
 import { persistAssetBlob, rememberSessionUrl, resolveProjectMedia } from '../lib/mediaResolver';
 import type { AiTimelineAction } from '../ai/actions';
+import { DEFAULT_MOTION } from '../lib/motion';
+import { DEFAULT_KEY } from '../lib/chromaKey';
 
 const SETTINGS_KEY = 'gcp_video_editor_settings_v1';
 const PROJECT_KEY = 'gcp_video_editor_autosave_v1';
@@ -425,6 +429,8 @@ export interface EditorState {
   snapEnabled: boolean;
   magneticGaps: boolean;
   selectedClipId: string | null;
+  /** Multi-selection (Ctrl/Shift-click or the context menu) used for grouping. */
+  selectedClipIds: string[];
   selectedTrackId: string | null;
   hardwareDetected: {
     cpuThreads: number;
@@ -484,6 +490,11 @@ export interface EditorState {
   toggleMagneticGaps: () => void;
   closeTrackGaps: (trackId?: string) => number;
   selectClip: (id: string | null) => void;
+  toggleClipSelection: (id: string) => void;
+  groupClips: (ids?: string[]) => boolean;
+  ungroupClips: (clipId?: string) => boolean;
+  /** Clip ids that act together with this clip (its group plus the multi-selection). */
+  linkedClipIds: (clipId: string) => string[];
   selectTrack: (id: string | null) => void;
   getTotalDuration: () => number;
 
@@ -502,6 +513,8 @@ export interface EditorState {
   addStickerClip: (emoji: string, atTime?: number) => string;
   addIconClip: (iconName: string, style?: Partial<IconStyleConfig>, atTime?: number) => string;
   addShapeClip: (shape: ShapeKind, style?: Partial<ShapeStyleConfig>, atTime?: number) => string;
+  /** Adds an effect (adjustment) layer that applies a VFX over everything below it. */
+  addEffectClip: (vfx: VfxType, name: string, intensity?: number, speed?: number, atTime?: number) => string;
   addDrawingStroke: (stroke: DrawingStroke) => void;
   undoLastDrawingStroke: () => void;
   addSfxClip: (sfxId: string, name: string, atTime?: number) => Promise<string>;
@@ -602,6 +615,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
     snapEnabled: true,
     magneticGaps: false,
     selectedClipId: initialProject.clips[0]?.id ?? null,
+    selectedClipIds: [],
     selectedTrackId: initialProject.tracks[0]?.id ?? null,
     hardwareDetected: {
       cpuThreads: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4,
@@ -1006,7 +1020,60 @@ export const useEditorStore = create<EditorState>((set, get) => {
       });
       return moved;
     },
-    selectClip: (selectedClipId) => set({ selectedClipId }),
+    selectClip: (selectedClipId) =>
+      set((s) => ({
+        selectedClipId,
+        // Clicking a clip that is part of the multi-selection keeps the selection (to drag it together).
+        selectedClipIds: selectedClipId && s.selectedClipIds.includes(selectedClipId) ? s.selectedClipIds : [],
+      })),
+
+    toggleClipSelection: (id) =>
+      set((s) => {
+        const base = s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : [];
+        const next = base.includes(id) ? base.filter((x) => x !== id) : [...base, id];
+        return { selectedClipIds: next, selectedClipId: next.includes(id) ? id : next[next.length - 1] ?? null };
+      }),
+
+    linkedClipIds: (clipId) => {
+      const { project, selectedClipIds } = get();
+      const clip = project.clips.find((c) => c.id === clipId);
+      if (!clip) return [];
+      const ids = new Set<string>([clipId]);
+      if (selectedClipIds.includes(clipId)) selectedClipIds.forEach((x) => ids.add(x));
+      const groups = new Set<string>();
+      for (const id of ids) {
+        const g = project.clips.find((c) => c.id === id)?.groupId;
+        if (g) groups.add(g);
+      }
+      if (groups.size) project.clips.forEach((c) => c.groupId && groups.has(c.groupId) && ids.add(c.id));
+      return [...ids];
+    },
+
+    groupClips: (ids) => {
+      const { selectedClipIds, selectedClipId, project } = get();
+      const list = (ids && ids.length ? ids : selectedClipIds.length ? selectedClipIds : selectedClipId ? [selectedClipId] : [])
+        .filter((id) => project.clips.some((c) => c.id === id));
+      // Include the members of any group already touched, so groups merge instead of splitting.
+      const touched = new Set(project.clips.filter((c) => list.includes(c.id) && c.groupId).map((c) => c.groupId!));
+      const all = new Set(list);
+      project.clips.forEach((c) => c.groupId && touched.has(c.groupId) && all.add(c.id));
+      if (all.size < 2) return false;
+      const gid = uid('grp');
+      commitProject((p) => ({ ...p, clips: p.clips.map((c) => (all.has(c.id) ? { ...c, groupId: gid } : c)) }));
+      set({ selectedClipIds: [] });
+      return true;
+    },
+
+    ungroupClips: (clipId) => {
+      const target = clipId ?? get().selectedClipId;
+      const gid = get().project.clips.find((c) => c.id === target)?.groupId;
+      if (!gid) return false;
+      commitProject((p) => ({
+        ...p,
+        clips: p.clips.map((c) => (c.groupId === gid ? { ...c, groupId: undefined } : c)),
+      }));
+      return true;
+    },
     selectTrack: (selectedTrackId) => set({ selectedTrackId }),
     getTotalDuration: () => computeTimelineDuration(get().project.clips),
 
@@ -1404,6 +1471,23 @@ export const useEditorStore = create<EditorState>((set, get) => {
       return clip.id;
     },
 
+    addEffectClip: (vfx, name, intensity = 75, speed = 1, atTime) => {
+      const { project, playhead } = get();
+      get().pushHistory();
+      const trackId = findTrackByKind(project, 'overlay');
+      const clip = createBaseClip({
+        trackId,
+        kind: 'effect',
+        name,
+        start: Math.max(0, atTime ?? playhead),
+        duration: 4,
+      });
+      clip.vfx = { ...clip.vfx, type: vfx, intensity, speed };
+      commitProject((p) => ({ ...p, clips: [...p.clips, clip] }));
+      set({ selectedClipId: clip.id, selectedClipIds: [] });
+      return clip.id;
+    },
+
     addDrawingStroke: (stroke) => {
       const { project, playhead } = get();
       const existing = project.clips.find(
@@ -1564,11 +1648,15 @@ export const useEditorStore = create<EditorState>((set, get) => {
         get().rippleDeleteClip(target);
         return;
       }
+      const linked = new Set(get().linkedClipIds(target));
       commitProject((p) => ({
         ...p,
-        clips: p.clips.filter((c) => c.id !== target),
+        clips: p.clips.filter((c) => !linked.has(c.id)),
       }));
-      set((s) => ({ selectedClipId: s.selectedClipId === target ? null : s.selectedClipId }));
+      set((s) => ({
+        selectedClipId: s.selectedClipId && linked.has(s.selectedClipId) ? null : s.selectedClipId,
+        selectedClipIds: [],
+      }));
     },
 
     rippleDeleteClip: (clipId) => {
@@ -1594,11 +1682,29 @@ export const useEditorStore = create<EditorState>((set, get) => {
       if (!targetId) return;
       const target = get().project.clips.find((c) => c.id === targetId);
       if (!target) return;
+      const linkedIds = get().linkedClipIds(targetId);
+      if (linkedIds.length > 1) {
+        const members = get().project.clips.filter((c) => linkedIds.includes(c.id));
+        const minStart = Math.min(...members.map((c) => c.start));
+        const maxEnd = Math.max(...members.map((c) => c.start + c.duration));
+        const shift = maxEnd - minStart + 0.1;
+        const newGid = members.some((c) => c.groupId) ? uid('grp') : undefined;
+        const copies: TimelineClip[] = members.map((m) => ({
+          ...JSON.parse(JSON.stringify(m)),
+          id: uid('clip'),
+          start: Number((m.start + shift).toFixed(3)),
+          groupId: m.groupId ? newGid : undefined,
+        }));
+        commitProject((p) => ({ ...p, clips: [...p.clips, ...copies] }));
+        set({ selectedClipId: copies[0]?.id ?? null, selectedClipIds: [] });
+        return;
+      }
       const copy: TimelineClip = {
         ...JSON.parse(JSON.stringify(target)),
         id: uid('clip'),
         start: Number((target.start + target.duration + 0.1).toFixed(3)),
         name: `${target.name} (cópia)`,
+        groupId: undefined,
       };
       commitProject((p) => ({ ...p, clips: [...p.clips, copy] }));
       set({ selectedClipId: copy.id });
@@ -1607,11 +1713,12 @@ export const useEditorStore = create<EditorState>((set, get) => {
     moveClip: (clipId, newStart, newTrackId) => {
       const { snapEnabled, project, playhead } = get();
       let snapped = Math.max(0, newStart);
+      const linkedSet = new Set(get().linkedClipIds(clipId));
       if (snapEnabled) {
         const threshold = 0.16;
         const targets = [0, playhead, ...project.markers.map((m) => m.time)];
         for (const c of project.clips) {
-          if (c.id === clipId) continue;
+          if (linkedSet.has(c.id)) continue;
           targets.push(c.start, c.start + c.duration);
         }
         for (const t of targets) {
@@ -1620,6 +1727,31 @@ export const useEditorStore = create<EditorState>((set, get) => {
             break;
           }
         }
+      }
+      const linked = get().linkedClipIds(clipId);
+      if (linked.length > 1) {
+        const self = project.clips.find((c) => c.id === clipId);
+        if (!self) return;
+        const members = project.clips.filter((c) => linked.includes(c.id));
+        const minStart = Math.min(...members.map((c) => c.start));
+        // The whole group stops at 0 instead of squashing its first clip.
+        const delta = Math.max(snapped - self.start, -minStart);
+        commitProject(
+          (p) => ({
+            ...p,
+            clips: p.clips.map((c) =>
+              linked.includes(c.id)
+                ? {
+                    ...c,
+                    start: Number((c.start + delta).toFixed(3)),
+                    trackId: c.id === clipId ? newTrackId ?? c.trackId : c.trackId,
+                  }
+                : c,
+            ),
+          }),
+          false,
+        );
+        return;
       }
       commitProject(
         (p) => ({
@@ -2345,6 +2477,61 @@ export const useEditorStore = create<EditorState>((set, get) => {
                 color: act.color ?? '#38bdf8',
               });
               applied++;
+              break;
+            }
+            case 'add_effect_layer': {
+              const trackId = findTrackByKind(p, 'overlay');
+              const fx = createBaseClip({
+                trackId,
+                kind: 'effect',
+                name: VFX_PRESETS.find((v) => v.id === act.vfxType)?.name.pt ?? act.vfxType,
+                start: Math.max(0, act.start),
+                duration: Math.max(0.3, act.duration),
+              });
+              fx.vfx = { ...fx.vfx, type: act.vfxType, intensity: act.intensity ?? 75, speed: act.speed ?? 1 };
+              p.clips.push(fx);
+              applied++;
+              break;
+            }
+            case 'apply_motion': {
+              const targets = act.clipId
+                ? p.clips.filter((c) => c.id === act.clipId)
+                : p.clips.filter((c) => c.kind === 'text');
+              p.clips = p.clips.map((c) => {
+                if (!targets.includes(c)) return c;
+                applied++;
+                return {
+                  ...c,
+                  motion: {
+                    ...DEFAULT_MOTION,
+                    ...(c.motion ?? {}),
+                    ...(act.in ? { in: act.in } : {}),
+                    ...(act.out ? { out: act.out } : {}),
+                    ...(act.loop ? { loop: act.loop } : {}),
+                    ...(act.path ? { path: act.path } : {}),
+                  },
+                };
+              });
+              break;
+            }
+            case 'chroma_key': {
+              p.clips = p.clips.map((c) => {
+                if (act.clipId ? c.id !== act.clipId : c.kind !== 'video' && c.kind !== 'image') return c;
+                if (c.kind !== 'video' && c.kind !== 'image') return c;
+                applied++;
+                return {
+                  ...c,
+                  key: {
+                    ...DEFAULT_KEY,
+                    ...(c.key ?? {}),
+                    enabled: true,
+                    ...(act.mode ? { mode: act.mode } : {}),
+                    ...(act.color ? { color: act.color } : {}),
+                    ...(act.bgMode ? { bgMode: act.bgMode } : {}),
+                    ...(act.bgColor ? { bgColor: act.bgColor } : {}),
+                  },
+                };
+              });
               break;
             }
             case 'set_metadata': {

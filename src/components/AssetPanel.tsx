@@ -77,6 +77,8 @@ import { toast, useUiStore, type AssetTab } from '../store/uiStore';
 import { openUrl, pickMediaFiles, type PickedMediaFile } from '../lib/platform';
 import { playSfx } from '../lib/audioEngine';
 import { clipsToSrt, detectSilences, getNonSilentRanges, parseSrt } from '../lib/silenceDetector';
+import { PremiumVfxThumb } from './PremiumVfxThumb';
+import { TEXT_EFFECTS } from '../lib/textEffects';
 import { useT } from '../i18n';
 
 export interface AssetPanelProps {
@@ -279,6 +281,13 @@ const LOCAL_STRINGS: Record<string, Record<Lang, string>> = {
   devBy: { pt: 'Desenvolvido por', en: 'Developed by', es: 'Desarrollado por' },
   supportProject: { pt: 'Apoie o projeto', en: 'Support the project', es: 'Apoya el proyecto' },
   appliedTo: { pt: 'Aplicado em', en: 'Applied to', es: 'Aplicado en' },
+  vfxAsLayer: {
+    pt: 'Aplicar como camada de efeito (sobre tudo)',
+    en: 'Apply as effect layer (over everything)',
+    es: 'Aplicar como capa de efecto (sobre todo)',
+  },
+  vfxLayer: { pt: 'camada de efeito', en: 'effect layer', es: 'capa de efecto' },
+  vfxLayerAdded: { pt: 'Camada de efeito adicionada', en: 'Effect layer added', es: 'Capa de efecto añadida' },
   noVisualClip: {
     pt: 'Adicione um vídeo ou imagem à timeline primeiro.',
     en: 'Add a video or image clip to the timeline first.',
@@ -459,6 +468,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   const updateClipTransition = useEditorStore((s) => s.updateClipTransition);
   const updateClipColor = useEditorStore((s) => s.updateClipColor);
   const updateClipVfx = useEditorStore((s) => s.updateClipVfx);
+  const addEffectClip = useEditorStore((s) => s.addEffectClip);
   const updateClipTransform = useEditorStore((s) => s.updateClipTransform);
   const updateClipText = useEditorStore((s) => s.updateClipText);
   const setAspectRatio = useEditorStore((s) => s.setAspectRatio);
@@ -505,7 +515,8 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   const [buttonLabel, setButtonLabel] = useState('Exportar');
 
   const [filterCat, setFilterCat] = useState<'all' | ColorFilterPreset['category']>('all');
-  const [vfxCat, setVfxCat] = useState<'all' | VfxCategory>('all');
+  const [vfxAsLayer, setVfxAsLayer] = useState(false);
+  const [vfxCat, setVfxCat] = useState<'all' | 'premium' | VfxCategory>('all');
 
   const [sfxCat, setSfxCat] = useState<'all' | SfxCategory>('all');
   const [sfxQuery, setSfxQuery] = useState('');
@@ -585,7 +596,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   const filteredVfx = useMemo(
     () =>
       VFX_PRESETS.filter((v) =>
-        vfxCat === 'all' ? true : v.category === vfxCat,
+        vfxCat === 'all' ? true : vfxCat === 'premium' ? !!v.premium : v.category === vfxCat,
       ),
     [vfxCat],
   );
@@ -739,6 +750,27 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   };
 
   const handleApplyVfxPreset = (preset: (typeof VFX_PRESETS)[number]) => {
+    if (preset.id === 'none' && selectedClip?.kind === 'effect') {
+      updateClipVfx(selectedClip.id, { type: 'none' });
+      return;
+    }
+    // Selected effect layer: swap its effect.
+    if (selectedClip?.kind === 'effect' && preset.id !== 'none') {
+      updateClipVfx(selectedClip.id, {
+        type: preset.id,
+        intensity: preset.defaultIntensity,
+        speed: preset.defaultSpeed,
+      });
+      useEditorStore.getState().updateClip(selectedClip.id, { name: preset.name[lang] });
+      toast(`${preset.name[lang]} · ${tl('appliedTo')} ${tl('vfxLayer')}`, 'ok');
+      return;
+    }
+    // Effect layer: explicit choice, or nothing visual to apply to yet.
+    if (preset.id !== 'none' && (vfxAsLayer || !targetVisualClip)) {
+      addEffectClip(preset.id, preset.name[lang], preset.defaultIntensity, preset.defaultSpeed);
+      toast(`${preset.name[lang]} · ${tl('vfxLayerAdded')}`, 'ok');
+      return;
+    }
     if (!targetVisualClip) {
       toast(tl('noVisualClip'), 'warn');
       return;
@@ -1317,6 +1349,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                     ['title', 'text.catTitle'],
                     ['kinetic', 'text.catKinetic'],
                     ['cta', 'text.catCta'],
+                    ['premium', 'text.catPremium'],
                   ] as const
                 ).map(([cat, key]) => (
                   <button key={cat} style={pillStyle(textCat === cat)} onClick={() => setTextCat(cat)}>
@@ -1358,6 +1391,10 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
+                            ...(s.effect && s.effect !== 'none'
+                              ? (TEXT_EFFECTS.find((fx) => fx.id === s.effect)?.css as React.CSSProperties)
+                              : {}),
+                            ...(s.effect && s.effect !== 'none' ? { fontSize: 14 } : {}),
                           }}
                         >
                           {sampleLine}
@@ -2423,9 +2460,13 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                     ['glitch', 'vfx.catGlitch'],
                     ['retro', 'vfx.catRetro'],
                     ['motion', 'vfx.catMotion'],
-                    ['light', 'vfx.catLight'],
+                    ['fire', 'vfx.catFire'],
+                    ['tech', 'vfx.catTech'],
+                    ['party', 'vfx.catParty'],
                     ['weather', 'vfx.catWeather'],
+                    ['light', 'vfx.catLight'],
                     ['stylize', 'vfx.catStylize'],
+                    ['premium', 'vfx.catPremium'],
                   ] as const
                 ).map(([cat, key]) => (
                   <button key={cat} style={pillStyle(vfxCat === cat)} onClick={() => setVfxCat(cat)}>
@@ -2434,9 +2475,15 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                 ))}
               </div>
 
+              <label className="vfx-layer-toggle">
+                <input type="checkbox" checked={vfxAsLayer} onChange={(e) => setVfxAsLayer(e.target.checked)} />
+                <span>{tl('vfxAsLayer')}</span>
+              </label>
+
               <div className="card-grid-2">
                 {filteredVfx.map((vfx) => {
-                  const active = targetVisualClip?.vfx.type === vfx.id;
+                  const active =
+                    (selectedClip?.kind === 'effect' ? selectedClip : targetVisualClip)?.vfx.type === vfx.id;
                   return (
                     <button
                       key={vfx.id}
@@ -2444,7 +2491,8 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                       onClick={() => handleApplyVfxPreset(vfx)}
                     >
                       <div className={`fx-thumb vfx-${vfx.id}`}>
-                        <div className="mini-scene" />
+                        {vfx.premium ? <PremiumVfxThumb type={vfx.id} active={active} /> : <div className="mini-scene" />}
+                        {vfx.premium && !active && <span className="fx-badge fx-premium">PRO</span>}
                         {active && (
                           <span className="fx-badge">
                             <Check size={10} />

@@ -1,3 +1,4 @@
+import type { PremiumVfxType } from '../lib/vfxPremium';
 export type Lang = 'pt' | 'en' | 'es';
 
 export type ThemeId =
@@ -28,7 +29,9 @@ export type ClipKind =
   | 'sticker'
   | 'icon'
   | 'shape'
-  | 'drawing';
+  | 'drawing'
+  /** Adjustment layer: applies its VFX to everything composited below it. */
+  | 'effect';
 
 export type BlendMode =
   | 'source-over'
@@ -89,7 +92,23 @@ export type TransitionType =
   | 'glitch-cut'
   | 'flash'
   | 'blur-dissolve'
-  | 'film-burn';
+  | 'film-burn'
+  | 'diamond'
+  | 'star-iris'
+  | 'heart-iris'
+  | 'clock-wipe'
+  | 'barn-door-h'
+  | 'barn-door-v'
+  | 'blinds'
+  | 'checkerboard'
+  | 'diagonal-wipe'
+  | 'zoom-blur'
+  | 'spin-zoom'
+  | 'bounce-in'
+  | 'light-leak'
+  | 'lightning-flash'
+  | 'shake-cut'
+  | 'bubbles-reveal';
 
 export type VfxType =
   | 'none'
@@ -109,7 +128,8 @@ export type VfxType =
   | 'snow'
   | 'rain'
   | 'bokeh'
-  | 'halftone';
+  | 'halftone'
+  | PremiumVfxType;
 
 export type TextAnimationType =
   | 'none'
@@ -189,6 +209,33 @@ export interface TransformConfig {
   blendMode: BlendMode;
 }
 
+/** Chroma key / color-select background removal (see src/lib/chromaKey.ts). */
+export interface KeyConfig {
+  enabled: boolean;
+  /** chroma: green/blue screen · color: any picked color · luma-dark / luma-light: remove dark or light areas */
+  mode: 'chroma' | 'color' | 'luma-dark' | 'luma-light';
+  color: string;
+  similarity: number; // 0..100
+  smoothness: number; // 0..100
+  spill: number; // 0..100
+  /** What replaces the removed area. */
+  bgMode: 'transparent' | 'color' | 'blur';
+  bgColor: string;
+  invert?: boolean;
+}
+
+/** Animation bank selection (see src/lib/motion.ts). 'none' disables a slot. */
+export interface MotionConfig {
+  in: string;
+  out: string;
+  loop: string;
+  path: string;
+  inDuration: number; // seconds
+  outDuration: number; // seconds
+  loopSpeed: number; // cycles per second
+  amount: number; // 0..2 strength multiplier
+}
+
 export interface AudioDspConfig {
   volume: number;         // 0..2
   muted: boolean;
@@ -235,7 +282,31 @@ export interface TextStyleConfig {
   animationIn: TextAnimationType;
   animationOut: TextAnimationType;
   highlightColor?: string;
+  /** Font effect (neon, gold, 3D…). See src/lib/textEffects.ts. */
+  effect?: TextEffectType;
+  /** Secondary color used by the font effect (glow, extrude, outline). */
+  effectColor?: string;
 }
+
+export type TextEffectType =
+  | 'none'
+  | 'neon'
+  | 'gold'
+  | 'chrome'
+  | 'fire'
+  | 'ice'
+  | 'gradient'
+  | 'rainbow'
+  | 'shine'
+  | 'extrude-3d'
+  | 'long-shadow'
+  | 'outline'
+  | 'double-outline'
+  | 'comic'
+  | 'glitch'
+  | 'retro-80s'
+  | 'hologram'
+  | 'emboss';
 
 export interface IconStyleConfig {
   iconName: string;
@@ -345,6 +416,12 @@ export interface TimelineClip {
   shapeStyle?: ShapeStyleConfig;
   strokes?: DrawingStroke[];
   sfxId?: string;
+  /** Clips sharing a groupId move, delete and duplicate together. */
+  groupId?: string;
+  /** Animation bank: entrance / exit / loop / movement path. */
+  motion?: MotionConfig;
+  /** Chroma key / background replacement for video and image clips. */
+  key?: KeyConfig;
 }
 
 export interface TimelineTrack {

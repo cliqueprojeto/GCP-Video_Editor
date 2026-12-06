@@ -14,7 +14,7 @@ export type AssetTab =
   | 'audio'
   | 'utilities';
 
-export type InspectorTab = 'transform' | 'color' | 'mask' | 'vfx' | 'text' | 'audio' | 'speed';
+export type InspectorTab = 'transform' | 'motion' | 'color' | 'mask' | 'vfx' | 'key' | 'text' | 'audio' | 'speed';
 
 export interface ToastItem {
   id: string;
@@ -53,6 +53,9 @@ interface UiState {
   aiOpen: boolean;
   voiceoverOpen: boolean;
   mobileSheetOpen: boolean;
+  mobileDrawerMode: 'assets' | 'inspector';
+  /** When set, the next click on the preview samples a color and calls this. */
+  eyedropper: ((hex: string) => void) | null;
   drawBrush: DrawBrushState;
   toasts: ToastItem[];
   updateRelease: UpdateReleaseState | null;
@@ -73,6 +76,8 @@ interface UiState {
   openModal: (modal: 'support' | 'settings' | 'export' | 'ai' | 'voiceover', open?: boolean) => void;
   setSettingsTab: (tab: UiState['settingsTab']) => void;
   setMobileSheetOpen: (open: boolean) => void;
+  setMobileDrawerMode: (mode: 'assets' | 'inspector') => void;
+  setEyedropper: (fn: ((hex: string) => void) | null) => void;
   setDrawBrush: (patch: Partial<DrawBrushState>) => void;
   setViewport: (isMobile: boolean, isLandscape: boolean) => void;
   setUpdateState: (patch: Partial<Pick<UiState, 'updateRelease' | 'updateChecking' | 'updateDismissed'>>) => void;
@@ -91,6 +96,8 @@ export const useUiStore = create<UiState>((set) => ({
   aiOpen: false,
   voiceoverOpen: false,
   mobileSheetOpen: false,
+  mobileDrawerMode: 'assets',
+  eyedropper: null,
   drawBrush: {
     active: false,
     tool: 'pen',
@@ -124,6 +131,8 @@ export const useUiStore = create<UiState>((set) => ({
     }),
   setSettingsTab: (settingsTab) => set({ settingsTab }),
   setMobileSheetOpen: (mobileSheetOpen) => set({ mobileSheetOpen }),
+  setMobileDrawerMode: (mobileDrawerMode) => set({ mobileDrawerMode }),
+  setEyedropper: (eyedropper) => set({ eyedropper }),
   setDrawBrush: (patch) =>
     set((s) => ({ drawBrush: { ...s.drawBrush, ...patch } })),
   setViewport: (isMobile, isLandscape) => set({ isMobile, isLandscape }),

@@ -5,6 +5,30 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.3.0] — 2026-12-06
+
+### Adicionado
+- **27 efeitos especiais premium** (fogo, brasas, fumaça, explosão, onda de choque, fogos de artifício, curto-circuito, raios, aura de energia, terminal hacker, chuva Matrix, holograma, scanner, visão noturna, câmera térmica, névoa, nevasca, bolhas, folhas, vazamento de luz, lens flare, raios de luz, brilhos, luzes de balada, confete, corações e filme antigo) com miniaturas animadas e **camadas de efeito** sobre toda a composição.
+- **Banco de 54 animações** (entrada, ênfase em loop, movimento & posição e saída) para qualquer clipe visual, na nova aba **Animar**.
+- **24 fontes embutidas offline**, **18 efeitos de fonte** e **20 títulos premium**.
+- **16 novas transições** (losango, estrela, coração, relógio, portas, persianas, xadrez, diagonal, zoom desfocado, giro com zoom, queda com quique, vazamento de luz, flash de raio, corte com tremor e bolhas).
+- **Chroma key e troca de fundo por cor** com conta-gotas, detecção automática do fundo, remoção de reflexo e novo fundo (transparente, cor ou desfoque).
+- **Rastreamento de objeto/pessoa por seleção** que gera keyframes de máscara automaticamente (processamento local).
+- **Menu de ações rápidas** por botão direito ou toque longo e **agrupamento de clipes** (<kbd>Ctrl</kbd> + <kbd>G</kbd> / <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>G</kbd>), com seleção múltipla.
+- Diretor de IA com suporte a camadas de efeito, animações, chroma key, fontes e efeitos de fonte (também no modo offline).
+
+### Corrigido
+- Travamento do aplicativo ao abrir **Configurações** (engrenagem).
+- Android: botões sob o entalhe/barra de status, inclusive em tela cheia (agora com modo imersivo).
+- Android: elementos sobrepostos na barra superior em retrato e paisagem (nova barra compacta com menu ⋮).
+- Android: prévia preta antes do primeiro play.
+- Tablets: barra de ferramentas da prévia sobrepondo o painel de propriedades.
+
+### Alterado
+- Layout de retrato e paisagem revisado nos modos Simples e Pro.
+
+---
+
 ## [1.2.0] — 2026-12-05
 
 ### Adicionado

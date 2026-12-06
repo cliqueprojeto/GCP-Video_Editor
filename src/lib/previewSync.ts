@@ -4,7 +4,7 @@
  * the editor stays the playback clock and audio source, the external window only draws.
  */
 import type { ProjectData } from '../types/editor';
-import { isAndroid, isTauri } from './platform';
+import { getGcpNative, isAndroid, isTauri } from './platform';
 
 export type PreviewMessage =
   | { type: 'hello' }
@@ -136,6 +136,12 @@ export async function setElementFullscreen(el: HTMLElement | null, on: boolean):
     }
   } catch {
     /* unsupported */
+  }
+  // Android: hide the status/navigation bars so nothing sits under the notch in full screen.
+  try {
+    getGcpNative()?.setImmersive?.(on);
+  } catch {
+    /* older app build */
   }
   if (isTauri() && !isAndroid()) {
     try {

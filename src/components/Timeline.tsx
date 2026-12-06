@@ -1,4 +1,5 @@
-import React, { useRef } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
+import { ClipContextMenu, type ClipMenuState } from './ClipContextMenu';
 import {
   Bookmark,
   Copy,
@@ -6,6 +7,9 @@ import {
   EyeOff,
   Film,
   FoldHorizontal,
+  Group,
+  Link2,
+  Ungroup,
   Lock,
   Magnet,
   Maximize2,
@@ -27,6 +31,13 @@ import { useUiStore, toast } from '../store/uiStore';
 import { useT } from '../i18n';
 import type { TimelineClip, TrackKind } from '../types/editor';
 
+const GROUP_COLORS = ['#f472b6', '#34d399', '#fbbf24', '#60a5fa', '#c084fc', '#fb923c', '#22d3ee'];
+function groupColor(id: string): string {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
+  return GROUP_COLORS[Math.abs(h) % GROUP_COLORS.length];
+}
+
 function formatRulerTime(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
@@ -42,6 +53,12 @@ export const Timeline: React.FC = () => {
   const snapEnabled = useEditorStore((s) => s.snapEnabled);
   const magneticGaps = useEditorStore((s) => s.magneticGaps);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
+  const selectedClipIds = useEditorStore((s) => s.selectedClipIds);
+  const toggleClipSelection = useEditorStore((s) => s.toggleClipSelection);
+  const groupClips = useEditorStore((s) => s.groupClips);
+  const ungroupClips = useEditorStore((s) => s.ungroupClips);
+  const [menu, setMenu] = useState<ClipMenuState | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
   const setPlayhead = useEditorStore((s) => s.setPlayhead);
   const setZoom = useEditorStore((s) => s.setZoom);
   const toggleSnap = useEditorStore((s) => s.toggleSnap);
@@ -92,24 +109,62 @@ export const Timeline: React.FC = () => {
     window.addEventListener('pointerup', onUp);
   };
 
+  const openClipMenu = (clip: TimelineClip, x: number, y: number) => {
+    selectClip(clip.id);
+    setMenu({ clipId: clip.id, x, y });
+    try {
+      navigator.vibrate?.(12);
+    } catch {
+      /* no haptics */
+    }
+  };
+
   const startClipDrag = (e: React.PointerEvent, clip: TimelineClip) => {
     e.stopPropagation();
+    if (e.button === 2) return; // right button: handled by onContextMenu
+    // Ctrl/Cmd/Shift + click adds the clip to the multi-selection (to group or move together).
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      toggleClipSelection(clip.id);
+      return;
+    }
     selectClip(clip.id);
     const track = project.tracks.find((tr) => tr.id === clip.trackId);
-    if (track?.locked) return;
-    pushHistory();
     const startX = e.clientX;
+    const startY = e.clientY;
     const origStart = clip.start;
+    let moved = false;
+    let cancelled = false;
+    // Touch: press and hold opens the quick-actions menu.
+    const longPress =
+      e.pointerType !== 'mouse'
+        ? window.setTimeout(() => {
+            if (moved) return;
+            cancelled = true;
+            cleanup();
+            openClipMenu(clip, startX, startY);
+          }, 480)
+        : 0;
     const onMove = (ev: PointerEvent) => {
+      if (cancelled || track?.locked) return;
+      const dist = Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY);
+      if (!moved) {
+        if (dist < 6) return;
+        moved = true;
+        window.clearTimeout(longPress);
+        pushHistory();
+      }
       const dx = (ev.clientX - startX) / zoom;
       moveClip(clip.id, Math.max(0, origStart + dx));
     };
-    const onUp = () => {
+    const cleanup = () => {
+      window.clearTimeout(longPress);
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
     };
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
   };
 
   const startTrim = (e: React.PointerEvent, clip: TimelineClip, edge: 'left' | 'right') => {
@@ -181,6 +236,29 @@ export const Timeline: React.FC = () => {
           >
             <Trash2 size={13} />
           </button>
+
+          {selectedClipIds.length >= 2 && (
+            <button
+              className="tl-tool-btn active"
+              onClick={() => {
+                if (groupClips()) toast(t('ctx.grouped'), 'ok');
+              }}
+              title={t('ctx.groupN', { n: selectedClipIds.length })}
+            >
+              <Group size={13} /> {t('ctx.group')} ({selectedClipIds.length})
+            </button>
+          )}
+          {selectedClipId && project.clips.find((c) => c.id === selectedClipId)?.groupId && (
+            <button
+              className="tl-tool-btn"
+              onClick={() => {
+                if (ungroupClips()) toast(t('ctx.ungrouped'), 'ok');
+              }}
+              title={t('ctx.ungroup')}
+            >
+              <Ungroup size={13} />
+            </button>
+          )}
 
           {workspaceMode === 'pro' && (
             <>
@@ -461,9 +539,20 @@ export const Timeline: React.FC = () => {
                     return (
                       <div
                         key={clip.id}
-                        className={`tl-clip kind-${clip.kind} ${selectedClipId === clip.id ? 'selected' : ''}`}
-                        style={{ left, width }}
+                        className={`tl-clip kind-${clip.kind} ${selectedClipId === clip.id ? 'selected' : ''} ${
+                          selectedClipIds.includes(clip.id) ? 'multi' : ''
+                        } ${clip.groupId ? 'grouped' : ''}`}
+                        style={{
+                          left,
+                          width,
+                          ...(clip.groupId ? ({ '--group-color': groupColor(clip.groupId) } as React.CSSProperties) : {}),
+                        }}
                         onPointerDown={(e) => startClipDrag(e, clip)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (!menu) openClipMenu(clip, e.clientX, e.clientY);
+                        }}
                       >
                         <div
                           className="tl-trim-handle left"
@@ -482,6 +571,7 @@ export const Timeline: React.FC = () => {
                               FX
                             </span>
                           )}
+                          {clip.groupId && <Link2 size={10} className="tl-group-icon" />}
                           <span>{clip.name}</span>
                         </div>
                         {wave && wave.length > 0 && (
@@ -548,6 +638,7 @@ export const Timeline: React.FC = () => {
           </div>
         </div>
       </div>
+      {menu && <ClipContextMenu state={menu} onClose={closeMenu} />}
     </section>
   );
 };

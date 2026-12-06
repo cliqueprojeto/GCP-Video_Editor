@@ -98,6 +98,24 @@ function describeAction(action: AiTimelineAction): { badge: string; detail: stri
         detail: `${action.shape} em ${action.start.toFixed(1)}s (${action.duration.toFixed(1)}s)`,
         color: '#22d3ee',
       };
+    case 'add_effect_layer':
+      return {
+        badge: 'EFEITO',
+        detail: `${action.vfxType} em ${action.start.toFixed(1)}s (${action.duration.toFixed(1)}s)`,
+        color: '#f97316',
+      };
+    case 'apply_motion':
+      return {
+        badge: 'ANIMAÇÃO',
+        detail: [action.in, action.loop, action.path, action.out].filter(Boolean).join(' · '),
+        color: '#facc15',
+      };
+    case 'chroma_key':
+      return {
+        badge: 'CHROMA',
+        detail: `${action.mode ?? 'auto'} ${action.color ?? ''} → ${action.bgMode ?? 'transparent'}`,
+        color: '#22c55e',
+      };
     case 'add_drawing':
       return {
         badge: 'DESENHO',
