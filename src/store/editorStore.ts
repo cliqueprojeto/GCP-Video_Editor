@@ -659,6 +659,16 @@ export interface EditorState {
   toggleTrackSolo: (trackId: string) => void;
   toggleTrackLock: (trackId: string) => void;
   toggleTrackHidden: (trackId: string) => void;
+  /** Same value for every given track (multi-selection from the track context menu). */
+  setTracksFlag: (trackIds: string[], flag: 'muted' | 'solo' | 'locked' | 'hidden', value: boolean) => void;
+  renameTrack: (trackId: string, name: string) => void;
+  setTracksHeight: (trackIds: string[], height: number) => void;
+  /** Moves a track one position up (-1) or down (1). Returns false at the edge. */
+  moveTrack: (trackId: string, direction: -1 | 1) => boolean;
+  /** Removes the clips of unlocked tracks. Returns how many clips were removed. */
+  clearTracks: (trackIds: string[]) => number;
+  /** Deletes tracks and their clips, always keeping at least one track. Returns how many went. */
+  removeTracks: (trackIds: string[]) => number;
   addMarker: (label?: string, time?: number, color?: string) => void;
   removeMarker: (id: string) => void;
   setInPoint: (time: number | null) => void;
@@ -2850,6 +2860,80 @@ export const useEditorStore = create<EditorState>((set, get) => {
         ...p,
         tracks: p.tracks.map((t) => (t.id === trackId ? { ...t, hidden: !t.hidden } : t)),
       })),
+
+    setTracksFlag: (trackIds, flag, value) => {
+      const ids = new Set(trackIds);
+      commitProject((p) => ({
+        ...p,
+        tracks: p.tracks.map((t) => (ids.has(t.id) ? { ...t, [flag]: value } : t)),
+      }));
+    },
+
+    renameTrack: (trackId, name) => {
+      const clean = name.trim().slice(0, 40);
+      const track = get().project.tracks.find((t) => t.id === trackId);
+      if (!clean || !track || track.name === clean) return;
+      commitProject((p) => ({
+        ...p,
+        tracks: p.tracks.map((t) => (t.id === trackId ? { ...t, name: clean } : t)),
+      }));
+    },
+
+    setTracksHeight: (trackIds, height) => {
+      const ids = new Set(trackIds);
+      const value = Math.max(32, Math.min(120, Math.round(height)));
+      commitProject((p) => ({
+        ...p,
+        tracks: p.tracks.map((t) => (ids.has(t.id) ? { ...t, height: value } : t)),
+      }));
+    },
+
+    moveTrack: (trackId, direction) => {
+      const tracks = get().project.tracks;
+      const index = tracks.findIndex((t) => t.id === trackId);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= tracks.length) return false;
+      commitProject((p) => {
+        const next = p.tracks.slice();
+        [next[index], next[target]] = [next[target], next[index]];
+        return { ...p, tracks: next };
+      });
+      return true;
+    },
+
+    clearTracks: (trackIds) => {
+      const { project } = get();
+      const ids = new Set(project.tracks.filter((t) => trackIds.includes(t.id) && !t.locked).map((t) => t.id));
+      const removed = new Set(project.clips.filter((c) => ids.has(c.trackId)).map((c) => c.id));
+      if (removed.size === 0) return 0;
+      commitProject((p) => ({ ...p, clips: p.clips.filter((c) => !removed.has(c.id)) }));
+      set((s) => ({
+        selectedClipIds: s.selectedClipIds.filter((id) => !removed.has(id)),
+        selectedClipId: s.selectedClipId && removed.has(s.selectedClipId) ? null : s.selectedClipId,
+      }));
+      return removed.size;
+    },
+
+    removeTracks: (trackIds) => {
+      const { project } = get();
+      const ids = new Set(project.tracks.filter((t) => trackIds.includes(t.id) && !t.locked).map((t) => t.id));
+      // Never leave the project without tracks: keep the first one that was asked for.
+      if (ids.size >= project.tracks.length) ids.delete(project.tracks[0].id);
+      if (ids.size === 0) return 0;
+      const removedClips = new Set(project.clips.filter((c) => ids.has(c.trackId)).map((c) => c.id));
+      commitProject((p) => ({
+        ...p,
+        tracks: p.tracks.filter((t) => !ids.has(t.id)),
+        clips: p.clips.filter((c) => !ids.has(c.trackId)),
+      }));
+      set((s) => ({
+        selectedTrackIds: s.selectedTrackIds.filter((id) => !ids.has(id)),
+        selectedTrackId: s.selectedTrackId && ids.has(s.selectedTrackId) ? null : s.selectedTrackId,
+        selectedClipIds: s.selectedClipIds.filter((id) => !removedClips.has(id)),
+        selectedClipId: s.selectedClipId && removedClips.has(s.selectedClipId) ? null : s.selectedClipId,
+      }));
+      return ids.size;
+    },
 
     addMarker: (label, time, color = '#f59e0b') => {
       const t = time ?? get().playhead;

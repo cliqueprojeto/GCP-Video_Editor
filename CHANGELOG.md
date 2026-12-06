@@ -15,6 +15,10 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 - O zoom da linha do tempo vai até o nível de quadro (até 1600 px por segundo). A régua mostra minutos, segundos e quadros, com uma marca por quadro quando há espaço.
 - Durante o arraste, a agulha mostra o timecode e o número do quadro.
 - A prévia exibe exatamente o quadro indicado pela agulha, sem cair no quadro anterior por arredondamento de tempo do arquivo.
+- Botão direito nas trilhas: selecionar os clipes, renomear, silenciar, solo, ocultar, bloquear, mudar a altura, fechar espaços vazios, mover a trilha para cima ou para baixo, criar uma nova trilha do mesmo tipo, remover os clipes ou excluir a trilha. Com várias trilhas selecionadas, as opções valem para todas de uma vez.
+- Clique duplo no nome da trilha para renomear.
+- Botão direito na régua e no espaço vazio das trilhas: mover a agulha, adicionar marcador, definir pontos de entrada e saída, aproximar até os quadros e ajustar o projeto à tela.
+- O menu genérico do navegador (Voltar, Avançar, Recarregar) não aparece mais no editor. Ele continua disponível só nos campos de texto, para recortar, copiar e colar.
 
 ## [1.7.2] — 2026-12-06
 
