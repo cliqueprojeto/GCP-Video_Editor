@@ -37,11 +37,13 @@ try {
   for (const t of [0.25, duration * 0.5, duration - 1.5]) {
     state().setPlayhead(t);
     await until(() => video()?.videoWidth && !video().seeking && Math.abs(video().currentTime - t) < 0.12, 'Busca em ' + t);
-    await wait(250);
-    const frame = pixels(video());
-    const preview = pixels(document.querySelector('.stage-canvas-wrap canvas'));
-    const delta = frame.reduce((sum, p, i) => sum + Math.abs(p - preview[i]), 0) / frame.length;
-    assert(delta < 15 && Math.max(...preview) > 30, 'Prévia divergente em ' + t + ' erro ' + delta);
+    let delta = 255;
+    await until(() => {
+      const frame = pixels(video());
+      const preview = pixels(document.querySelector('.stage-canvas-wrap canvas'));
+      delta = frame.reduce((sum, p, i) => sum + Math.abs(p - preview[i]), 0) / frame.length;
+      return delta < 15 && Math.max(...preview) > 30;
+    }, () => 'Prévia divergente em ' + t + ', erro ' + delta);
     state().setPlaying(true);
     await until(() => state().playhead > t + 0.65, 'Reprodução travada em ' + t);
     const drift = Math.abs(state().playhead - video().currentTime);
