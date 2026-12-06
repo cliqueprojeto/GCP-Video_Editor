@@ -102,6 +102,7 @@ export const Timeline: React.FC = () => {
   const resetLayoutKey = useUiStore((s) => s.resetLayoutKey);
   const externalDropZone = useUiStore((s) => s.externalDropZone);
 
+  const scrubFrame = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const needleRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
@@ -130,14 +131,39 @@ export const Timeline: React.FC = () => {
   };
 
   const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !e.isPrimary) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
     scrubFromClientX(e.clientX);
-    const onMove = (ev: PointerEvent) => scrubFromClientX(ev.clientX);
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+  };
+
+  const handleRulerPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    if (scrubFrame.current !== null) cancelAnimationFrame(scrubFrame.current);
+    const x = event.clientX;
+    scrubFrame.current = requestAnimationFrame(() => {
+      scrubFrame.current = null;
+      scrubFromClientX(x);
+    });
+  };
+
+  const cancelScrubFrame = () => {
+    if (scrubFrame.current !== null) cancelAnimationFrame(scrubFrame.current);
+    scrubFrame.current = null;
+  };
+
+  const handleRulerPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    cancelScrubFrame();
+    scrubFromClientX(event.clientX);
+  };
+
+  useLayoutEffect(() => cancelScrubFrame, []);
+
+  const scrubHandlers = {
+    onPointerDown: handleRulerPointerDown,
+    onPointerMove: handleRulerPointerMove,
+    onPointerUp: handleRulerPointerUp,
+    onLostPointerCapture: cancelScrubFrame,
   };
 
   const openClipMenu = (clip: TimelineClip, x: number, y: number) => {
@@ -655,7 +681,7 @@ export const Timeline: React.FC = () => {
           }}
         >
           <div className="timeline-canvas" style={{ width: canvasWidth }}>
-            <div className="time-ruler" onPointerDown={handleRulerPointerDown}>
+            <div className="time-ruler" {...scrubHandlers}>
               {ticks.map((sec) => (
                 <div key={sec} className="ruler-tick" style={{ left: sec * zoom }}>
                   {formatRulerTime(sec)}
@@ -932,7 +958,7 @@ export const Timeline: React.FC = () => {
 
             {/* Agulha de corte (Playhead Needle) */}
             <div className="playhead-needle" ref={needleRef}>
-              <div className="playhead-head" onPointerDown={handleRulerPointerDown} />
+              <div className="playhead-head" {...scrubHandlers} />
             </div>
           </div>
         </div>

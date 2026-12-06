@@ -677,7 +677,9 @@ pub async fn prepare_media(
     container: Option<String>,
     gpu: Option<bool>,
 ) -> R<String> {
+    static PROXY_JOB: Mutex<()> = Mutex::new(());
     tauri::async_runtime::spawn_blocking(move || {
+        let _job = PROXY_JOB.lock().map_err(|e| e.to_string())?;
         let h = max_height.unwrap_or(720).clamp(240, 2160);
         let webm = container.as_deref() == Some("webm");
         let ext = if webm { "webm" } else { "mp4" };
@@ -690,14 +692,14 @@ pub async fn prepare_media(
             .filter(|c| c.is_alphanumeric() || "-_".contains(*c))
             .take(40)
             .collect();
-        let out_path = dir.join(format!("{stem}_{}_{h}p.{ext}", stable_key(&input_path, ext)));
+        let out_path = dir.join(format!("{stem}_{}_{h}p.{ext}", stable_key(&input_path, &format!("preview-v2-{ext}"))));
         if out_path.is_file() && std::fs::metadata(&out_path).map(|m| m.len() > 1024).unwrap_or(false) {
             return Ok(out_path.to_string_lossy().to_string());
         }
         let tmp = out_path.with_extension(format!("part.{ext}"));
         let total = probe_media_sync(input_path.clone()).map(|p| p.duration).unwrap_or(0.0);
 
-        let scale = format!("scale=-2:'min({h},ih)':flags=bicubic,format=yuv420p");
+        let scale = format!("scale=-2:'min({h},ih)':flags=fast_bilinear,format=yuv420p");
         let mut attempts: Vec<Vec<String>> = Vec::new();
         if webm {
             attempts.push(
@@ -761,11 +763,18 @@ pub async fn prepare_media(
         let mut last_err = String::from("falha desconhecida");
         for codec_args in attempts {
             let mut cmd = ffmpeg_cmd()?;
-            cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-i"])
+            cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1"])
+                .args(["-threads", "2", "-i"])
                 .arg(&input_path)
-                .args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &scale, "-g", "15"])
+                .args(["-filter_threads", "1", "-map", "0:v:0", "-map", "0:a:0?", "-vf", &scale])
+                .args(["-threads", "2", "-g", "12"])
                 .args(&codec_args)
                 .args(["-ac", "2", "-ar", "48000"]);
+            if webm {
+                cmd.args(["-lag-in-frames", "0"]);
+            } else {
+                cmd.args(["-bf", "0"]);
+            }
             if !webm {
                 cmd.args(["-movflags", "+faststart"]);
             }

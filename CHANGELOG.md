@@ -5,6 +5,15 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.5.1]
+
+- Sincroniza a agulha da linha do tempo com o quadro da prévia durante a reprodução e aplica o último ponto no fim do arraste.
+- Limita a leitura aos clipes ativos e aos próximos cortes. A composição passa a respeitar o tamanho visível da prévia.
+- Gera proxies de edição com menos threads e intervalos menores entre quadros-chave, preservando o arquivo original.
+- A importação coloca o vídeo na linha do tempo sem esperar o cálculo da forma de onda.
+
+---
+
 ## [1.5.0]
 
 ### Adicionado

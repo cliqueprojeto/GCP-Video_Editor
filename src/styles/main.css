@@ -1279,6 +1279,7 @@ input[type='range']::-webkit-slider-thumb {
 }
 
 .time-ruler {
+  touch-action: none;
   position: sticky;
   top: 0;
   height: 28px;
@@ -1421,6 +1422,7 @@ input[type='range']::-webkit-slider-thumb {
 }
 
 .playhead-head {
+  touch-action: none;
   position: absolute;
   top: 0;
   left: -7px;

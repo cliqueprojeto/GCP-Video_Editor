@@ -22,10 +22,11 @@ export const DetachedPreview: React.FC = () => {
 
   usePlaybackEngine({
     canvasRef,
+    viewportRef: rootRef,
     isClockMaster: false,
     withAudio: false,
     renderEnabled: true,
-    maxCanvasWidth: 3840,
+    maxCanvasEdge: 3840,
   });
 
   useEffect(() => {

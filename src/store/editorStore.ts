@@ -406,6 +406,7 @@ function guessMediaKind(name: string, mime?: string): 'video' | 'image' | 'audio
 }
 
 const inFlightProxies = new Set<string>();
+let waveformQueue = Promise.resolve();
 
 interface NativeProbe {
   duration: number;
@@ -1021,14 +1022,20 @@ export const useEditorStore = create<EditorState>((set, get) => {
         let finalUrl = asset.src;
         let finalProbed: Awaited<ReturnType<typeof probeBrowserMedia>> | null = null;
 
-        for (let idx = 0; idx < containerOrder.length; idx++) {
-          const container = containerOrder[idx];
-          const out = await invoke<string>('prepare_media', {
-            inputPath,
-            maxHeight,
-            container,
-            gpu: hardware.gpuAcceleration && container === 'mp4',
-          });
+        let conversionError: unknown;
+        for (const container of containerOrder) {
+          let out: string;
+          try {
+            out = await invoke<string>('prepare_media', {
+              inputPath,
+              maxHeight,
+              container,
+              gpu: hardware.gpuAcceleration && container === 'mp4',
+            });
+          } catch (error) {
+            conversionError = error;
+            continue;
+          }
           const url = await diskPathToUrl(out);
           if (!url) continue;
           const probed = await probeBrowserMedia(url, 'video');
@@ -1038,12 +1045,16 @@ export const useEditorStore = create<EditorState>((set, get) => {
             finalProbed = probed;
             break;
           }
-          if (idx === 0 && container === 'mp4' && reason === 'compat') {
+          if (container === 'mp4' && containerOrder[0] === 'mp4' && reason === 'compat') {
             toast(`WebView não decodificou H.264 em "${asset.name}" — convertendo para WebM universal...`, 'info');
           }
         }
 
-        if (!finalOut) throw new Error('A prévia não conseguiu reproduzir a cópia de edição.');
+        if (!finalOut) throw new Error(
+          conversionError ? String(conversionError) : 'A prévia não conseguiu reproduzir a cópia de edição.',
+        );
+        // A source may have been relinked while FFmpeg was running.
+        if (get().project.assets.find((item) => item.id === assetId)?.src !== asset.src) return false;
         rememberSessionUrl(assetId, finalUrl);
         let thumb = finalProbed?.thumbnail || asset.thumbnail;
         if (!thumb) {
@@ -1360,15 +1371,6 @@ export const useEditorStore = create<EditorState>((set, get) => {
         if (kind === 'video' && !thumb && f.path && get().hardwareDetected.ffmpegAvailable) {
           thumb = await extractNativeThumbnail(f.path, Math.min(1, (probed.duration || 4) * 0.12));
         }
-        let waveform: number[] | undefined;
-        if (kind === 'audio' || kind === 'video') {
-          waveform = await buildWaveform(
-            src,
-            f.path,
-            f.file?.size ?? nativeInfo?.size_bytes ?? 0,
-            get().hardwareDetected.ffmpegAvailable,
-          );
-        }
         const asset: MediaAsset = {
           id: uid('asset'),
           name: f.name,
@@ -1381,7 +1383,6 @@ export const useEditorStore = create<EditorState>((set, get) => {
           fps: nativeInfo?.fps ? Math.round(nativeInfo.fps * 100) / 100 : 30,
           hasAudio: nativeInfo ? nativeInfo.has_audio : kind === 'audio' || kind === 'video',
           thumbnail: thumb,
-          waveform,
           sizeBytes: f.file?.size ?? nativeInfo?.size_bytes,
           codec: nativeInfo?.codec,
         };
@@ -1391,20 +1392,25 @@ export const useEditorStore = create<EditorState>((set, get) => {
           void persistAssetBlob(asset.id, f.file, f.name);
         }
         commitProject((p) => ({ ...p, assets: [...p.assets, asset] }));
-        if (
-          kind === 'video' &&
-          probed.decodable &&
-          !probed.blackFrame &&
-          get().settings.hardware.autoProxy4k &&
-          Math.max(probed.width, probed.height) >= 2560
-        ) {
-          void get().ensurePlayable(asset.id, 'proxy');
-        }
         if (autoPlaceOnTimeline) {
           get().addAssetToTimeline(asset.id, cursorTime, dropTarget?.trackId);
           if (cursorTime !== undefined) {
             cursorTime = Number((cursorTime + (asset.duration || 5)).toFixed(3));
           }
+        }
+        const nativeWaveform = f.path && get().hardwareDetected.ffmpegAvailable && isTauri() && !isAndroid();
+        if (asset.hasAudio && (nativeWaveform || asset.duration <= 300)) {
+          const loadWaveform = async () => {
+            const isCurrent = () => get().project.assets.some((item) =>
+              item.id === asset.id && (item.src === src || (f.path && item.localPath === f.path)),
+            );
+            if (!isCurrent()) return;
+            const waveform = await buildWaveform(
+              src, f.path, asset.sizeBytes ?? 0, get().hardwareDetected.ffmpegAvailable,
+            );
+            if (isCurrent()) get().updateAsset(asset.id, { waveform });
+          };
+          waveformQueue = waveformQueue.then(loadWaveform, loadWaveform);
         }
         count++;
       }

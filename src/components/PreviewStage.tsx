@@ -76,6 +76,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
   const setFullscreen = useUiStore((s) => s.setPreviewFullscreen);
 
   const stageRef = useRef<HTMLElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeStrokeRef = useRef<DrawingStroke | null>(null);
   const draggingOverlayRef = useRef<{
@@ -91,12 +92,14 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
 
   const engine = usePlaybackEngine({
     canvasRef,
+    viewportRef,
     isClockMaster: true,
     withAudio: true,
     renderEnabled: !detached,
     selectedClipId,
     activeStrokeRef,
     onUndecodable: (assetId) => void ensurePlayable(assetId, 'compat'),
+    prepareProxy: (assetId) => ensurePlayable(assetId, 'proxy'),
   });
 
   // ------------------------------------------- detached preview (2nd monitor)
@@ -440,7 +443,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
         </div>
       )}
 
-      <div className="canvas-viewport">
+      <div className="canvas-viewport" ref={viewportRef}>
         {detached ? (
           <div className="preview-detached-placeholder">
             <MonitorUp size={34} color="var(--accent)" />

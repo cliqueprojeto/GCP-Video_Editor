@@ -352,7 +352,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
 
   const project = useEditorStore((s) => s.project);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
-  const playhead = useEditorStore((s) => s.playhead);
   const setPlayhead = useEditorStore((s) => s.setPlayhead);
   const setAspectRatio = useEditorStore((s) => s.setAspectRatio);
   const updateClip = useEditorStore((s) => s.updateClip);
@@ -442,6 +441,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
   const effectiveTab: InspectorTab = availableTabs.some((tb) => tb.id === inspectorTab)
     ? inspectorTab
     : availableTabs[0]?.id ?? 'transform';
+  const playhead = useEditorStore((state) => effectiveTab === 'mask' && clip ? state.playhead : 0);
 
   // =================== NO CLIP SELECTED: PROJECT SUMMARY ===================
   if (!clip) {
