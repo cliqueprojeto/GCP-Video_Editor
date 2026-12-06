@@ -8,6 +8,7 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 ## [1.7.3] — 2026-12-06
 
 - A reprodução segue de um vídeo para o próximo na linha do tempo, mesmo quando são arquivos diferentes. Antes, a prévia podia parar em tela preta no início do clipe seguinte e só continuava depois de pausar e dar play de novo.
+- Vídeos inteiros em sequência: ao chegar ao fim de um arquivo, a prévia segue para o próximo clipe em vez de recomeçar o mesmo vídeo escondido com a agulha parada no último quadro (macOS).
 - O próximo vídeo é preparado antes do corte e já começa a tocar ao chegar nele, também no Linux (WebKitGTK/GStreamer).
 - Se um vídeo demorar para entregar o primeiro quadro, a prévia o reinicia sozinha e a agulha não congela.
 - A agulha da linha do tempo para sempre em um quadro exato do projeto, ao arrastar, clicar ou avançar quadro a quadro (← / →), sem acumular desvio.

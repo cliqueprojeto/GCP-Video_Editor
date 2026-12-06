@@ -177,6 +177,19 @@ function landedOn(element: HTMLMediaElement, target: number, seekTarget: number 
     delta < Math.min(0.02, 0.5 / Math.max(1, fps));
 }
 
+/**
+ * True when the clip asks for the very end of its file and the reader already got there.
+ * Calling play() on an ended element restarts it from 0 (macOS WebKit does so even before
+ * `ended` is reported), which kept the needle on the last frame while the file replayed.
+ */
+function atMediaEnd(element: HTMLMediaElement, clip: TimelineClip, time: number, fps: number): boolean {
+  const duration = element.duration;
+  if (!Number.isFinite(duration) || duration <= 0 || clip.reversed || clip.frozen) return false;
+  const margin = 2 / Math.max(1, fps);
+  return mediaTimeFor(clip, time) >= duration - margin &&
+    (element.ended || element.currentTime >= duration - margin);
+}
+
 function seekTarget(element: HTMLMediaElement, clip: TimelineClip, time: number, mobile: boolean): number {
   // Land inside the requested frame, never on the edge of the previous one.
   const target = mediaTimeFor(clip, time) + (clip.reversed || clip.frozen ? 0 : FRAME_SEEK_EPSILON);
@@ -642,7 +655,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         }
 
         const shouldPlay = isPlaying && !clip.frozen && !clip.reversed &&
-          (!waitingForVideo || clip.id === lastVideo);
+          (!waitingForVideo || clip.id === lastVideo) && !atMediaEnd(el, clip, t, fps);
         // Desktop: start the decoder even before it holds a frame. WebKitGTK/GStreamer only
         // prerolls a paused element that was parked on its first frame once playback is asked
         // for, so waiting for HAVE_CURRENT_DATA here froze the playhead at the cut.
@@ -992,7 +1005,14 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
             clockHasVideo = true;
             next = t;
             const video = reader;
-            if (!alignVideo && video instanceof HTMLVideoElement && video.readyState >= 2 && !video.seeking && !video.error) {
+            // The file is over before the clip's cut: the last frame stays and the clock runs on
+            // to the next clip instead of waiting for frames that will never come.
+            const fileEnded = video instanceof HTMLVideoElement && !video.seeking && atMediaEnd(video, primary, t, fps);
+            if (fileEnded) {
+              next = Math.min(t + elapsed, primary.start + primary.duration);
+              lastClockMovement = now;
+              stallProgressAt = now;
+            } else if (!alignVideo && video instanceof HTMLVideoElement && video.readyState >= 2 && !video.seeking && !video.error) {
               const lastCallback = lastCallbackAt.current.get(video) ?? 0;
               const target = mediaTimeFor(primary, t);
               const callbackStalled = !isAndroid() && !alignPrimary && !video.paused &&
@@ -1038,7 +1058,8 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
                 if (!video.paused && video.readyState >= 2 &&
                     (fallbackAt === undefined || fallbackAt < lastClockMovement)) fallbackAt = now;
               }
-              if (video.paused && now - (playRequestedAt.get(video) ?? 0) > 400) {
+              if (video.paused && !atMediaEnd(video, primary, t, fps) &&
+                  now - (playRequestedAt.get(video) ?? 0) > 400) {
                 playRequestedAt.set(video, now);
                 video.play().catch(() => {
                   video.muted = true;
