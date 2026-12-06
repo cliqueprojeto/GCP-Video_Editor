@@ -1,3 +1,4 @@
+import { canEditVisualAt, clipTime, evaluateTransform } from '../lib/keyframes';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
@@ -87,6 +88,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
     origX: number;
     origY: number;
     kfBefore?: number;
+    moved: boolean;
   } | null>(null);
   const [, setStrokeTick] = useState(0);
 
@@ -198,27 +200,6 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fullscreen]);
 
-  // Find active masked clip under playhead (preferring selected clip) for direct mask dragging
-  const resolveDraggableMaskClip = () => {
-    const st = useEditorStore.getState();
-    const tNow = st.playhead;
-    const sel = st.selectedClipId ? st.project.clips.find((c) => c.id === st.selectedClipId) : undefined;
-    if (sel && sel.mask.shape !== 'none' && tNow >= sel.start - 0.05 && tNow <= sel.start + sel.duration + 0.05) {
-      return sel;
-    }
-    // Check topmost visual clip currently under playhead with an active mask
-    const under = st.project.clips.filter(
-      (c) =>
-        c.mask.shape !== 'none' &&
-        !['audio', 'voiceover', 'sfx'].includes(c.kind) &&
-        tNow >= c.start &&
-        tNow <= c.start + c.duration,
-    );
-    if (under.length > 0) return under[under.length - 1];
-    if (sel && sel.mask.shape !== 'none') return sel;
-    return undefined;
-  };
-
   // ------------------------------------------------------ pointer handling
   const toNormalizedPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -272,46 +253,27 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
 
     const uiTab = useUiStore.getState().inspectorTab;
     const st = useEditorStore.getState();
-    const selClip = selectedClipId ? project.clips.find((c) => c.id === selectedClipId) : undefined;
-    const maskClip = resolveDraggableMaskClip();
-
-    // Drag mask whenever inspector is on Mask tab OR an active masked video/image clip is under playhead
-    const shouldDragMask =
-      Boolean(maskClip) &&
-      (uiTab === 'mask' ||
-        !selClip ||
-        !['text', 'subtitle', 'sticker', 'icon', 'shape'].includes(selClip.kind));
-
-    if (shouldDragMask && maskClip) {
-      e.currentTarget.setPointerCapture(e.pointerId);
-      if (st.selectedClipId !== maskClip.id) st.selectClip(maskClip.id);
-      st.pushHistory();
-      const localTime = Math.max(0, Math.min(maskClip.duration, st.playhead - maskClip.start));
-      const evalMask = evaluateMaskAtTime(maskClip.mask, localTime);
-      draggingOverlayRef.current = {
-        clipId: maskClip.id,
-        mode: 'mask',
-        startClientX: e.clientX,
-        startClientY: e.clientY,
-        origX: evalMask.x,
-        origY: evalMask.y,
-        kfBefore: maskClip.mask.keyframes?.length ?? 0,
-      };
-      return;
-    }
-
-    if (selClip && ['text', 'subtitle', 'sticker', 'icon', 'shape'].includes(selClip.kind)) {
-      e.currentTarget.setPointerCapture(e.pointerId);
-      st.pushHistory();
-      draggingOverlayRef.current = {
-        clipId: selClip.id,
-        mode: 'overlay',
-        startClientX: e.clientX,
-        startClientY: e.clientY,
-        origX: selClip.transform.x,
-        origY: selClip.transform.y,
-      };
-    }
+    const clip = st.project.clips.find(item => item.id === st.selectedClipId);
+    if (e.button !== 0 || !e.isPrimary || !clip || !canEditVisualAt(clip, st.playhead)) return;
+    const track = st.project.tracks.find(item => item.id === clip.trackId);
+    if (track?.locked || track?.hidden) return;
+    const movingMask = uiTab === 'mask';
+    if (movingMask && clip.mask.shape === 'none') return;
+    if (st.playing) st.setPlaying(false);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const time = clipTime(clip, st.playhead);
+    const transform = movingMask ? evaluateMaskAtTime(clip.mask, time) : evaluateTransform(clip, time);
+    const subtitleDefault = !movingMask && clip.kind === 'subtitle' && !clip.transformKeyframes?.length && transform.y === 0;
+    draggingOverlayRef.current = {
+      clipId: clip.id,
+      mode: movingMask ? 'mask' : 'overlay',
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origX: transform.x,
+      origY: subtitleDefault ? 68 : transform.y,
+      kfBefore: clip.mask.keyframes?.length ?? 0,
+      moved: false,
+    };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -323,18 +285,23 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
     const drag = draggingOverlayRef.current;
     if (drag && canvasRef.current) {
       const rect = canvasRef.current.getBoundingClientRect();
+      if (!drag.moved) {
+        if (Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) < 2) return;
+        useEditorStore.getState().pushHistory();
+        drag.moved = true;
+      }
       const dxPct = ((e.clientX - drag.startClientX) / rect.width) * 100;
       const dyPct = ((e.clientY - drag.startClientY) / rect.height) * 100;
       if (drag.mode === 'mask') {
         updateClipMask(drag.clipId, {
-          x: Math.round(Math.max(0, Math.min(100, drag.origX + dxPct))),
-          y: Math.round(Math.max(0, Math.min(100, drag.origY + dyPct))),
+          x: Math.max(0, Math.min(100, drag.origX + dxPct)),
+          y: Math.max(0, Math.min(100, drag.origY + dyPct)),
         });
         engine.markDirty();
       } else {
         updateClipTransform(drag.clipId, {
-          x: Math.round(Math.max(-90, Math.min(90, drag.origX + dxPct))),
-          y: Math.round(Math.max(-90, Math.min(90, drag.origY + dyPct))),
+          x: Math.max(-100, Math.min(100, drag.origX + dxPct * 2)),
+          y: Math.max(-100, Math.min(100, drag.origY + dyPct * 2)),
         });
         engine.markDirty();
       }
@@ -539,11 +506,16 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
             >
               <canvas
                 ref={canvasRef}
+                style={selectedClipId || drawBrush.active ? { touchAction: 'none' } : undefined}
                 className={eyedropperOn ? 'eyedropper-on' : undefined}
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
+                onPointerUp={(event) => {
+                  if (draggingOverlayRef.current) handlePointerMove(event);
+                  handlePointerUp();
+                }}
                 onPointerCancel={handlePointerUp}
+                onLostPointerCapture={handlePointerUp}
               />
             </div>
           </>

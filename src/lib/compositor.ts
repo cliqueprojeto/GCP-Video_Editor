@@ -4,7 +4,7 @@ import type {
   IconStyleConfig,
   KeycapTheme,
   MaskConfig,
-  MaskEasing,
+  TransformConfig,
   MaskShape,
   ProjectData,
   ShapeStyleConfig,
@@ -19,6 +19,7 @@ import { computeClipGainEnvelope } from './audioEngine';
 import { drawPremiumVfx } from './vfxPremium';
 import { drawTextWithEffect } from './textEffects';
 import { renderKeyedSource } from './chromaKey';
+import { easeKeyframe, evaluateTransform } from './keyframes';
 import { applyMotionToTransform, evaluateMotion, hasMotion } from './motion';
 import { previewVfxDensity } from './hardwareTuning';
 
@@ -314,27 +315,6 @@ function drawFilmGrain(
 /* Real-time Masks (Cutout + Focus Masks + Keyframe Animation & Easing)       */
 /* -------------------------------------------------------------------------- */
 
-function applyMaskEasing(easing: MaskEasing | undefined, t: number): number {
-  const x = clamp(t, 0, 1);
-  switch (easing) {
-    case 'linear':
-      return x;
-    case 'ease-out':
-      return 1 - Math.pow(1 - x, 3);
-    case 'spring': {
-      if (x <= 0) return 0;
-      if (x >= 1) return 1;
-      // Smooth damped harmonic spring with ~9% overshoot settling cleanly to 1
-      const raw = 1 - Math.exp(-4.6 * x) * Math.cos(Math.PI * 1.85 * x);
-      const endVal = 1 - Math.exp(-4.6) * Math.cos(Math.PI * 1.85);
-      return raw / endVal;
-    }
-    case 'ease-in-out':
-    default:
-      return easeInOutCubic(x);
-  }
-}
-
 export function evaluateMaskAtTime(
   mask: MaskConfig,
   localTime: number
@@ -396,7 +376,7 @@ export function evaluateMaskAtTime(
   }
 
   const rawT = clamp((localTime - k0.time) / span, 0, 1);
-  const e = applyMaskEasing(k0.easing, rawT);
+  const e = easeKeyframe(k0.easing, rawT);
 
   return {
     x: k0.x + (k1.x - k0.x) * e,
@@ -563,22 +543,25 @@ function applyMaskToLayer(
   w: number,
   h: number,
   mask: MaskConfig,
-  localTime: number
+  localTime: number,
+  duration: number,
 ): void {
   if (!mask || mask.shape === 'none') return;
 
   const evaluated = evaluateMaskAtTime(mask, localTime);
+  const motion = hasMotion(mask.motion) ? evaluateMotion(mask.motion, localTime, duration) : undefined;
+  const alpha = motion?.alpha ?? 1;
   const resolvedMask: MaskConfig = {
-    ...mask,
-    x: evaluated.x,
-    y: evaluated.y,
-    scale: evaluated.scale,
-    rotation: evaluated.rotation,
-    feather: evaluated.feather,
+    ...mask, ...evaluated,
+    x: evaluated.x + (motion?.dx ?? 0) / 2,
+    y: evaluated.y + (motion?.dy ?? 0) / 2,
+    scale: evaluated.scale * (motion?.scale ?? 1),
+    rotation: evaluated.rotation + (motion?.rot ?? 0),
   };
 
   if (isFocusMaskShape(resolvedMask.shape)) {
-    const dimAlpha = clamp((resolvedMask.dimOutside ?? 65) / 100, 0, 0.98);
+    if (alpha <= 0.002) return;
+    const dimAlpha = clamp((resolvedMask.dimOutside ?? 65) / 100, 0, 0.98) * alpha;
     const scaleFactor = Math.min(w, h) / 720;
 
     // 1. For focus-loupe, capture clean copy and draw 1.38x magnified glass view inside circle
@@ -599,12 +582,14 @@ function applyMaskToLayer(
         layerCtx.save();
         layerCtx.translate(cx, cy);
         layerCtx.scale(1.38, 1.38);
+        layerCtx.globalAlpha = alpha;
         layerCtx.drawImage(srcCopy.canvas, -cx, -cy);
         layerCtx.restore();
 
         // Subtle glass optical sheen and inner rim depth
         layerCtx.save();
         layerCtx.translate(cx, cy);
+        layerCtx.globalAlpha = alpha;
         const sheen = layerCtx.createRadialGradient(
           -loupeR * 0.28,
           -loupeR * 0.3,
@@ -677,6 +662,7 @@ function applyMaskToLayer(
     if (ringWidth > 0.1) {
       const lw = ringWidth * scaleFactor;
       layerCtx.save();
+      layerCtx.globalAlpha = alpha;
       layerCtx.lineJoin = 'round';
       layerCtx.lineCap = 'round';
 
@@ -688,14 +674,14 @@ function applyMaskToLayer(
       }
 
       // Soft outer halo stroke
-      layerCtx.globalAlpha = 0.28;
+      layerCtx.globalAlpha = 0.28 * alpha;
       layerCtx.strokeStyle = ringColor;
       layerCtx.lineWidth = lw * 2.8;
       traceMaskShape(layerCtx, resolvedMask, w, h);
       layerCtx.stroke();
 
       // Crisp inner ring
-      layerCtx.globalAlpha = 1;
+      layerCtx.globalAlpha = alpha;
       layerCtx.lineWidth = Math.max(1, lw);
       layerCtx.stroke();
       layerCtx.restore();
@@ -728,6 +714,12 @@ function applyMaskToLayer(
     : 'destination-in';
   layerCtx.imageSmoothingEnabled = true;
   layerCtx.drawImage(maskCanvas, 0, 0, w, h);
+  if (alpha < 1) {
+    layerCtx.globalCompositeOperation = 'destination-in';
+    layerCtx.globalAlpha = alpha;
+    layerCtx.fillStyle = '#fff';
+    layerCtx.fillRect(0, 0, w, h);
+  }
   layerCtx.restore();
 }
 
@@ -1578,8 +1570,8 @@ function drawTextOverlay(
   if (!style || !style.text) return;
 
   const anim = evaluateElementAnimation(
-    style.animationIn || 'none',
-    style.animationOut || 'none',
+    clip.motion?.in && clip.motion.in !== 'none' && style.animationIn !== 'typewriter' ? 'none' : style.animationIn || 'none',
+    clip.motion?.out && clip.motion.out !== 'none' ? 'none' : style.animationOut || 'none',
     localTime,
     clip.duration,
     w,
@@ -1615,7 +1607,7 @@ function drawTextOverlay(
   const cx = w / 2 + ((clip.transform.x || 0) / 100) * (w / 2) + anim.offsetX + anim.glitchJitterX;
   const defaultY = clip.kind === 'subtitle' ? h * 0.84 : h * 0.5;
   const cy =
-    (clip.transform.y === 0 && clip.kind === 'subtitle'
+    (clip.transform.y === 0 && clip.kind === 'subtitle' && !clip.transformKeyframes?.length
       ? defaultY
       : h / 2 + ((clip.transform.y || 0) / 100) * (h / 2)) + anim.offsetY;
 
@@ -1763,7 +1755,11 @@ function drawStickerOverlay(
   const emoji = clip.stickerEmoji;
   if (!emoji) return;
 
-  const anim = evaluateElementAnimation('pop', 'fade', localTime, clip.duration, w, h);
+  const anim = evaluateElementAnimation(
+    clip.motion?.in && clip.motion.in !== 'none' ? 'none' : 'pop',
+    clip.motion?.out && clip.motion.out !== 'none' ? 'none' : 'fade',
+    localTime, clip.duration, w, h,
+  );
   const size = Math.min(w, h) * 0.17;
   const cx = w / 2 + ((clip.transform.x || 0) / 100) * (w / 2) + anim.offsetX;
   const cy = h / 2 + ((clip.transform.y || 0) / 100) * (h / 2) + anim.offsetY;
@@ -2038,8 +2034,8 @@ function drawIconOverlay(
   if (!icon) return;
 
   const anim = evaluateElementAnimation(
-    icon.animation || 'pop',
-    'fade',
+    clip.motion?.in && clip.motion.in !== 'none' ? 'none' : icon.animation || 'pop',
+    clip.motion?.out && clip.motion.out !== 'none' ? 'none' : 'fade',
     localTime,
     clip.duration,
     w,
@@ -2599,14 +2595,15 @@ function drawShapeOverlay(
   clip: TimelineClip,
   localTime: number,
   w: number,
-  h: number
+  h: number,
+  backdrop = ctx.canvas,
 ): void {
   const shape: ShapeStyleConfig | undefined = clip.shapeStyle;
   if (!shape) return;
 
   const anim = evaluateElementAnimation(
-    shape.animation || 'fade',
-    'fade',
+    clip.motion?.in && clip.motion.in !== 'none' ? 'none' : shape.animation || 'fade',
+    clip.motion?.out && clip.motion.out !== 'none' ? 'none' : 'fade',
     localTime,
     clip.duration,
     w,
@@ -2630,7 +2627,7 @@ function drawShapeOverlay(
     const th = Math.max(4, Math.floor(bh / pixelFactor));
     const tiny = getScratchCanvas('censor-tiny', tw, th);
     if (tiny && ctx.canvas) {
-      tiny.ctx.drawImage(ctx.canvas, bx, by, bw, bh, 0, 0, tw, th);
+      tiny.ctx.drawImage(backdrop, bx, by, bw, bh, 0, 0, tw, th);
       ctx.save();
       ctx.globalAlpha = clamp((clip.transform.opacity ?? 1) * (shape.opacity ?? 1) * anim.alpha, 0, 1);
       traceRoundedRectPath(ctx, bx, by, bw, bh, 8 * scaleFactor);
@@ -3153,7 +3150,7 @@ function drawFreehandLayer(
   strokes: DrawingStroke[],
   w: number,
   h: number,
-  opacity = 1
+  transform: TransformConfig,
 ): void {
   if (!strokes || strokes.length === 0) return;
   const scratch = getScratchCanvas('drawing', w, h);
@@ -3167,8 +3164,12 @@ function drawFreehandLayer(
   }
 
   ctx.save();
-  ctx.globalAlpha = clamp(opacity, 0, 1);
-  ctx.drawImage(scratch.canvas, 0, 0);
+  ctx.globalAlpha = clamp(transform.opacity, 0, 1);
+  ctx.globalCompositeOperation = transform.blendMode;
+  ctx.translate(w / 2 + transform.x * w / 200, h / 2 + transform.y * h / 200);
+  ctx.rotate(transform.rotation * Math.PI / 180);
+  ctx.scale(transform.flipH ? -transform.scale : transform.scale, transform.flipV ? -transform.scale : transform.scale);
+  ctx.drawImage(scratch.canvas, -w / 2, -h / 2);
   ctx.restore();
 }
 
@@ -3391,7 +3392,7 @@ function drawVisualMediaClip(
 
   // Real-time Mask pass (isolated to this clip's offscreen layer, evaluated at localTime)
   if (hasMask) {
-    applyMaskToLayer(lCtx, layerCanvas, w, h, clip.mask, localTime);
+    applyMaskToLayer(lCtx, layerCanvas, w, h, clip.mask, localTime, clip.duration);
   }
 
   // Composite onto master frame canvas
@@ -3533,33 +3534,51 @@ export function renderFrame(
   for (const rawClip of activeClips) {
     const localTime = clamp(time - rawClip.start, 0, rawClip.duration);
     let clip = rawClip;
+    if (rawClip.transformKeyframes?.length) {
+      clip = { ...rawClip, transform: evaluateTransform(rawClip, localTime) };
+    }
     if (rawClip.kind !== 'effect' && hasMotion(rawClip.motion)) {
       const m = evaluateMotion(rawClip.motion, localTime, rawClip.duration);
       if (m.alpha <= 0.002) continue;
       clip = {
-        ...rawClip,
-        transform: applyMotionToTransform(rawClip.transform, m, rawClip.kind === 'subtitle'),
+        ...clip,
+        transform: applyMotionToTransform(clip.transform, m, rawClip.kind === 'subtitle' && !rawClip.transformKeyframes?.length),
       };
     }
 
     if (clip.kind === 'video' || clip.kind === 'image') {
-      const source =
-        getMediaEntry(mediaMap, clip.id) ?? getMediaEntry(mediaMap, clip.assetId);
-      if (source) {
-        drawVisualMediaClip(ctx, clip, source, time, localTime, w, h, vfxDensity);
-      }
-    } else if (clip.kind === 'shape') {
-      drawShapeOverlay(ctx, clip, localTime, w, h);
-    } else if (clip.kind === 'drawing') {
-      drawFreehandLayer(ctx, clip.strokes ?? [], w, h, clip.transform.opacity ?? 1);
-    } else if (clip.kind === 'sticker') {
-      drawStickerOverlay(ctx, clip, localTime, w, h);
-    } else if (clip.kind === 'icon') {
-      drawIconOverlay(ctx, clip, localTime, w, h);
-    } else if (clip.kind === 'text' || clip.kind === 'subtitle') {
-      drawTextOverlay(ctx, clip, localTime, w, h);
-    } else if (clip.kind === 'effect') {
+      const source = getMediaEntry(mediaMap, clip.id) ?? getMediaEntry(mediaMap, clip.assetId);
+      if (source) drawVisualMediaClip(ctx, clip, source, time, localTime, w, h, vfxDensity);
+      continue;
+    }
+    if (clip.kind === 'effect') {
       drawEffectLayer(ctx, clip, localTime, vfxDensity);
+      continue;
+    }
+
+    const layer = clip.mask && clip.mask.shape !== 'none' ? getScratchCanvas('masked-overlay', w, h) : null;
+    const overlayCtx = layer?.ctx ?? ctx;
+    const blendMode = clip.transform.blendMode || 'source-over';
+    if (layer && blendMode !== 'source-over') {
+      clip = { ...clip, transform: { ...clip.transform, blendMode: 'source-over' } };
+    }
+    if (clip.kind === 'shape') {
+      drawShapeOverlay(overlayCtx, clip, localTime, w, h, ctx.canvas);
+    } else if (clip.kind === 'drawing') {
+      drawFreehandLayer(overlayCtx, clip.strokes ?? [], w, h, clip.transform);
+    } else if (clip.kind === 'sticker') {
+      drawStickerOverlay(overlayCtx, clip, localTime, w, h);
+    } else if (clip.kind === 'icon') {
+      drawIconOverlay(overlayCtx, clip, localTime, w, h);
+    } else if (clip.kind === 'text' || clip.kind === 'subtitle') {
+      drawTextOverlay(overlayCtx, clip, localTime, w, h);
+    }
+    if (layer) {
+      applyMaskToLayer(overlayCtx, layer.canvas, w, h, clip.mask, localTime, clip.duration);
+      ctx.save();
+      ctx.globalCompositeOperation = blendMode;
+      ctx.drawImage(layer.canvas, 0, 0);
+      ctx.restore();
     }
   }
 

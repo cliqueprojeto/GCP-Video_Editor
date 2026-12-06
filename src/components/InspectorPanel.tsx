@@ -66,6 +66,7 @@ import { KeyPanel } from './KeyPanel';
 import { TrackObjectButton } from './TrackObjectButton';
 import { FONT_LIBRARY } from '../lib/fonts';
 import { TEXT_EFFECTS } from '../lib/textEffects';
+import { autoTransformKeyframes, canEditVisualAt, clipTime, evaluateTransform, frameTolerance } from '../lib/keyframes';
 import { evaluateMaskAtTime } from '../lib/compositor';
 import { useT } from '../i18n';
 
@@ -295,6 +296,7 @@ interface ToggleRowProps {
 const ToggleRow: React.FC<ToggleRowProps> = ({ label, checked, onChange }) => (
   <button
     type="button"
+    aria-pressed={checked}
     onClick={() => onChange(!checked)}
     style={{
       display: 'flex',
@@ -441,7 +443,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
   const effectiveTab: InspectorTab = availableTabs.some((tb) => tb.id === inspectorTab)
     ? inspectorTab
     : availableTabs[0]?.id ?? 'transform';
-  const playhead = useEditorStore((state) => effectiveTab === 'mask' && clip ? state.playhead : 0);
+  const playhead = useEditorStore(state =>
+    clip && (effectiveTab === 'mask' || effectiveTab === 'transform' && !state.playing) ? state.playhead : 0,
+  );
+  const transform = clip ? evaluateTransform(clip, clipTime(clip, playhead)) : defaultTransform();
+  const transformKey = clip?.transformKeyframes?.find(key =>
+    Math.abs(key.time - clipTime(clip, playhead)) < frameTolerance(project.fps),
+  );
 
   // =================== NO CLIP SELECTED: PROJECT SUMMARY ===================
   if (!clip) {
@@ -848,16 +856,32 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                 <button
                   className="link-btn"
                   style={{ fontSize: 10.5, color: 'var(--accent)' }}
-                  onClick={() => updateClipTransform(clip.id, defaultTransform())}
+                  onClick={() => updateClip(clip.id, { transform: defaultTransform(), transformKeyframes: [] })}
                 >
                   <RotateCcw size={11} /> {t('common.reset')}
                 </button>
               </div>
 
+              <ToggleRow
+                label="Auto-Keyframe"
+                checked={autoTransformKeyframes(clip)}
+                onChange={autoTransformKeyframe => updateClip(clip.id, { autoTransformKeyframe })}
+              />
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button type="button" className="btn sm" disabled={!canEditVisualAt(clip, playhead) || Boolean(transformKey)}
+                  onClick={() => updateClipTransform(clip.id, {}, true)}>
+                  {tl('kfAdd')}
+                </button>
+                <button type="button" className="btn sm" disabled={!transformKey || !canEditVisualAt(clip, playhead)}
+                  onClick={() => transformKey && useEditorStore.getState().deleteTransformKeyframe(clip.id, transformKey.time)}>
+                  {tl('kfRemove')}
+                </button>
+              </div>
+
               <SliderRow
                 label={t('inspector.posX')}
-                value={clip.transform.x}
-                display={`${clip.transform.x.toFixed(0)}%`}
+                value={transform.x}
+                display={`${transform.x.toFixed(0)}%`}
                 min={-100}
                 max={100}
                 defaultValue={0}
@@ -865,8 +889,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
               />
               <SliderRow
                 label={t('inspector.posY')}
-                value={clip.transform.y}
-                display={`${clip.transform.y.toFixed(0)}%`}
+                value={transform.y}
+                display={`${transform.y.toFixed(0)}%`}
                 min={-100}
                 max={100}
                 defaultValue={0}
@@ -874,8 +898,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
               />
               <SliderRow
                 label={t('inspector.scale')}
-                value={clip.transform.scale}
-                display={`${Math.round(clip.transform.scale * 100)}%`}
+                value={transform.scale}
+                display={`${Math.round(transform.scale * 100)}%`}
                 min={0.05}
                 max={4}
                 step={0.01}
@@ -884,8 +908,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
               />
               <SliderRow
                 label={t('inspector.rotation')}
-                value={clip.transform.rotation}
-                display={`${clip.transform.rotation.toFixed(0)}°`}
+                value={transform.rotation}
+                display={`${transform.rotation.toFixed(0)}°`}
                 min={-360}
                 max={360}
                 defaultValue={0}
@@ -893,8 +917,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
               />
               <SliderRow
                 label={t('inspector.opacity')}
-                value={clip.transform.opacity}
-                display={`${Math.round(clip.transform.opacity * 100)}%`}
+                value={transform.opacity}
+                display={`${Math.round(transform.opacity * 100)}%`}
                 min={0}
                 max={1}
                 step={0.01}
@@ -1140,13 +1164,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
           const focusMasks = MASK_PRESETS.filter((m) => m.isFocus);
           const classicMasks = MASK_PRESETS.filter((m) => !m.isFocus);
           const isFocusMask = clip.mask.shape.startsWith('focus-');
-          const keyframes = [...(clip.mask.keyframes ?? [])].sort((a, b) => a.time - b.time);
+          const keyframes = (clip.mask.keyframes ?? []).filter(key => key.time >= 0 && key.time <= clip.duration).sort((a, b) => a.time - b.time);
           const safeDur = Math.max(0.05, clip.duration);
           const localTime = Math.max(0, Math.min(safeDur, playhead - clip.start));
           const playheadPct = (localTime / safeDur) * 100;
-          const nearKf = keyframes.find((kf) => Math.abs(kf.time - localTime) <= 0.12);
-          const prevKf = [...keyframes].reverse().find((kf) => kf.time < localTime - 0.04);
-          const nextKf = keyframes.find((kf) => kf.time > localTime + 0.04);
+          const nearKf = keyframes.find((kf) => Math.abs(kf.time - localTime) < frameTolerance(project.fps));
+          const prevKf = [...keyframes].reverse().find((kf) => kf.time < localTime - frameTolerance(project.fps));
+          const nextKf = keyframes.find((kf) => kf.time > localTime + frameTolerance(project.fps));
           const activeEasing: MaskEasing =
             nearKf?.easing ?? keyframes[keyframes.length - 1]?.easing ?? 'ease-in-out';
 
@@ -1266,7 +1290,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                     type="button"
                     className="link-btn"
                     style={{ fontSize: 10.5, color: 'var(--accent)' }}
-                    onClick={() => updateClipMask(clip.id, defaultMask())}
+                    onClick={() => updateClip(clip.id, { mask: defaultMask() })}
                   >
                     <RotateCcw size={11} /> {t('common.reset')}
                   </button>
@@ -1585,6 +1609,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                         type="button"
                         className="btn sm primary"
                         style={{ flex: '1 1 auto', fontSize: 10.5 }}
+                        disabled={!canEditVisualAt(clip, playhead)}
                         onClick={() => {
                           upsertMaskKeyframe(clip.id);
                           toast(tl('kfAddedToast'), 'ok');
@@ -1702,6 +1727,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                       </div>
                     </div>
                   </div>
+                  <MotionPanel clip={clip} target="mask" />
                 </>
               )}
             </>

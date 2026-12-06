@@ -5,6 +5,12 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.7.2] — 2026-12-06
+
+- Textos, legendas, ícones, stickers, formas e desenhos podem ser animados com keyframes de transformação. Na aba **Transf.**, ative **Auto-Keyframe**, mova a agulha e arraste o conteúdo na prévia. A primeira edição depois do início cria uma posição inicial. Use **+ Keyframe** para marcar posições manualmente.
+- Abra **Máscara** e arraste para gravar a posição da máscara. O compositor aplica o recorte também a textos e outros conteúdos sobrepostos, na prévia e na exportação.
+- O banco de animações oferece entrada, saída, ênfase e trajetórias para o conteúdo e para a máscara. As animações da biblioteca podem ser combinadas com posições gravadas por keyframes.
+
 ## [1.7.1] — 2026-12-06
 
 - A prévia do desktop prioriza a posição mais recente da agulha. Ao soltar, mostra o quadro solicitado, inclusive em cenas pretas.

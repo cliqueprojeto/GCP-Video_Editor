@@ -193,6 +193,7 @@ export interface MaskConfig {
   invert: boolean;
   autoKeyframe?: boolean;
   keyframes?: MaskKeyframe[];
+  motion?: MotionConfig;
   dimOutside?: number; // 0..100% darkness outside focus masks
   ringColor?: string;
   ringWidth?: number;  // 0..12 px
@@ -207,6 +208,12 @@ export interface TransformConfig {
   flipH: boolean;
   flipV: boolean;
   blendMode: BlendMode;
+}
+
+export interface TransformKeyframe {
+  time: number;
+  values: Pick<TransformConfig, 'x' | 'y' | 'scale' | 'rotation' | 'opacity'>;
+  easing: MaskEasing;
 }
 
 /** Chroma key / color-select background removal (see src/lib/chromaKey.ts). */
@@ -404,6 +411,8 @@ export interface TimelineClip {
   frozen?: boolean;
   colorTag?: string;
   transform: TransformConfig;
+  autoTransformKeyframe?: boolean;
+  transformKeyframes?: TransformKeyframe[];
   panZoom?: PanZoomConfig;
   color: ColorGrade;
   mask: MaskConfig;

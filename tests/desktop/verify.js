@@ -122,6 +122,41 @@ try {
   await until(() => Math.abs(scrubReader().currentTime - 0.62) < 0.015 && !scrubReader().seeking &&
     matches('green'), 'O último ponto do arraste não foi exibido');
   await log('Cortes, quadros conhecidos (incluindo preto) e arraste com um leitor: ' + seekTimes.join(', ') + ' ms');
+  const { renderFrame } = await import('../../src/lib/compositor');
+  const { DEFAULT_MOTION } = await import('../../src/lib/motion');
+  const frame = document.createElement('canvas');
+  frame.width = 320;
+  frame.height = 180;
+  const context = frame.getContext('2d');
+  const brightCenter = time => {
+    renderFrame(context, state().project, time, new Map());
+    const points = context.getImageData(0, 0, frame.width, frame.height).data;
+    let total = 0;
+    let count = 0;
+    for (let i = 0; i < points.length; i += 4) {
+      if (Math.max(points[i], points[i + 1], points[i + 2]) > 95) {
+        total += i / 4 % frame.width;
+        count++;
+      }
+    }
+    return count ? total / count / frame.width : NaN;
+  };
+  state().newProject();
+  const title = state().addTextClip({ text: 'GCP', fontSize: 112, color: '#ffffff', animationIn: 'none', animationOut: 'none' }, 'GCP', 0);
+  state().setPlayhead(1);
+  state().updateClipTransform(title, { x: 40 });
+  const textMid = brightCenter(0.5);
+  const textEnd = brightCenter(1);
+  assert(textMid > 0.55 && textEnd > 0.63, 'Texto interpolado no compositor: ' + textMid + ', ' + textEnd);
+  state().updateClipMask(title, { shape: 'circle', x: 0, scale: 12 });
+  assert(Number.isNaN(brightCenter(1)), 'Máscara não recortou o texto');
+  state().newProject();
+  const shape = state().addShapeClip('rect', {
+    fillColor: '#fff', widthPct: 100, heightPct: 100, animation: 'none',
+  }, 0);
+  state().updateClipMask(shape, { shape: 'circle', scale: 42, motion: { ...DEFAULT_MOTION, path: 'pan-lr' } });
+  assert(brightCenter(1) < 0.45 && brightCenter(3) > 0.55, 'Animação da biblioteca na máscara');
+  await log('Transformação interpolada, máscara no texto e animação da máscara aprovadas');
   await log('PASS');
 } catch (error) {
   await log('FAIL ' + error + '; ' + (error.stack || '') + '; mídia ' + JSON.stringify({

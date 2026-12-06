@@ -6,6 +6,7 @@ import { useEditorStore } from '../store/editorStore';
 import { useT } from '../i18n';
 
 const L: Record<string, Record<Lang, string>> = {
+  maskTitle: { pt: 'Animações da máscara', en: 'Mask animations', es: 'Animaciones de la máscara' },
   title: { pt: 'Banco de Animações', en: 'Animation Bank', es: 'Banco de Animaciones' },
   in: { pt: 'Entrada', en: 'Entrance', es: 'Entrada' },
   out: { pt: 'Saída', en: 'Exit', es: 'Salida' },
@@ -61,25 +62,41 @@ const MotionPreview: React.FC<{ motion: MotionConfig }> = ({ motion }) => {
   );
 };
 
-export const MotionPanel: React.FC<{ clip: TimelineClip }> = ({ clip }) => {
+export const MotionPanel: React.FC<{ clip: TimelineClip; target?: 'clip' | 'mask' }> = ({ clip, target = 'clip' }) => {
   const { lang } = useT();
   const updateClip = useEditorStore((s) => s.updateClip);
-  const motion: MotionConfig = { ...DEFAULT_MOTION, ...(clip.motion ?? {}) };
+  const savedMotion = target === 'mask' ? clip.mask.motion : clip.motion;
+  const motion: MotionConfig = { ...DEFAULT_MOTION, ...savedMotion };
   const [hover, setHover] = useState<{ cat: MotionCategory; id: string } | null>(null);
 
   const previewMotion = useMemo<MotionConfig>(() => {
     if (!hover) return motion;
     return { ...motion, [hover.cat]: hover.id };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hover, clip.motion]);
+  }, [hover, savedMotion]);
 
   const patch = (p: Partial<MotionConfig>, record = true) =>
-    updateClip(clip.id, { motion: { ...motion, ...p } }, record);
+    updateClip(clip.id, target === 'mask'
+      ? { mask: { ...clip.mask, motion: { ...motion, ...p } } }
+      : { motion: { ...motion, ...p } }, record);
+
+  const applyPreset = (cat: MotionCategory, id: string) => {
+    patch({ [cat]: id });
+    const state = useEditorStore.getState();
+    if (state.playing) return;
+    if (cat === 'in') {
+      state.setPlayhead(clip.start + Math.min(clip.duration * 0.35, motion.inDuration * 0.25));
+    } else if (cat === 'out') {
+      state.setPlayhead(clip.start + clip.duration - Math.min(clip.duration * 0.35, motion.outDuration * 0.25));
+    } else if (state.playhead < clip.start || state.playhead >= clip.start + clip.duration) {
+      state.setPlayhead(clip.start + clip.duration * 0.25);
+    }
+  };
 
   return (
     <div className="prop-group">
       <div className="prop-group-title">
-        <span>{L.title[lang]}</span>
+        <span>{L[target === 'mask' ? 'maskTitle' : 'title'][lang]}</span>
         <button className="link-btn" style={{ fontSize: 10.5, color: 'var(--accent)' }} onClick={() => patch({ ...DEFAULT_MOTION })}>
           <RotateCcw size={11} /> {L.reset[lang]}
         </button>
@@ -106,7 +123,7 @@ export const MotionPanel: React.FC<{ clip: TimelineClip }> = ({ clip }) => {
                   className={`motion-chip ${current === p.id ? 'active' : ''} ${p.premium ? 'premium' : ''}`}
                   onPointerEnter={() => setHover({ cat, id: p.id })}
                   onPointerLeave={() => setHover(null)}
-                  onClick={() => patch({ [cat]: p.id } as Partial<MotionConfig>)}
+                  onClick={() => applyPreset(cat, p.id)}
                 >
                   {p.name[lang]}
                   {p.premium && <span className="motion-pro">✦</span>}

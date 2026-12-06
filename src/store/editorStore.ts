@@ -66,6 +66,7 @@ import {
 } from '../lib/localDb';
 import { diskPathToUrl, persistAssetBlob, rememberSessionUrl, resolveProjectMedia } from '../lib/mediaResolver';
 import type { AiTimelineAction } from '../ai/actions';
+import { autoTransformKeyframes, canEditVisualAt, clipTime, evaluateTransform, frameTolerance, rebaseClipKeyframes, TRANSFORM_FIELDS, transformValues } from '../lib/keyframes';
 import { DEFAULT_MOTION } from '../lib/motion';
 import { DEFAULT_KEY } from '../lib/chromaKey';
 
@@ -621,7 +622,8 @@ export interface EditorState {
 
   // Clip Property Updates
   updateClip: (clipId: string, patch: Partial<TimelineClip>, recordHistory?: boolean) => void;
-  updateClipTransform: (clipId: string, patch: Partial<TransformConfig>) => void;
+  updateClipTransform: (clipId: string, patch: Partial<TransformConfig>, keyframe?: boolean) => void;
+  deleteTransformKeyframe: (clipId: string, time: number) => void;
   updateClipPanZoom: (clipId: string, patch: Partial<PanZoomConfig>) => void;
   applyPanZoomPreset: (clipId: string, presetId: string) => void;
   updateClipColor: (clipId: string, patch: Partial<ColorGrade>) => void;
@@ -2017,7 +2019,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
           for (const clip of candidates) {
             const offset = playhead - clip.start;
             const rightClip: TimelineClip = {
-              ...clip,
+              ...rebaseClipKeyframes(clip, offset),
               id: uid('clip'),
               start: playhead,
               duration: clip.duration - offset,
@@ -2051,7 +2053,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const offset = atTime - clip.start;
       if (offset <= 0.06 || offset >= clip.duration - 0.06) return false;
       const rightClip: TimelineClip = {
-        ...clip,
+        ...rebaseClipKeyframes(clip, offset),
         id: uid('clip'),
         start: atTime,
         duration: clip.duration - offset,
@@ -2217,7 +2219,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
             const clampedStart = Math.max(0, Math.min(end - 0.15, newStart));
             const delta = clampedStart - c.start;
             return {
-              ...c,
+              ...rebaseClipKeyframes(c, delta),
               start: Number(clampedStart.toFixed(3)),
               duration: Number((end - clampedStart).toFixed(3)),
               trimStart: Math.max(0, Number((c.trimStart + delta * c.speed).toFixed(3))),
@@ -2305,16 +2307,59 @@ export const useEditorStore = create<EditorState>((set, get) => {
         recordHistory,
       ),
 
-    updateClipTransform: (clipId, patch) =>
-      commitProject(
-        (p) => ({
-          ...p,
-          clips: p.clips.map((c) =>
-            c.id === clipId ? { ...c, transform: { ...c.transform, ...patch } } : c,
-          ),
+    updateClipTransform: (clipId, patch, keyframe) => {
+      const { playhead } = get();
+      commitProject((p) => ({
+        ...p,
+        clips: p.clips.map((clip) => {
+          if (clip.id !== clipId) return clip;
+          const editingValues = TRANSFORM_FIELDS.some(field => patch[field] !== undefined);
+          const inClip = canEditVisualAt(clip, playhead);
+          const time = clipTime(clip, playhead);
+          const current = evaluateTransform(clip, time);
+          const oldKeys = clip.transformKeyframes ?? [];
+          const tolerance = frameTolerance(p.fps);
+          const hasKeyAtTime = oldKeys.some(key => Math.abs(key.time - time) < tolerance);
+          if (inClip && (keyframe || (editingValues && (autoTransformKeyframes(clip) || hasKeyAtTime)))) {
+            const keys = [...oldKeys];
+            if (!keys.length && time >= tolerance) {
+              const base = transformValues(clip.transform);
+              if (clip.kind === 'subtitle' && base.y === 0) base.y = 68;
+              keys.push({ time: 0, values: base, easing: 'ease-in-out' });
+            }
+            const index = keys.findIndex(key => Math.abs(key.time - time) < tolerance);
+            const values = transformValues({ ...current, ...patch });
+            if (clip.kind === 'subtitle' && !oldKeys.length && patch.y === undefined && values.y === 0) values.y = 68;
+            const entry = { time, values, easing: keys[index]?.easing ?? 'ease-in-out' as const };
+            if (index < 0) keys.push(entry);
+            else keys[index] = { ...entry, time: keys[index].time };
+            keys.sort((a, b) => a.time - b.time);
+            return { ...clip, transform: { ...clip.transform, ...patch, ...transformValues(clip.transform) }, transformKeyframes: keys };
+          }
+          const transform = { ...clip.transform, ...patch };
+          if (!editingValues || !oldKeys.length || !inClip) return { ...clip, transform };
+          // With Auto-Keyframe off, move the existing animation as a whole.
+          const keys = oldKeys.map(key => {
+            const values = { ...key.values };
+            for (const field of TRANSFORM_FIELDS) {
+              if (patch[field] !== undefined) values[field] += patch[field] - current[field];
+            }
+            return { ...key, values };
+          });
+          return { ...clip, transform, transformKeyframes: keys };
         }),
-        false,
-      ),
+      }), keyframe === true);
+    },
+
+    deleteTransformKeyframe: (clipId, time) =>
+      commitProject(p => ({
+        ...p,
+        clips: p.clips.map(clip => clip.id === clipId ? {
+          ...clip,
+          transform: evaluateTransform(clip, time),
+          transformKeyframes: clip.transformKeyframes?.filter(key => key.time !== time),
+        } : clip),
+      })),
 
     updateClipPanZoom: (clipId, patch) =>
       commitProject(
@@ -2381,7 +2426,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
           clips: p.clips.map((c) => {
             if (c.id !== clipId) return c;
             const prev = c.mask;
-            const localTime = Math.max(0, Math.min(c.duration, Number((playhead - c.start).toFixed(2))));
+            const localTime = clipTime(c, playhead);
             const evaluated = evaluateMaskAtTime(prev, localTime);
             const nextMask: MaskConfig = {
               ...prev,
@@ -2390,10 +2435,11 @@ export const useEditorStore = create<EditorState>((set, get) => {
             };
             // Smart Auto-Keyframe: whenever autoKeyframe is ON and user moves/scales/rotates/feathers the mask
             const autoKf = nextMask.autoKeyframe !== false;
-            if (autoKf && touchedAnim && nextMask.shape !== 'none') {
+            const atKeyframe = nextMask.keyframes?.some(kf => Math.abs(kf.time - localTime) < frameTolerance(p.fps));
+            if ((autoKf || atKeyframe) && touchedAnim && nextMask.shape !== 'none' && canEditVisualAt(c, playhead)) {
               const existing = [...(nextMask.keyframes ?? [])];
               // If no keyframes yet and playhead is past 0.08s, auto-seed an anchor keyframe at t=0
-              if (existing.length === 0 && localTime > 0.08) {
+              if (existing.length === 0 && localTime >= frameTolerance(p.fps)) {
                 existing.push({
                   id: uid('mkf'),
                   time: 0,
@@ -2405,11 +2451,11 @@ export const useEditorStore = create<EditorState>((set, get) => {
                   easing: 'ease-in-out',
                 });
               }
-              const nearIdx = existing.findIndex((kf) => Math.abs(kf.time - localTime) <= 0.08);
+              const nearIdx = existing.findIndex((kf) => Math.abs(kf.time - localTime) < frameTolerance(p.fps));
               const baseVal = nearIdx >= 0 ? existing[nearIdx] : evaluated;
               const nextKf: MaskKeyframe = {
                 id: nearIdx >= 0 ? existing[nearIdx].id : uid('mkf'),
-                time: localTime,
+                time: nearIdx >= 0 ? existing[nearIdx].time : localTime,
                 x: patch.x !== undefined ? patch.x : baseVal.x,
                 y: patch.y !== undefined ? patch.y : baseVal.y,
                 scale: patch.scale !== undefined ? patch.scale : baseVal.scale,
@@ -2443,23 +2489,16 @@ export const useEditorStore = create<EditorState>((set, get) => {
         ...p,
         clips: p.clips.map((c) => {
           if (c.id !== clipId) return c;
-          const localTime = Math.max(
-            0,
-            Math.min(c.duration, Number(((time ?? playhead - c.start)).toFixed(2))),
-          );
+          const localTime = time === undefined ? clipTime(c, playhead) : Math.max(0, Math.min(c.duration, time));
           const list = [...(c.mask.keyframes ?? [])];
-          const idx = list.findIndex((kf) => Math.abs(kf.time - localTime) <= 0.12);
-          const base = idx >= 0 ? list[idx] : {
+          const idx = list.findIndex(kf => Math.abs(kf.time - localTime) < frameTolerance(p.fps));
+          const base = list[idx] ?? {
             id: uid('mkf'),
             time: localTime,
-            x: c.mask.x,
-            y: c.mask.y,
-            scale: c.mask.scale,
-            rotation: c.mask.rotation,
-            feather: c.mask.feather,
+            ...evaluateMaskAtTime(c.mask, localTime),
             easing: 'ease-in-out' as MaskEasing,
           };
-          const updated: MaskKeyframe = { ...base, ...(patch ?? {}), time: localTime };
+          const updated: MaskKeyframe = { ...base, ...(patch ?? {}) };
           if (idx >= 0) list[idx] = updated;
           else list.push(updated);
           list.sort((a, b) => a.time - b.time);
@@ -2959,7 +2998,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
                 const off = act.atTime - c.start;
                 if (off > 0.1 && off < c.duration - 0.1) {
                   const right: TimelineClip = {
-                    ...JSON.parse(JSON.stringify(c)),
+                    ...rebaseClipKeyframes(c, off),
                     id: uid('clip'),
                     start: act.atTime,
                     duration: Number((c.duration - off).toFixed(3)),

@@ -983,7 +983,7 @@ export const Timeline: React.FC = () => {
                             ))}
                           </div>
                         )}
-                        {clip.mask.shape !== 'none' && (clip.mask.keyframes?.length ?? 0) > 0 && (
+                        {((clip.mask.shape !== 'none' && clip.mask.keyframes?.length) || clip.transformKeyframes?.length) ? (
                           <div
                             style={{
                               position: 'absolute',
@@ -994,7 +994,14 @@ export const Timeline: React.FC = () => {
                               pointerEvents: 'none',
                             }}
                           >
-                            {clip.mask.keyframes!.map((kf) => (
+                            {[
+                              ...(clip.mask.shape === 'none' ? [] : (clip.mask.keyframes ?? []).map(key => ({
+                                id: key.id, time: key.time, mask: true,
+                              }))),
+                              ...(clip.transformKeyframes ?? []).map(key => ({
+                                id: `transform-${key.time}`, time: key.time, mask: false,
+                              })),
+                            ].filter(key => key.time >= 0 && key.time <= clip.duration).map((kf) => (
                               <button
                                 key={kf.id}
                                 type="button"
@@ -1003,15 +1010,15 @@ export const Timeline: React.FC = () => {
                                   selectClip(clip.id);
                                   setPlayhead(clip.start + kf.time);
                                 }}
-                                title={`Keyframe máscara @ ${kf.time.toFixed(2)}s`}
+                                title={`${kf.mask ? 'Máscara' : 'Transformação'} · ${kf.time.toFixed(2)}s`}
                                 style={{
                                   position: 'absolute',
                                   left: `${Math.max(2, Math.min(98, (kf.time / Math.max(0.1, clip.duration)) * 100))}%`,
-                                  bottom: 1,
+                                  bottom: kf.mask ? 1 : 6,
                                   width: 8,
                                   height: 8,
                                   transform: 'translateX(-50%) rotate(45deg)',
-                                  background: '#fbbf24',
+                                  background: kf.mask ? '#fbbf24' : 'var(--accent)',
                                   border: '1px solid #090c11',
                                   borderRadius: 1,
                                   padding: 0,
@@ -1021,7 +1028,7 @@ export const Timeline: React.FC = () => {
                               />
                             ))}
                           </div>
-                        )}
+                        ) : null}
 
                         {/* Right clip trim / prolong handle */}
                         <div
