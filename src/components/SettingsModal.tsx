@@ -908,6 +908,24 @@ export const SettingsModal: React.FC = () => {
                     </select>
                   </div>
 
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <span style={{ fontSize: 12.5 }}>{t('settings.optimizeOnImport')}</span>
+                    <select
+                      className="select"
+                      style={{ width: 'auto', minWidth: 170 }}
+                      value={settings.hardware.optimizeOnImport ?? 'auto'}
+                      onChange={(e) =>
+                        updateHardwareSettings({
+                          optimizeOnImport: e.target.value as 'auto' | 'always' | 'off',
+                        })
+                      }
+                    >
+                      <option value="auto">{t('settings.optimizeAuto')}</option>
+                      <option value="always">{t('settings.optimizeAlways')}</option>
+                      <option value="off">{t('settings.optimizeOff')}</option>
+                    </select>
+                  </div>
+
                   <label
                     style={{
                       display: 'flex',

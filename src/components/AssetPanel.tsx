@@ -30,6 +30,7 @@ import {
   Sliders,
   BrainCircuit,
   LayoutGrid,
+  List as ListIcon,
   Smile,
   Snowflake,
   Square,
@@ -486,6 +487,21 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   // Local states
   const [dragOver, setDragOver] = useState(false);
   const [mediaFilter, setMediaFilter] = useState<'all' | 'video' | 'image' | 'audio'>('all');
+  const [mediaView, setMediaViewState] = useState<'grid' | 'list'>(() => {
+    try {
+      return localStorage.getItem('gcp_video_media_view') === 'list' ? 'list' : 'grid';
+    } catch {
+      return 'grid';
+    }
+  });
+  const setMediaView = (view: 'grid' | 'list') => {
+    setMediaViewState(view);
+    try {
+      localStorage.setItem('gcp_video_media_view', view);
+    } catch {
+      /* private mode */
+    }
+  };
   const [mediaQuery, setMediaQuery] = useState('');
 
   const [trCat, setTrCat] = useState<'all' | TransitionCategory>('all');
@@ -1029,12 +1045,34 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                 />
               </div>
 
-              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginBottom: 8 }}>
+              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginBottom: 8, alignItems: 'center' }}>
                 {(['all', 'video', 'image', 'audio'] as const).map((k) => (
                   <button key={k} style={pillStyle(mediaFilter === k)} onClick={() => setMediaFilter(k)}>
                     {t(`media.${k}`)}
                   </button>
                 ))}
+                <div className="segmented media-view-toggle" role="group" aria-label={t('media.viewMode')}>
+                  <button
+                    type="button"
+                    className={mediaView === 'grid' ? 'active' : ''}
+                    aria-pressed={mediaView === 'grid'}
+                    title={t('media.viewGrid')}
+                    aria-label={t('media.viewGrid')}
+                    onClick={() => setMediaView('grid')}
+                  >
+                    <LayoutGrid size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className={mediaView === 'list' ? 'active' : ''}
+                    aria-pressed={mediaView === 'list'}
+                    title={t('media.viewList')}
+                    aria-label={t('media.viewList')}
+                    onClick={() => setMediaView('list')}
+                  >
+                    <ListIcon size={13} />
+                  </button>
+                </div>
               </div>
 
               {project.assets.some((asset) => !asset.hiddenFromLibrary) && (
@@ -1108,7 +1146,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                   <div>{t('media.empty')}</div>
                 </div>
               ) : (
-                <div className="card-grid-2">
+                <div className={mediaView === 'list' ? 'media-list' : 'media-grid'}>
                   {filteredAssets.map((asset) => {
                     const isPicked = selectedMediaIds.includes(asset.id);
                     const togglePick = (ev: React.MouseEvent) => {
@@ -2889,41 +2927,6 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
           )}
         </div>
 
-        {/* GCP Signature Attribution Card */}
-        <div style={{ padding: '8px 10px', borderTop: '1px solid var(--border)', background: 'var(--bg-elev)' }}>
-          <div className="dev-badge" style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            <div>
-              <span>{tl('devBy')} </span>
-              <strong style={{ display: 'inline' }}>Bruno Albertini</strong>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-              <button
-                className="dev-org"
-                onClick={() => openUrl(DEV_URL)}
-                style={{ fontSize: 10.5 }}
-              >
-                Gestão Cultural Pro <ExternalLink size={10} />
-              </button>
-              <button
-                onClick={() => openModal('support', true)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  padding: '3px 7px',
-                  borderRadius: 99,
-                  fontSize: 10,
-                  fontWeight: 700,
-                  background: 'color-mix(in srgb, var(--pink) 18%, var(--panel))',
-                  border: '1px solid color-mix(in srgb, var(--pink) 42%, transparent)',
-                  color: 'var(--pink)',
-                }}
-              >
-                {tl('supportProject')} ♥
-              </button>
-            </div>
-          </div>
-        </div>
       </div>
     </aside>
   );

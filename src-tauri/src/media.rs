@@ -572,6 +572,55 @@ pub async fn extract_waveform(path: String, samples: Option<usize>) -> R<Vec<f32
     .map_err(|e| e.to_string())?
 }
 
+/// Envelope de intensidade sonora (RMS, `rate` valores por segundo) usado para sincronizar
+/// automaticamente áudio e vídeo. Lê o áudio em fluxo, sem carregar o arquivo na RAM.
+#[tauri::command]
+pub async fn extract_audio_envelope(path: String, rate: Option<u32>, max_seconds: Option<u32>) -> R<Vec<f32>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        const SAMPLE_RATE: usize = 8000;
+        let rate = rate.unwrap_or(100).clamp(10, 200) as usize;
+        let hop = SAMPLE_RATE / rate;
+        let limit = max_seconds.unwrap_or(1800).clamp(10, 7200).to_string();
+        let mut child = ffmpeg_cmd()?
+            .args(["-v", "error", "-t", limit.as_str(), "-i"])
+            .arg(&path)
+            .args(["-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("ffmpeg indisponível: {e}"))?;
+        let mut envelope = Vec::new();
+        if let Some(mut out) = child.stdout.take() {
+            let mut buf = vec![0u8; hop * 2 * 256];
+            let mut filled = 0usize;
+            loop {
+                let n = out.read(&mut buf[filled..]).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+                let whole = filled / (hop * 2) * (hop * 2);
+                for window in buf[..whole].chunks_exact(hop * 2) {
+                    let energy: f64 = window
+                        .chunks_exact(2)
+                        .map(|c| {
+                            let v = i16::from_le_bytes([c[0], c[1]]) as f64 / 32768.0;
+                            v * v
+                        })
+                        .sum();
+                    envelope.push((energy / hop as f64).sqrt() as f32);
+                }
+                buf.copy_within(whole..filled, 0);
+                filled -= whole;
+            }
+        }
+        let _ = child.wait();
+        Ok(envelope)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Extrai um único quadro JPEG (em data URL base64) de um vídeo local em `time_sec`.
 /// Usado para miniaturas instantâneas na biblioteca de mídia e como garantia anti-tela-preta
 /// quando a WebView/GStreamer atrasa a decodificação de um quadro pausado.
@@ -676,11 +725,16 @@ pub async fn prepare_media(
     max_height: Option<u32>,
     container: Option<String>,
     gpu: Option<bool>,
+    threads: Option<u32>,
 ) -> R<String> {
     static PROXY_JOB: Mutex<()> = Mutex::new(());
     tauri::async_runtime::spawn_blocking(move || {
         let _job = PROXY_JOB.lock().map_err(|e| e.to_string())?;
         let h = max_height.unwrap_or(720).clamp(240, 2160);
+        // Em segundo plano (durante a reprodução) usa 2 threads para não disputar a CPU com a prévia;
+        // na preparação antes da edição a interface informa quantas threads a máquina pode ceder.
+        let threads = threads.unwrap_or(2).clamp(1, 16).to_string();
+        let filter_threads = threads.parse::<u32>().unwrap_or(2).min(4).to_string();
         let webm = container.as_deref() == Some("webm");
         let ext = if webm { "webm" } else { "mp4" };
         let dir = cache_dir("proxies")?;
@@ -764,10 +818,10 @@ pub async fn prepare_media(
         for codec_args in attempts {
             let mut cmd = ffmpeg_cmd()?;
             cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1"])
-                .args(["-threads", "2", "-i"])
+                .args(["-threads", threads.as_str(), "-i"])
                 .arg(&input_path)
-                .args(["-filter_threads", "1", "-map", "0:v:0", "-map", "0:a:0?", "-vf", &scale])
-                .args(["-threads", "2", "-g", "12"])
+                .args(["-filter_threads", filter_threads.as_str(), "-map", "0:v:0", "-map", "0:a:0?", "-vf", &scale])
+                .args(["-threads", threads.as_str(), "-g", "12"])
                 .args(&codec_args)
                 .args(["-ac", "2", "-ar", "48000"]);
             if webm {
@@ -799,7 +853,7 @@ pub async fn prepare_media(
 /// Mantido por compatibilidade com versões anteriores da interface.
 #[tauri::command]
 pub async fn generate_proxy(app: AppHandle, input_path: String, max_height: Option<u32>) -> R<String> {
-    prepare_media(app, input_path, max_height, Some("mp4".into()), Some(true)).await
+    prepare_media(app, input_path, max_height, Some("mp4".into()), Some(true), None).await
 }
 
 #[derive(Clone, Serialize)]

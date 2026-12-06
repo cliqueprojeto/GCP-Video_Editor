@@ -113,14 +113,53 @@ export function isFrameNonBlack(src: CanvasImageSource): boolean {
   }
 }
 
-function releaseMedia(clipId: string, element: MediaEl) {
-  audioEngine.detachClip(clipId);
+/**
+ * Tears a decoder down. On WebKitGTK this stops a whole GStreamer pipeline on the main thread
+ * (tens of milliseconds), so during playback it is never done at a cut: see `parkReader`.
+ */
+function destroyElement(element: MediaEl) {
   if (element instanceof HTMLMediaElement) {
     element.pause();
     element.removeAttribute('src');
     element.load();
   }
   element.remove();
+}
+
+function releaseMedia(clipId: string, element: MediaEl) {
+  audioEngine.detachClip(clipId);
+  destroyElement(element);
+}
+
+/**
+ * Finds cuts where the next clip simply continues the same file (a split made at the needle,
+ * with any effect or transition on either side). The decoder keeps running across those cuts.
+ */
+export function findContinuations(clips: TimelineClip[], fps: number): Map<string, string> {
+  const out = new Map<string, string>();
+  const frame = 1 / Math.max(1, fps || 30);
+  const byTrack = new Map<string, TimelineClip[]>();
+  for (const clip of clips) {
+    if (!clip.assetId || clip.reversed || clip.frozen) continue;
+    if (clip.kind !== 'video' && clip.kind !== 'audio') continue;
+    const list = byTrack.get(clip.trackId);
+    if (list) list.push(clip);
+    else byTrack.set(clip.trackId, [clip]);
+  }
+  for (const list of byTrack.values()) {
+    list.sort((a, b) => a.start - b.start);
+    for (let i = 1; i < list.length; i++) {
+      const prev = list[i - 1];
+      const next = list[i];
+      const speed = prev.speed || 1;
+      if (prev.assetId !== next.assetId || speed !== (next.speed || 1)) continue;
+      if (Math.abs(prev.start + prev.duration - next.start) > frame * 0.6) continue;
+      const prevMediaEnd = (prev.trimStart || 0) + prev.duration * speed;
+      if (Math.abs(prevMediaEnd - (next.trimStart || 0)) > frame * 1.5) continue;
+      out.set(next.id, prev.id);
+    }
+  }
+  return out;
 }
 
 function mediaTimeFor(clip: TimelineClip, t: number): number {
@@ -153,6 +192,9 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
   const viewportSize = useRef({ width: 0, height: 0 });
   const dirtyRef = useRef(true);
   const mutedFallbackRef = useRef<Set<string>>(new Set());
+  /** Idle decoders kept open so the next clip of the same file only needs a seek. */
+  const parkedRef = useRef<{ src: string; element: HTMLMediaElement }[]>([]);
+  const prewarmedRef = useRef<Set<string>>(new Set());
   const markDirtyRef = useRef({
     markDirty: () => {
       dirtyRef.current = true;
@@ -190,6 +232,8 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
     return () => {
       for (const [clipId, element] of map) releaseMedia(clipId, element);
       map.clear();
+      for (const parked of parkedRef.current) destroyElement(parked.element);
+      parkedRef.current = [];
     };
   }, []);
 
@@ -247,6 +291,56 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
     let lastPlayhead = -1;
     let wasPlaying = false;
     let frameCounter = 0;
+    let naturalCut = false;
+    let continuations = new Map<string, string>();
+    let clipsById = new Map<string, TimelineClip>();
+
+    const lowSpecNow = () =>
+      isLowSpecMachine({ ...useEditorStore.getState().hardwareDetected, isAndroid: isAndroid() });
+
+    const trimParked = (limit: number) => {
+      while (parkedRef.current.length > limit) {
+        const old = parkedRef.current.shift();
+        // Off the current frame, so a pipeline shutdown never lands on a cut.
+        if (old) window.setTimeout(() => destroyElement(old.element), 300);
+      }
+    };
+
+    const clearClipState = (clipId: string) => {
+      lastSeekTargetRef.current.delete(clipId);
+      lastSeekAtRef.current.delete(clipId);
+      waitingSinceRef.current.delete(clipId);
+      blackSinceRef.current.delete(clipId);
+      primedRef.current.delete(clipId);
+      hasRealVideoFrameRef.current.delete(clipId);
+      mutedFallbackRef.current.delete(clipId);
+      ffmpegFetchKeyRef.current.delete(clipId);
+      reportedRef.current.delete(clipId);
+      prewarmedRef.current.delete(clipId);
+    };
+
+    /** A split clip keeps its running decoder: no reload, no seek, no pause at the cut. */
+    const handOverContinuations = (t: number) => {
+      for (const [nextId, prevId] of continuations) {
+        const element = mediaRef.current.get(prevId);
+        if (!element || mediaRef.current.has(nextId)) continue;
+        const next = clipsById.get(nextId);
+        if (!next || t < next.start || t >= next.start + next.duration) continue;
+        mediaRef.current.delete(prevId);
+        mediaRef.current.set(nextId, element);
+        audioEngine.detachClip(prevId);
+        const hold = holdRef.current.get(prevId);
+        if (hold) {
+          holdRef.current.delete(prevId);
+          holdRef.current.set(nextId, hold);
+        }
+        for (const set of [holdGoodRef.current, hasRealVideoFrameRef.current, primedRef.current, mutedFallbackRef.current]) {
+          if (set.delete(prevId)) set.add(nextId);
+        }
+        clearClipState(prevId);
+        if (lastVideo === prevId) lastVideo = nextId;
+      }
+    };
 
     const requestNativeFrameFallback = (clipId: string, asset: MediaAsset, targetTime: number) => {
       if (nativeBusy || !isTauri() || isAndroid()) return;
@@ -284,10 +378,21 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       const current = mediaRef.current.get(clipId);
       if (current?.getAttribute('data-src') === asset.src) return;
       if (current) discardReader(clipId, current);
-      const element = document.createElement(asset.kind === 'image' ? 'img' : asset.kind === 'video' ? 'video' : 'audio');
+      const tag = asset.kind === 'image' ? 'img' : asset.kind === 'video' ? 'video' : 'audio';
+      const parkedIndex = parkedRef.current.findIndex(
+        (item) => item.src === asset.src && item.element.localName === tag && !item.element.error,
+      );
+      if (parkedIndex >= 0) {
+        const [parked] = parkedRef.current.splice(parkedIndex, 1);
+        if (parked.element instanceof HTMLVideoElement) presentedFrames.current.delete(parked.element);
+        mediaRef.current.set(clipId, parked.element);
+        dirtyRef.current = true;
+        return;
+      }
+      const element = document.createElement(tag);
       if (needsCrossOrigin(asset.src)) element.crossOrigin = 'anonymous';
       const markDirty = () => {
-        if (mediaRef.current.get(clipId) === element) dirtyRef.current = true;
+        if (element.isConnected || element instanceof HTMLImageElement) dirtyRef.current = true;
       };
       if (element instanceof HTMLImageElement) {
         element.decoding = 'async';
@@ -303,7 +408,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           });
           const video = element as VideoWithVfc;
           const frame = (_now: number, metadata: { mediaTime: number }) => {
-            if (mediaRef.current.get(clipId) !== video) return;
+            if (!video.isConnected) return;
             lastCallbackAt.current.set(video, performance.now());
             presentedFrames.current.set(video, metadata.mediaTime);
             markDirty();
@@ -324,16 +429,22 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
 
     const discardReader = (clipId: string, element: MediaEl) => {
       mediaRef.current.delete(clipId);
-      releaseMedia(clipId, element);
-      lastSeekTargetRef.current.delete(clipId);
-      lastSeekAtRef.current.delete(clipId);
-      waitingSinceRef.current.delete(clipId);
-      blackSinceRef.current.delete(clipId);
-      primedRef.current.delete(clipId);
-      hasRealVideoFrameRef.current.delete(clipId);
-      mutedFallbackRef.current.delete(clipId);
-      ffmpegFetchKeyRef.current.delete(clipId);
-      reportedRef.current.delete(clipId);
+      audioEngine.detachClip(clipId);
+      clearClipState(clipId);
+      const src = element.getAttribute('data-src');
+      const reusable = element instanceof HTMLMediaElement && !element.error && src &&
+        [...assets.values()].some((asset) => asset.src === src && !asset.missing);
+      if (reusable && element instanceof HTMLMediaElement) {
+        if (!element.paused) element.pause();
+        element.muted = true;
+        parkedRef.current.push({ src, element });
+        // Hardware decoders are scarce on phones: keep a single spare there.
+        trimParked(isAndroid() ? 1 : lowSpecNow() ? 2 : 3);
+      } else if (element instanceof HTMLMediaElement) {
+        window.setTimeout(() => destroyElement(element), 300);
+      } else {
+        destroyElement(element);
+      }
     };
 
     const syncMedia = (t: number, isPlaying: boolean, proj: ProjectData, now: number, waitingForVideo: boolean) => {
@@ -353,7 +464,10 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         if (t >= clip.start && t < clip.start + clip.duration) {
           active.set(clip.id, { clip, trackVol: track?.volume ?? 1, audible });
           ensureReader(clip.id, asset);
-        } else if (clip.start > t && clip.start <= t + 2) {
+        } else if (clip.start > t && clip.start <= t + 3) {
+          // A split of the playing file needs no second decoder: it inherits the running one.
+          const previous = continuations.get(clip.id);
+          if (previous && mediaRef.current.has(previous)) continue;
           upcoming.push({ clip, asset });
         }
       }
@@ -368,6 +482,26 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         if (reader instanceof HTMLMediaElement && reader.readyState >= 1 &&
             !reader.seeking && Math.abs(reader.currentTime - start) > 0.05) {
           reader.currentTime = start;
+          prewarmedRef.current.delete(clip.id);
+        } else if (reader instanceof HTMLVideoElement && reader.readyState >= 2 && !reader.seeking &&
+            reader.videoWidth > 0 && !prewarmedRef.current.has(clip.id)) {
+          // Keep the first frame of the next clip ready, so the cut never shows a black frame
+          // while the WebView uploads the first texture.
+          prewarmedRef.current.add(clip.id);
+          if (isFrameNonBlack(reader)) {
+            const hold = holdRef.current.get(clip.id) ?? document.createElement('canvas');
+            const edge = lowSpecNow() ? 480 : 720;
+            const ratio = Math.min(1, edge / Math.max(reader.videoWidth, reader.videoHeight));
+            hold.width = Math.max(1, Math.round(reader.videoWidth * ratio));
+            hold.height = Math.max(1, Math.round(reader.videoHeight * ratio));
+            try {
+              hold.getContext('2d')?.drawImage(reader, 0, 0, hold.width, hold.height);
+              holdRef.current.set(clip.id, hold);
+              holdGoodRef.current.add(clip.id);
+            } catch {
+              /* tainted or not ready */
+            }
+          }
         }
       }
       for (const [clipId, element] of mediaRef.current) {
@@ -391,7 +525,9 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         if (isPlaying) {
           // While playing, tolerate small drift (Android MediaCodec / GStreamer stutter on frequent seeks).
           const aligningPrimary = clip.id === lastVideo && alignPrimary;
-          const tolerance = aligningPrimary ? 0.5 / fps : clip.reversed ? 2 / fps : isAndroid() ? 0.45 : 0.35;
+          // At a cut reached by playing, the next decoder is already parked on its first frame:
+          // seeking it again would flush the pipeline exactly where the picture must not stop.
+          const tolerance = aligningPrimary ? (naturalCut ? 0.15 : 0.5 / fps) : clip.reversed ? 2 / fps : isAndroid() ? 0.45 : 0.35;
           const canCorrect = clip.id !== lastVideo || aligningPrimary || clip.reversed;
           if (canCorrect && !el.seeking && el.readyState >= 1 && Math.abs(el.currentTime - target) > tolerance) {
             try {
@@ -534,10 +670,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         const hasGoodHold = Boolean(hold && hold.width > 1 && holdGoodRef.current.has(clipId));
 
         if (ready) {
-          const lowSpec = isLowSpecMachine({
-            ...useEditorStore.getState().hardwareDetected,
-            isAndroid: isAndroid(),
-          });
+          const lowSpec = lowSpecNow();
           // During smooth active playback once a real frame is confirmed, avoid frequent getImageData()
           // CPU/GPU readbacks and hold-canvas copies (probe every ~48 frames instead of every 6).
           const confirmed = hasRealVideoFrameRef.current.has(clipId);
@@ -718,6 +851,14 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
             clip.trackId === track.id && clip.kind === 'video' && !clip.reversed && !clip.frozen),
         );
         soloActive = st.project.tracks.some((track) => track.solo);
+        clipsById = new Map(st.project.clips.map((clip) => [clip.id, clip]));
+        continuations = findContinuations(st.project.clips, st.project.fps || 30);
+        const liveSources = new Set(st.project.assets.map((asset) => asset.src));
+        const stale = parkedRef.current.filter((item) => !liveSources.has(item.src));
+        if (stale.length) {
+          parkedRef.current = parkedRef.current.filter((item) => liveSources.has(item.src));
+          for (const item of stale) window.setTimeout(() => destroyElement(item.element), 300);
+        }
         projectEnd = st.project.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0);
       }
       let t = st.playhead;
@@ -732,6 +873,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         const lowSpec = isLowSpecMachine({ ...st.hardwareDetected, isAndroid: isAndroid() });
         const targetFps = Math.min(fps, st.settings.hardware.previewQuality === 'quarter' ? 24 : lowSpec ? 30 : 60);
         const interval = 1000 / targetFps;
+        handOverContinuations(t);
         if (isPlaying && o.isClockMaster) {
           const elapsed = playbackChanged ? 0 : Math.min(0.1, Math.max(0, (now - lastAdvanceAt) / 1000));
           const stopAt = st.project.outPoint == null ? projectEnd : Math.min(projectEnd, st.project.outPoint);
@@ -742,6 +884,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           const reader = primary ? mediaRef.current.get(primary.id) : undefined;
           const alignVideo = playbackChanged || changed || primary?.id !== lastVideo || reader !== lastVideoReader;
           if (alignVideo) {
+            naturalCut = !playbackChanged && !changed;
             alignPrimary = true;
             fallbackAt = undefined;
             lastVideo = primary?.id;
@@ -768,7 +911,8 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
                 (fallbackAt !== undefined && lastCallback <= fallbackAt);
               const presented = useDecoderClock ? video.currentTime : presentedFrames.current.get(video);
               if (presented !== undefined &&
-                  (videoReady || useDecoderClock || Math.abs(presented - mediaTimeFor(primary, t)) <= Math.max(2 / fps, 0.06))) {
+                  (videoReady || useDecoderClock ||
+                    Math.abs(presented - mediaTimeFor(primary, t)) <= (naturalCut ? 0.15 : Math.max(2 / fps, 0.06)))) {
                 videoReady = true;
                 const frameTime = primary.start + (presented - (primary.trimStart || 0)) / (primary.speed || 1);
                 next = Math.max(t, frameTime, Math.min(t + elapsed, frameTime + 1 / targetFps));
@@ -807,6 +951,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           }
         }
         frameCounter++;
+        handOverContinuations(t);
         const active = syncMedia(t, isPlaying, st.project, now, waitingForVideo);
         if (!isPlaying || !clockHasVideo || playbackChanged || changed || t !== st.playhead) {
           dirtyRef.current = draw(t, active, isPlaying, now);

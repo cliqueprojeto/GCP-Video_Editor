@@ -1,6 +1,6 @@
 [package]
 name = "gcp-video-editor"
-version = "1.6.1"
+version = "1.7.0"
 description = "GCP-Video Editor — Editor de vídeo completo com aceleração de GPU, IA e estúdio de áudio"
 authors = ["Bruno Albertini | Gestão Cultural Pro"]
 license = "GPL-3.0-or-later"

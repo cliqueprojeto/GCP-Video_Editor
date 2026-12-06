@@ -542,6 +542,12 @@ export interface HardwareSettings {
   realtimeWaveforms: boolean;
   /** Adjusts preview quality, RAM cache and proxies to the detected RAM/GPU automatically. */
   autoTune?: boolean;
+  /**
+   * Builds a light, seek-friendly editing copy when a video is imported (desktop + FFmpeg),
+   * before editing starts. `auto` decides from the machine and the file. Export always reads
+   * the original file.
+   */
+  optimizeOnImport?: 'auto' | 'always' | 'off';
 }
 
 export interface PermissionSettings {

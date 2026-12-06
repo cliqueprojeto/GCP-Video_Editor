@@ -59,6 +59,8 @@ export function computeAutoTune(hw: DetectedHardware): Partial<HardwareSettings>
     ramCacheLimitMb,
     gpuAcceleration: hasDedicatedGpu,
     preferredEncoder: 'auto',
+    // 4K never plays smoothly through a WebView canvas without a proxy, on any machine.
+    autoProxy4k: true,
   };
 }
 
@@ -82,4 +84,41 @@ export function previewVfxDensity(quality?: HardwareSettings['previewQuality']):
 /** Max chroma-key processing width during live preview (export raises this to 1920). */
 export function previewChromaKeyWidth(quality: HardwareSettings['previewQuality']): number {
   return quality === 'quarter' ? 360 : quality === 'half' ? 640 : 960;
+}
+
+export interface ImportOptimizeContext {
+  mode: HardwareSettings['optimizeOnImport'];
+  proxyResolution: number;
+  /** Linux desktop (WebKitGTK/GStreamer): seeks and frame uploads cost far more than elsewhere. */
+  linuxWebView: boolean;
+  lowSpec: boolean;
+  /** False when the WebView could not decode the original file. */
+  decodable: boolean;
+}
+
+/**
+ * Decides, at import time, whether a video needs an editing copy before it reaches the timeline:
+ * `compat` when the WebView cannot decode it, `proxy` when the original would make scrubbing and
+ * cuts heavy on this machine, or null when the original is already light enough.
+ */
+export function importOptimizeReason(
+  media: { width: number; height: number; fps?: number; codec?: string },
+  ctx: ImportOptimizeContext,
+): 'compat' | 'proxy' | null {
+  if (!ctx.decodable) return 'compat';
+  const mode = ctx.mode ?? 'auto';
+  if (mode === 'off') return null;
+  if (mode === 'always') return 'proxy';
+  const shortSide = Math.min(media.width || 0, media.height || 0);
+  if (shortSide > ctx.proxyResolution) return 'proxy';
+  if (media.codec && !/h264|avc|vp8|vp9/i.test(media.codec)) return 'proxy';
+  // Long-GOP originals make every needle move decode dozens of frames through GStreamer.
+  if (ctx.linuxWebView) return 'proxy';
+  if (ctx.lowSpec && ((media.fps || 30) > 31 || shortSide > 720)) return 'proxy';
+  return null;
+}
+
+/** FFmpeg threads for the pre-edit conversion: nearly the whole CPU, one core left for the UI. */
+export function prepareThreads(cpuThreads: number): number {
+  return Math.max(2, Math.min(12, (cpuThreads || 4) - 1));
 }
