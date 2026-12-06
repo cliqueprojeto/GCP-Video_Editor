@@ -105,6 +105,8 @@ Baixe o instalador para o seu sistema na [página da última versão](https://gi
 | **7º** | **macOS Apple Silicon (M1–M4)** | [`GCP-Video-Editor-1.5.0-macOS-arm64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/GCP-Video-Editor-1.5.0-macOS-arm64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
 | **8º** | **macOS Intel (x86_64)** | [`GCP-Video-Editor-1.5.0-macOS-x86_64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor/releases/latest/download/GCP-Video-Editor-1.5.0-macOS-x86_64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
 
+**Android 1.4.0:** o APK público anterior foi assinado com uma chave temporária. Consulte as [notas da versão 1.5.0](docs/release-notes/v1.5.0.md) antes de migrar uma instalação existente.
+
 ### 📱 Android (celulares e tablets)
 
 - **Assinado para não bloquear a instalação** e otimizado para distribuição direta (fora de lojas).
