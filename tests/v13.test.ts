@@ -49,3 +49,36 @@ describe('v1.3 — premium effects, animation bank, fonts and grouping', () => {
     expect(fxClip.vfx.type).toBe('explosion');
   });
 });
+
+import { generateLocalSmartActions, parseAiActions } from '../src/ai/actions';
+import { createDefaultProject } from '../src/lib/presets';
+
+describe('v1.3 — AI director knows the new features', () => {
+  it('parses effect layers, motion, chroma key and premium text styles', () => {
+    const res = parseAiActions(
+      JSON.stringify({
+        summary: 'ok',
+        actions: [
+          { type: 'add_effect_layer', vfxType: 'explosion', start: 1, duration: 2 },
+          { type: 'add_effect_layer', vfxType: 'not-real', start: 1, duration: 2 },
+          { type: 'apply_motion', in: 'pop', loop: 'float', path: 'nope' },
+          { type: 'chroma_key', color: '#00ff00', bgMode: 'blur' },
+          { type: 'add_text', text: 'Oi', start: 0, duration: 2, style: { fontFamily: 'Bebas Neue', effect: 'neon', evil: 1 } },
+        ],
+      }),
+    );
+    const types = res.actions.map((a) => a.type);
+    expect(types).toEqual(['add_effect_layer', 'apply_motion', 'chroma_key', 'add_text']);
+    const txt = res.actions[3] as { style?: Record<string, unknown> };
+    expect(txt.style?.effect).toBe('neon');
+    expect(String(txt.style?.fontFamily)).toContain('Bebas Neue');
+    expect(txt.style && 'evil' in txt.style).toBe(false);
+  });
+
+  it('offline fallback turns "explosão e raios" into premium effect layers', async () => {
+    const res = await generateLocalSmartActions(createDefaultProject(), 'coloque uma explosão e raios', 'free-prompt', 'pt');
+    const fx = res.actions.filter((a) => a.type === 'add_effect_layer').map((a) => (a as { vfxType: string }).vfxType);
+    expect(fx).toContain('explosion');
+    expect(fx).toContain('lightning');
+  });
+});

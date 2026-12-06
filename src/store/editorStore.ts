@@ -39,6 +39,7 @@ import {
   defaultTransform,
   defaultTransition,
   defaultVfx,
+  VFX_PRESETS,
 } from '../lib/presets';
 import { DEFAULT_SHORTCUTS } from '../lib/shortcuts';
 import { applyTheme } from '../lib/themes';
@@ -61,6 +62,8 @@ import {
 } from '../lib/localDb';
 import { persistAssetBlob, rememberSessionUrl, resolveProjectMedia } from '../lib/mediaResolver';
 import type { AiTimelineAction } from '../ai/actions';
+import { DEFAULT_MOTION } from '../lib/motion';
+import { DEFAULT_KEY } from '../lib/chromaKey';
 
 const SETTINGS_KEY = 'gcp_video_editor_settings_v1';
 const PROJECT_KEY = 'gcp_video_editor_autosave_v1';
@@ -2474,6 +2477,61 @@ export const useEditorStore = create<EditorState>((set, get) => {
                 color: act.color ?? '#38bdf8',
               });
               applied++;
+              break;
+            }
+            case 'add_effect_layer': {
+              const trackId = findTrackByKind(p, 'overlay');
+              const fx = createBaseClip({
+                trackId,
+                kind: 'effect',
+                name: VFX_PRESETS.find((v) => v.id === act.vfxType)?.name.pt ?? act.vfxType,
+                start: Math.max(0, act.start),
+                duration: Math.max(0.3, act.duration),
+              });
+              fx.vfx = { ...fx.vfx, type: act.vfxType, intensity: act.intensity ?? 75, speed: act.speed ?? 1 };
+              p.clips.push(fx);
+              applied++;
+              break;
+            }
+            case 'apply_motion': {
+              const targets = act.clipId
+                ? p.clips.filter((c) => c.id === act.clipId)
+                : p.clips.filter((c) => c.kind === 'text');
+              p.clips = p.clips.map((c) => {
+                if (!targets.includes(c)) return c;
+                applied++;
+                return {
+                  ...c,
+                  motion: {
+                    ...DEFAULT_MOTION,
+                    ...(c.motion ?? {}),
+                    ...(act.in ? { in: act.in } : {}),
+                    ...(act.out ? { out: act.out } : {}),
+                    ...(act.loop ? { loop: act.loop } : {}),
+                    ...(act.path ? { path: act.path } : {}),
+                  },
+                };
+              });
+              break;
+            }
+            case 'chroma_key': {
+              p.clips = p.clips.map((c) => {
+                if (act.clipId ? c.id !== act.clipId : c.kind !== 'video' && c.kind !== 'image') return c;
+                if (c.kind !== 'video' && c.kind !== 'image') return c;
+                applied++;
+                return {
+                  ...c,
+                  key: {
+                    ...DEFAULT_KEY,
+                    ...(c.key ?? {}),
+                    enabled: true,
+                    ...(act.mode ? { mode: act.mode } : {}),
+                    ...(act.color ? { color: act.color } : {}),
+                    ...(act.bgMode ? { bgMode: act.bgMode } : {}),
+                    ...(act.bgColor ? { bgColor: act.bgColor } : {}),
+                  },
+                };
+              });
               break;
             }
             case 'set_metadata': {

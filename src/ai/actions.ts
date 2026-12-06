@@ -14,6 +14,10 @@ import type {
   VfxType,
 } from '../types/editor';
 import { chatWithAi, PROVIDERS } from './providers';
+import { TRANSITION_PRESETS, VFX_PRESETS } from '../lib/presets';
+import { TEXT_EFFECTS } from '../lib/textEffects';
+import { FONT_LIBRARY } from '../lib/fonts';
+import { MOTION_PRESETS } from '../lib/motion';
 
 export type AiDirectorMode =
   | 'auto-subtitles'
@@ -117,6 +121,30 @@ export type AiTimelineAction =
       color?: string;
     }
   | {
+      type: 'add_effect_layer';
+      vfxType: VfxType;
+      start: number;
+      duration: number;
+      intensity?: number;
+      speed?: number;
+    }
+  | {
+      type: 'apply_motion';
+      clipId?: string; // omitted => last added overlay / all text clips
+      in?: string;
+      out?: string;
+      loop?: string;
+      path?: string;
+    }
+  | {
+      type: 'chroma_key';
+      clipId?: string;
+      mode?: 'chroma' | 'color' | 'luma-dark' | 'luma-light';
+      color?: string;
+      bgMode?: 'transparent' | 'color' | 'blur';
+      bgColor?: string;
+    }
+  | {
       type: 'set_metadata';
       title?: string;
       description?: string;
@@ -163,50 +191,38 @@ const VALID_SHAPES = new Set<ShapeKind>([
   'progress-bar',
 ]);
 
-const VALID_TRANSITIONS = new Set<TransitionType>([
-  'none',
-  'cross-dissolve',
-  'dip-black',
-  'dip-white',
-  'slide-left',
-  'slide-right',
-  'slide-up',
-  'slide-down',
-  'wipe-left',
-  'wipe-right',
-  'wipe-up',
-  'wipe-down',
-  'zoom-in',
-  'zoom-out',
-  'whip-pan',
-  'spin',
-  'iris-circle',
-  'glitch-cut',
-  'flash',
-  'blur-dissolve',
-  'film-burn',
-]);
+const VALID_TRANSITIONS = new Set<TransitionType>(TRANSITION_PRESETS.map((t) => t.id));
 
-const VALID_VFX = new Set<VfxType>([
-  'none',
-  'glitch-rgb',
-  'vhs-retro',
-  'film-grain',
-  'chromatic',
-  'camera-shake',
-  'ken-burns',
-  'vignette-pulse',
-  'cinema-flicker',
-  'pixelate',
-  'mirror-split',
-  'kaleidoscope',
-  'spotlight',
-  'neon-glow',
-  'snow',
-  'rain',
-  'bokeh',
-  'halftone',
-]);
+const VALID_VFX = new Set<VfxType>(VFX_PRESETS.map((v) => v.id));
+const VALID_TEXT_EFFECTS = new Set<string>(TEXT_EFFECTS.map((e) => e.id));
+const VALID_FONTS = new Map(FONT_LIBRARY.map((f) => [f.family.toLowerCase(), f.value]));
+const motionIds = (cat: string) => new Set(MOTION_PRESETS.filter((m) => m.category === cat).map((m) => m.id));
+const VALID_MOTION = { in: motionIds('in'), out: motionIds('out'), loop: motionIds('loop'), path: motionIds('path') };
+
+/** Keeps only safe, known text-style fields proposed by the AI. */
+function sanitizeTextStyle(raw: unknown): Partial<TextStyleConfig> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const o = raw as Record<string, unknown>;
+  const out: Partial<TextStyleConfig> = {};
+  const hex = (v: unknown) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : undefined);
+  if (typeof o.fontSize === 'number') out.fontSize = clamp(o.fontSize, 12, 220);
+  if (typeof o.fontWeight === 'number') out.fontWeight = clamp(Math.round(o.fontWeight / 100) * 100, 100, 900);
+  if (typeof o.fontFamily === 'string') {
+    const key = o.fontFamily.split(',')[0].replace(/['"]/g, '').trim().toLowerCase();
+    const f = VALID_FONTS.get(key);
+    if (f) out.fontFamily = f;
+  }
+  if (hex(o.color)) out.color = hex(o.color);
+  if (hex(o.bgColor)) out.bgColor = hex(o.bgColor);
+  if (hex(o.strokeColor)) out.strokeColor = hex(o.strokeColor);
+  if (hex(o.effectColor)) out.effectColor = hex(o.effectColor);
+  if (typeof o.bgOpacity === 'number') out.bgOpacity = clamp(o.bgOpacity, 0, 1);
+  if (typeof o.strokeWidth === 'number') out.strokeWidth = clamp(o.strokeWidth, 0, 12);
+  if (typeof o.effect === 'string' && VALID_TEXT_EFFECTS.has(o.effect)) out.effect = o.effect as TextStyleConfig['effect'];
+  if (typeof o.animationIn === 'string' && VALID_TEXT_ANIMS.has(o.animationIn as TextAnimationType)) out.animationIn = o.animationIn as TextAnimationType;
+  if (typeof o.animationOut === 'string' && VALID_TEXT_ANIMS.has(o.animationOut as TextAnimationType)) out.animationOut = o.animationOut as TextAnimationType;
+  return Object.keys(out).length ? out : undefined;
+}
 
 const VALID_TEXT_ANIMS = new Set<TextAnimationType>([
   'none',
@@ -239,6 +255,8 @@ function formatTimestamp(seconds: number): string {
   return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
 }
 
+const totalDurationForAi = (project: ProjectData): number => getTimelineDuration(project);
+
 function getTimelineDuration(project: ProjectData): number {
   let maxEnd = 0;
   for (const clip of project.clips) {
@@ -268,10 +286,7 @@ function sanitizeAction(raw: unknown): AiTimelineAction | null {
         duration: clamp(toFiniteNumber(obj.duration, 3.5), 0.3, 120),
         x: typeof obj.x === 'number' ? clamp(obj.x, -95, 95) : undefined,
         y: typeof obj.y === 'number' ? clamp(obj.y, -95, 95) : undefined,
-        style:
-          obj.style && typeof obj.style === 'object'
-            ? (obj.style as Partial<TextStyleConfig>)
-            : undefined,
+        style: sanitizeTextStyle(obj.style),
       };
     }
 
@@ -417,6 +432,51 @@ function sanitizeAction(raw: unknown): AiTimelineAction | null {
         type: 'apply_filter',
         clipId: typeof obj.clipId === 'string' && obj.clipId ? obj.clipId : undefined,
         color,
+      };
+    }
+
+    case 'add_effect_layer': {
+      const rawVfx = String(obj.vfxType ?? obj.vfx ?? '') as VfxType;
+      if (!VALID_VFX.has(rawVfx) || rawVfx === 'none') return null;
+      return {
+        type: 'add_effect_layer',
+        vfxType: rawVfx,
+        start: Math.max(0, toFiniteNumber(obj.start, 0)),
+        duration: clamp(toFiniteNumber(obj.duration, 3), 0.3, 60),
+        intensity: typeof obj.intensity === 'number' ? clamp(obj.intensity, 0, 100) : 75,
+        speed: typeof obj.speed === 'number' ? clamp(obj.speed, 0.2, 3) : 1,
+      };
+    }
+
+    case 'apply_motion': {
+      const pick = (k: 'in' | 'out' | 'loop' | 'path') =>
+        typeof obj[k] === 'string' && VALID_MOTION[k].has(obj[k] as string) ? (obj[k] as string) : undefined;
+      const act = {
+        type: 'apply_motion' as const,
+        clipId: typeof obj.clipId === 'string' && obj.clipId ? obj.clipId : undefined,
+        in: pick('in'),
+        out: pick('out'),
+        loop: pick('loop'),
+        path: pick('path'),
+      };
+      return act.in || act.out || act.loop || act.path ? act : null;
+    }
+
+    case 'chroma_key': {
+      const mode = ['chroma', 'color', 'luma-dark', 'luma-light'].includes(String(obj.mode))
+        ? (obj.mode as 'chroma' | 'color' | 'luma-dark' | 'luma-light')
+        : undefined;
+      const bgMode = ['transparent', 'color', 'blur'].includes(String(obj.bgMode))
+        ? (obj.bgMode as 'transparent' | 'color' | 'blur')
+        : undefined;
+      const hex = (v: unknown) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : undefined);
+      return {
+        type: 'chroma_key',
+        clipId: typeof obj.clipId === 'string' && obj.clipId ? obj.clipId : undefined,
+        mode,
+        color: hex(obj.color),
+        bgMode,
+        bgColor: hex(obj.bgColor),
       };
     }
 
@@ -1048,7 +1108,54 @@ export function generateLocalSmartActions(
   if (/(ru[ií]do|noise|voz|voice|audio|[áa]udio|cor|color|grade|cinema)/i.test(lower)) {
     return generateLocalSmartActions(project, prompt, 'color-audio-fix', lang);
   }
-  if (/(glitch|vhs|neon|retro|shake|bokeh|neve|snow|chuva|rain)/i.test(lower)) {
+  // Premium effect layers (explosions, lightning, short circuit, hacker terminal…)
+  const premiumMap: Array<[RegExp, VfxType]> = [
+    [/explos|explosi|boom/i, 'explosion'],
+    [/curto.?circ|short.?circ|cortocirc|fa[ií]sca|spark/i, 'electric-sparks'],
+    [/\braio|lightning|rayo|tempestade|storm/i, 'lightning'],
+    [/hacker|terminal|c[oó]digo|code/i, 'hacker-terminal'],
+    [/matrix/i, 'matrix-rain'],
+    [/fogo|fire|fuego|chama|flame/i, 'fire'],
+    [/fuma[cç]a|smoke|humo/i, 'smoke'],
+    [/nevasca|blizzard|snowstorm|ventisca/i, 'snow-storm'],
+    [/fogos|firework/i, 'fireworks'],
+    [/confete|confetti|confeti|festa|party|fiesta/i, 'confetti'],
+    [/cora[cç][aã]o|heart|amor|love/i, 'hearts'],
+    [/holog/i, 'hologram'],
+    [/t[eé]rmic|thermal/i, 'thermal'],
+    [/vis[aã]o noturna|night.?vision/i, 'night-vision'],
+    [/brilho|sparkle|m[aá]gic/i, 'sparkles'],
+    [/n[eé]voa|fog|niebla/i, 'fog'],
+    [/filme antigo|old film|pel[ií]cula antigua/i, 'old-film'],
+  ];
+  const premiumHits = premiumMap.filter(([re]) => re.test(lower)).slice(0, 3);
+  premiumHits.forEach(([, vfx], idx) => {
+    actions.push({
+      type: 'add_effect_layer',
+      vfxType: vfx,
+      start: Math.min(Math.max(0, totalDurationForAi(project) - 3), idx * 1.5),
+      duration: 3,
+      intensity: 80,
+    });
+  });
+  if (/(chroma|tela verde|fundo verde|green.?screen|pantalla verde|remover fundo|remove background|quitar fondo|trocar fundo)/i.test(lower)) {
+    actions.push({
+      type: 'chroma_key',
+      mode: /azul|blue/i.test(lower) ? 'chroma' : /branco|white|blanco/i.test(lower) ? 'color' : 'chroma',
+      color: /azul|blue/i.test(lower) ? '#0047bb' : /branco|white|blanco/i.test(lower) ? '#ffffff' : '#00ff00',
+      bgMode: /desfoc|blur/i.test(lower) ? 'blur' : 'transparent',
+    });
+  }
+  if (/(anima|animate|movimento|motion|flutu|float|pulsa|pulse|órbita|orbit)/i.test(lower)) {
+    actions.push({
+      type: 'apply_motion',
+      in: 'pop',
+      loop: /flutu|float/i.test(lower) ? 'float' : 'pulse',
+      path: /órbita|orbit/i.test(lower) ? 'orbit' : undefined,
+      out: 'fade',
+    });
+  }
+  if (premiumHits.length === 0 && /(glitch|vhs|neon|retro|shake|bokeh|neve|snow|chuva|rain)/i.test(lower)) {
     const vfx: VfxType = /vhs|retro/i.test(lower)
       ? 'vhs-retro'
       : /neon/i.test(lower)
@@ -1165,7 +1272,7 @@ function buildDirectorSystemPrompt(mode: AiDirectorMode, lang: Lang): string {
     'auto-cut':
       'Analyze clip durations and suggest rhythmic `split_clip`, `trim_clip`, `add_marker`, and crisp `apply_transition` actions.',
     'create-visuals':
-      'Design engaging motion overlays using `add_text`, `add_icon`, `add_shape`, `add_sticker`, and `add_drawing` strokes.',
+      'Design engaging motion overlays using `add_text` (with premium fonts and font effects), `add_icon`, `add_shape`, `add_sticker`, `add_drawing` strokes, `add_effect_layer` premium effects and `apply_motion` animations.',
     'color-audio-fix':
       'Propose cinematic `apply_filter`, studio vocal `apply_audio_dsp` (EQ, noise reduction, voice isolation, compressor), and tasteful `apply_transition` / `apply_vfx` polish.',
     'video-description':
@@ -1192,11 +1299,15 @@ Supported action types inside "actions":
 7. { "type": "split_clip", "clipId": "<existing-id>", "atTime": 4.5 }
 8. { "type": "trim_clip", "clipId": "<existing-id>", "trimStart": 0.5, "duration": 6 }
 9. { "type": "apply_filter", "clipId": "<optional>", "color": { "exposure": 5, "contrast": 14, "saturation": 10, "temperature": 8, "vignette": 20 } }
-10. { "type": "apply_vfx", "clipId": "<optional>", "vfxType": "glitch-rgb|vhs-retro|film-grain|chromatic|camera-shake|ken-burns|vignette-pulse|cinema-flicker|pixelate|mirror-split|kaleidoscope|spotlight|neon-glow|snow|rain|bokeh|halftone", "intensity": 55, "speed": 1 }
-11. { "type": "apply_transition", "clipId": "<optional>", "edge": "in|out|both", "transitionType": "cross-dissolve|dip-black|dip-white|slide-left|slide-right|wipe-left|zoom-in|whip-pan|spin|iris-circle|glitch-cut|flash|blur-dissolve|film-burn", "duration": 0.6 }
+10. { "type": "apply_vfx", "clipId": "<optional>", "vfxType": "${[...VALID_VFX].filter((v) => v !== 'none').join('|')}", "intensity": 55, "speed": 1 }
+11. { "type": "apply_transition", "clipId": "<optional>", "edge": "in|out|both", "transitionType": "${[...VALID_TRANSITIONS].filter((v) => v !== 'none').join('|')}", "duration": 0.6 }
 12. { "type": "apply_audio_dsp", "clipId": "<optional>", "audio": { "noiseReduction": 45, "voiceIsolation": true, "highPassHz": 85, "compressor": true, "eqBands": [-2, -1, 1, 3, 2], "reverbPreset": "none|room|studio|hall|plate|cathedral", "reverbMix": 15, "normalizeLufs": true } }
 13. { "type": "add_marker", "time": 5, "label": "Highlight", "color": "#22d3ee" }
 14. { "type": "set_metadata", "title": "...", "description": "...", "chapters": [{"time":0,"timestamp":"00:00","label":"Intro"}], "hashtags": ["#video"] }
+15. { "type": "add_effect_layer", "vfxType": "explosion|fire|lightning|electric-sparks|hacker-terminal|confetti|... (any apply_vfx id)", "start": 2, "duration": 3, "intensity": 80 }  — an effect over everything (explosions, lightning, short circuit, hacker terminal, snowstorm, confetti…)
+16. { "type": "apply_motion", "clipId": "<optional, default = all text clips>", "in": "${[...VALID_MOTION.in].join('|')}", "loop": "${[...VALID_MOTION.loop].join('|')}", "path": "${[...VALID_MOTION.path].join('|')}", "out": "${[...VALID_MOTION.out].join('|')}" }
+17. { "type": "chroma_key", "clipId": "<optional>", "mode": "chroma|color|luma-dark|luma-light", "color": "#00ff00", "bgMode": "transparent|color|blur", "bgColor": "#0f172a" }  — removes a green screen or a selected background color (omit color to auto-detect)
+Text styles may also use "fontFamily": "${FONT_LIBRARY.map((f) => f.family).join('|')}" and "effect": "${[...VALID_TEXT_EFFECTS].filter((v) => v !== 'none').join('|')}" with "effectColor".
 
 Mode focus (${mode}): ${modeInstructions[mode]}
 Do NOT wrap with explanations outside JSON.`;
