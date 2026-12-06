@@ -165,6 +165,18 @@ function mediaTimeFor(clip: TimelineClip, t: number): number {
   return (clip.trimStart || 0) + local;
 }
 
+/**
+ * True when a paused reader shows the requested position. Engines snap a completed seek to the
+ * file's own time base (macOS AVFoundation reports 0.2021 for 0.201), so once the seek for this
+ * target has finished, anything within half a frame is that frame.
+ */
+function landedOn(element: HTMLMediaElement, target: number, seekTarget: number | undefined, fps: number): boolean {
+  const delta = Math.abs(element.currentTime - target);
+  if (delta <= 0.001) return true;
+  return !element.seeking && seekTarget !== undefined && Math.abs(seekTarget - target) <= 0.0005 &&
+    delta < Math.min(0.02, 0.5 / Math.max(1, fps));
+}
+
 function seekTarget(element: HTMLMediaElement, clip: TimelineClip, time: number, mobile: boolean): number {
   // Land inside the requested frame, never on the edge of the previous one.
   const target = mediaTimeFor(clip, time) + (clip.reversed || clip.frozen ? 0 : FRAME_SEEK_EPSILON);
@@ -589,7 +601,8 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           if (singleVideo && el instanceof HTMLVideoElement && !clip.frozen && !clip.reversed &&
               prevTarget !== undefined && paintedSeek.get(el) !== prevTarget &&
               el.readyState >= 2 && !el.seeking && !el.error && now - lastMoveAt < 80 &&
-              Math.abs(el.currentTime - prevTarget) <= pausedTolerance) {
+              (mobile ? Math.abs(el.currentTime - prevTarget) <= pausedTolerance
+                : landedOn(el, prevTarget, prevTarget, fps))) {
             paintedSeek.set(el, prevTarget);
             frameTime = clip.start + (prevTarget - clip.trimStart) / (clip.speed || 1);
           } else if (
@@ -725,7 +738,8 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         const ready = el.readyState >= 2 && el.videoWidth > 0 && !el.seeking;
         if (!mobile) {
           const target = seekTarget(el, entry.clip, t, mobile);
-          if (ready && (isPlaying || Math.abs(el.currentTime - target) <= 0.001)) {
+          if (ready && (isPlaying ||
+              landedOn(el, target, lastSeekTargetRef.current.get(clipId), useEditorStore.getState().project.fps || 30))) {
             out.set(clipId, el);
           } else if (isPlaying && clipId !== lastVideo &&
               now - (waitingSinceRef.current.get(clipId) ?? now) > 300) {
