@@ -85,7 +85,7 @@ function defaultSettings(): AppSettings {
     hardware: {
       gpuAcceleration: true,
       preferredEncoder: 'auto',
-      autoProxy4k: true,
+      autoProxy4k: false,
       proxyResolution: 720,
       ramCacheLimitMb: 2048,
       previewQuality: 'full',
@@ -1005,7 +1005,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
           /* ignore */
         }
 
-        const { diskPathToUrl, forgetSessionUrl } = await import('../lib/mediaResolver');
+        const { diskPathToUrl } = await import('../lib/mediaResolver');
         const pref = preferredProxyContainer();
         // When `compat` runs on a Linux/WebKitGTK MP4/H.264 that ALREADY failed to decode or rendered black,
         // try MP4 baseline first only if codec wasn't already standard h264 — and ALWAYS verify decodability
@@ -1029,13 +1029,13 @@ export const useEditorStore = create<EditorState>((set, get) => {
             container,
             gpu: hardware.gpuAcceleration && container === 'mp4',
           });
-          forgetSessionUrl(assetId);
-          const url = (await diskPathToUrl(out)) ?? asset.src;
+          const url = await diskPathToUrl(out);
+          if (!url) continue;
           const probed = await probeBrowserMedia(url, 'video');
-          finalOut = out;
-          finalUrl = url;
-          finalProbed = probed;
           if (probed.decodable && !probed.blackFrame) {
+            finalOut = out;
+            finalUrl = url;
+            finalProbed = probed;
             break;
           }
           if (idx === 0 && container === 'mp4' && reason === 'compat') {
@@ -1043,7 +1043,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
           }
         }
 
-        if (!finalOut) return false;
+        if (!finalOut) throw new Error('A prévia não conseguiu reproduzir a cópia de edição.');
         rememberSessionUrl(assetId, finalUrl);
         let thumb = finalProbed?.thumbnail || asset.thumbnail;
         if (!thumb) {
@@ -1055,18 +1055,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
           transcoded: reason === 'compat',
           missing: false,
           thumbnail: thumb,
-          width:
-            asset.width && asset.width > 0 && reason === 'proxy'
-              ? asset.width
-              : finalProbed?.width || asset.width,
-          height:
-            asset.height && asset.height > 0 && reason === 'proxy'
-              ? asset.height
-              : finalProbed?.height || asset.height,
-          duration:
-            asset.duration > 0 && Math.abs(asset.duration - 10) > 0.01
-              ? asset.duration
-              : finalProbed?.duration || asset.duration,
+          width: asset.width || finalProbed?.width || 0,
+          height: asset.height || finalProbed?.height || 0,
+          duration: asset.duration || finalProbed?.duration || 0,
         });
         toast(`Pronto: "${asset.name}" transcodificado e otimizado para edição.`, 'ok');
         return true;
@@ -1400,10 +1391,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
           void persistAssetBlob(asset.id, f.file, f.name);
         }
         commitProject((p) => ({ ...p, assets: [...p.assets, asset] }));
-        if (kind === 'video' && (!probed.decodable || probed.blackFrame)) {
-          void get().ensurePlayable(asset.id, 'compat');
-        } else if (
+        if (
           kind === 'video' &&
+          probed.decodable &&
+          !probed.blackFrame &&
           get().settings.hardware.autoProxy4k &&
           Math.max(probed.width, probed.height) >= 2560
         ) {
@@ -1451,9 +1442,6 @@ export const useEditorStore = create<EditorState>((set, get) => {
         }),
         false,
       );
-      if (asset.kind === 'video' && (!probed.decodable || probed.blackFrame)) {
-        void get().ensurePlayable(assetId, 'compat');
-      }
       return true;
     },
 

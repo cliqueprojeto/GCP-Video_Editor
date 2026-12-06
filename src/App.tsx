@@ -192,39 +192,56 @@ export const App: React.FC = () => {
       }
     }
 
-    // Automatic GitHub Releases update check
-    const autoCheck = useEditorStore.getState().settings.autoCheckUpdates;
-    if (autoCheck) {
-      setUpdateState({ updateChecking: true });
-      void checkForUpdates()
-        .then((res) => {
-          if (res.hasUpdate) {
-            setUpdateState({
-              updateChecking: false,
-              updateRelease: {
-                version: res.latestVersion,
-                tag: `v${res.latestVersion}`,
-                notes: res.releaseNotes,
-                downloadUrl: res.asset?.browser_download_url ?? '',
-                sha256Url: res.sha256Asset?.browser_download_url ?? '',
-                fileName: res.asset?.name ?? '',
-                packageKind: res.kind,
-                htmlUrl: res.releaseUrl,
-                rawResult: res,
-              },
-            });
-          } else {
-            setUpdateState({ updateChecking: false });
-          }
-        })
-        .catch(() => setUpdateState({ updateChecking: false }));
-    }
-
     return () => {
       if (unlistenOpen) unlistenOpen();
       if (unlistenDrop) unlistenDrop();
     };
-  }, [initApp, importLocalPaths, setExternalDropZone, setUpdateState, t]);
+  }, [initApp, importLocalPaths, setExternalDropZone, t]);
+
+  const autoCheckUpdates = useEditorStore((state) => state.settings.autoCheckUpdates);
+  useEffect(() => {
+    if (!autoCheckUpdates) return;
+    let cancelled = false;
+    let checking = false;
+
+    const check = async () => {
+      if (checking) return;
+      checking = true;
+      setUpdateState({ updateChecking: true });
+      try {
+        const res = await checkForUpdates();
+        if (cancelled || !res.hasUpdate) return;
+        const previous = useUiStore.getState().updateRelease;
+        setUpdateState({
+          ...(previous?.version !== res.latestVersion ? { updateDismissed: false } : {}),
+          updateRelease: {
+            version: res.latestVersion,
+            tag: `v${res.latestVersion}`,
+            notes: res.releaseNotes,
+            downloadUrl: res.asset?.browser_download_url ?? '',
+            sha256Url: res.sha256Asset?.browser_download_url ?? '',
+            fileName: res.asset?.name ?? '',
+            packageKind: res.kind,
+            htmlUrl: res.releaseUrl,
+            rawResult: res,
+          },
+        });
+      } catch {
+        // A temporary network failure will be retried on the next check.
+      } finally {
+        checking = false;
+        if (!cancelled) setUpdateState({ updateChecking: false });
+      }
+    };
+
+    void check();
+    const timer = window.setInterval(() => void check(), 30 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      setUpdateState({ updateChecking: false });
+    };
+  }, [autoCheckUpdates, setUpdateState]);
 
   // Responsive Portrait/Landscape & Mobile/Android Detection + dynamic panel clamping
   useEffect(() => {

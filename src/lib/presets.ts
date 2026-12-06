@@ -1,3 +1,4 @@
+import { BACKGROUND_MUSIC, BACKGROUND_MUSIC_IDS, backgroundMusicDuration } from './backgroundMusic';
 import type {
   AspectRatioId,
   AudioDspConfig,
@@ -2510,6 +2511,7 @@ export const SUBTITLE_STYLES: SubtitleStylePreset[] = [
 // ============================================================================
 
 export type SfxCategory =
+  | 'music'
   | 'transition'
   | 'ui'
   | 'cartoon'
@@ -2530,6 +2532,14 @@ export interface SfxPreset {
 }
 
 export const SFX_PRESETS: SfxPreset[] = [
+  ...BACKGROUND_MUSIC_IDS.map((id): SfxPreset => ({
+    id,
+    name: BACKGROUND_MUSIC[id].name,
+    category: 'music',
+    duration: backgroundMusicDuration(id),
+    icon: 'Music',
+    waveform: [0.35, 0.63, 0.47, 0.75, 0.52, 0.66, 0.38, 0.57, 0.69, 0.43, 0.61, 0.29],
+  })),
   // Original 16 studio SFX (aligned 1-to-1 with audioEngine SFX_IDS)
   {
     id: 'whoosh',

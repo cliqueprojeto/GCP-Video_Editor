@@ -34,18 +34,26 @@ import {
 } from '../lib/previewSync';
 import type { AspectRatioId, DrawingStroke } from '../types/editor';
 
+function formatFrameTimecode(frame: number, fps: number): string {
+  const seconds = Math.floor(frame / fps);
+  const minutes = Math.floor(seconds / 60);
+  return [minutes, seconds % 60, Math.floor(frame - seconds * fps)]
+    .map((value) => String(value).padStart(2, '0'))
+    .join(':');
+}
+
 export function formatTimecode(sec: number, fps = 30): string {
-  const safe = Math.max(0, sec);
-  const mins = Math.floor(safe / 60);
-  const secs = Math.floor(safe % 60);
-  const frames = Math.floor((safe - Math.floor(safe)) * fps);
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}:${String(frames).padStart(2, '0')}`;
+  return formatFrameTimecode(Math.floor(Math.max(0, sec) * fps), fps);
+}
+
+function PreviewTimecode({ fps, duration }: { fps: number; duration: number }) {
+  const frame = useEditorStore((state) => Math.floor(Math.max(0, state.playhead) * fps));
+  return <>{formatFrameTimecode(frame, fps)} <span>/ {formatTimecode(duration, fps)}</span></>;
 }
 
 export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { t } = useT();
   const project = useEditorStore((s) => s.project);
-  const playhead = useEditorStore((s) => s.playhead);
   const playing = useEditorStore((s) => s.playing);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
   const setPlayhead = useEditorStore((s) => s.setPlayhead);
@@ -359,7 +367,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
       const dataUrl = captureCanvasSnapshot(canvas);
       const a = document.createElement('a');
       a.href = dataUrl;
-      a.download = `${project.name || 'frame'}_${Math.round(playhead * 100)}.png`;
+      a.download = `${project.name || 'frame'}_${Math.round(useEditorStore.getState().playhead * 100)}.png`;
       a.click();
       toast(t('toast.snapshotSaved'), 'ok');
     } catch (err) {
@@ -526,7 +534,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
 
       <div className="transport-bar">
         <div className="timecode">
-          {formatTimecode(playhead, project.fps)} <span>/ {formatTimecode(totalDuration, project.fps)}</span>
+          <PreviewTimecode fps={project.fps} duration={totalDuration} />
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>

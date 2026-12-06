@@ -5,6 +5,21 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.5.0]
+
+### Adicionado
+
+- **Fundos musicais offline.** Na seção Áudio, abra **Fundos musicais** para ouvir e inserir Foco Suave, Em Movimento ou Horizonte na posição da agulha. Os clipes podem ser aparados e mixados na linha do tempo.
+- **Zoom por toque.** Os botões de diminuir e aumentar o zoom permanecem visíveis na linha do tempo, em retrato e paisagem, nos modos Simples e Pro.
+
+### Melhorado
+
+- **Prévia mais leve.** A composição respeita o FPS do projeto e a timeline e a biblioteca de mídia deixam de ser redesenhadas a cada avanço da agulha. A proteção contra tela preta continua disponível.
+- **Importação no formato original.** O editor preserva o arquivo original. A cópia de compatibilidade é preparada se a prévia não conseguir reproduzir o original. A otimização por proxy 4K pode ser ativada nas configurações.
+- **Aviso de atualização.** Com a verificação automática ativada, o aplicativo procura novas versões ao abrir e a cada 30 minutos enquanto permanece aberto.
+
+---
+
 ## [1.4.0] — 2026-12-06
 
 ### Adicionado

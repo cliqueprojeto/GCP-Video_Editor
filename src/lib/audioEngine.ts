@@ -1,3 +1,4 @@
+import { backgroundMusicDuration, isBackgroundMusic, scheduleBackgroundMusic, type BackgroundMusicId } from './backgroundMusic';
 import type { AudioDspConfig, TimelineClip } from '../types/editor';
 
 export const EQ_FREQUENCIES = [60, 230, 910, 3600, 14000] as const;
@@ -57,7 +58,8 @@ export const SFX_IDS = [
   'space-ambience',
 ] as const;
 
-export type SfxId = (typeof SFX_IDS)[number];
+type EffectId = (typeof SFX_IDS)[number];
+export type SfxId = EffectId | BackgroundMusicId;
 
 export interface SfxRenderResult {
   sfxId: SfxId;
@@ -882,7 +884,7 @@ export const audioEngine = new AudioEngine();
 /* Procedural Offline SFX Synthesizer (46 built-in studio SFX & soundscapes)  */
 /* -------------------------------------------------------------------------- */
 
-const SFX_DURATIONS: Record<SfxId, number> = {
+const SFX_DURATIONS: Record<EffectId, number> = {
   // Original 16 studio SFX
   whoosh: 0.65,
   swoosh: 0.45,
@@ -1043,11 +1045,12 @@ function polishSfxBuffer(buffer: AudioBuffer, targetPeak = 0.9): AudioBuffer {
 }
 
 function normalizeSfxId(raw: string): SfxId {
-  return (SFX_IDS as readonly string[]).includes(raw) ? (raw as SfxId) : 'pop';
+  return isBackgroundMusic(raw) || (SFX_IDS as readonly string[]).includes(raw) ? (raw as SfxId) : 'pop';
 }
 
 export function getSfxDuration(sfxId: string): number {
-  return SFX_DURATIONS[normalizeSfxId(sfxId)];
+  const id = normalizeSfxId(sfxId);
+  return isBackgroundMusic(id) ? backgroundMusicDuration(id) : SFX_DURATIONS[id];
 }
 
 /**
@@ -1056,7 +1059,7 @@ export function getSfxDuration(sfxId: string): number {
  */
 export async function renderSfxBuffer(sfxId: string): Promise<AudioBuffer> {
   const id = normalizeSfxId(sfxId);
-  const duration = SFX_DURATIONS[id];
+  const duration = getSfxDuration(id);
   const sampleRate = 44100;
   const OfflineCtor = getOfflineAudioContextCtor();
   if (!OfflineCtor) {
@@ -1067,6 +1070,11 @@ export async function renderSfxBuffer(sfxId: string): Promise<AudioBuffer> {
   const master = ctx.createGain();
   master.gain.value = 0.9;
   master.connect(ctx.destination);
+
+  if (isBackgroundMusic(id)) {
+    scheduleBackgroundMusic(ctx, master, id);
+    return polishSfxBuffer(await ctx.startRendering(), 0.45);
+  }
 
   switch (id) {
     case 'whoosh': {
@@ -3059,12 +3067,19 @@ export async function renderSfxToBlobUrl(sfxId: string): Promise<SfxRenderResult
 /**
  * Auditions an SFX immediately in 1 click through the Web Audio master bus.
  */
+let previewSource: AudioBufferSourceNode | undefined;
+let previewRequest = 0;
+
 export async function playSfx(sfxId: string, volume = 0.85): Promise<void> {
+  const request = ++previewRequest;
+  previewSource?.stop();
+  previewSource = undefined;
   const ctx = audioEngine.getContext();
   if (!ctx) return;
   await audioEngine.resume();
 
   const buffer = await renderSfxBuffer(sfxId);
+  if (request !== previewRequest) return;
   const src = ctx.createBufferSource();
   src.buffer = buffer;
 
@@ -3073,6 +3088,12 @@ export async function playSfx(sfxId: string, volume = 0.85): Promise<void> {
 
   src.connect(gain);
   gain.connect(ctx.destination);
+  previewSource = src;
+  src.onended = () => {
+    src.disconnect();
+    gain.disconnect();
+    if (previewSource === src) previewSource = undefined;
+  };
   src.start(0);
 }
 

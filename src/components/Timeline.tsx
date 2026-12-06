@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { ClipContextMenu, type ClipMenuState } from './ClipContextMenu';
 import { SplitHandle } from './SplitHandle';
 import {
@@ -52,7 +52,6 @@ export const Timeline: React.FC = () => {
   const { t, lang } = useT();
   const project = useEditorStore((s) => s.project);
   const workspaceMode = useEditorStore((s) => s.settings.mode);
-  const playhead = useEditorStore((s) => s.playhead);
   const zoom = useEditorStore((s) => s.zoomPxPerSec);
   const snapEnabled = useEditorStore((s) => s.snapEnabled);
   const magneticGaps = useEditorStore((s) => s.magneticGaps);
@@ -104,6 +103,19 @@ export const Timeline: React.FC = () => {
   const externalDropZone = useUiStore((s) => s.externalDropZone);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const needleRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const needle = needleRef.current;
+    if (!needle) return;
+    const positionNeedle = (time: number) => {
+      needle.style.transform = `translateX(${time * zoom}px)`;
+    };
+    positionNeedle(useEditorStore.getState().playhead);
+    return useEditorStore.subscribe((state, previous) => {
+      if (state.playhead !== previous.playhead) positionNeedle(state.playhead);
+    });
+  }, [zoom]);
+
   const headerListRef = useRef<HTMLDivElement | null>(null);
 
   const totalDuration = Math.max(20, getTotalDuration() + 8);
@@ -258,267 +270,279 @@ export const Timeline: React.FC = () => {
 
   const selectionCount = selectedClipIds.length > 0 ? selectedClipIds.length : selectedClipId ? 1 : 0;
 
+  const zoomButtons = (
+    <>
+      <button
+        className="icon-btn timeline-zoom-btn"
+        onClick={() => setZoom(zoom / 1.28)}
+        aria-label={t('timeline.zoomOut')}
+        title={t('timeline.zoomOut')}
+      >
+        <ZoomOut size={16} />
+      </button>
+      {!isMobile && (
+        <input
+          type="range"
+          min={16}
+          max={260}
+          value={Math.round(zoom)}
+          onChange={(e) => setZoom(Number(e.target.value))}
+          style={{ width: 82 }}
+          aria-label="Zoom"
+        />
+      )}
+      <button
+        className="icon-btn timeline-zoom-btn"
+        onClick={() => setZoom(zoom * 1.28)}
+        aria-label={t('timeline.zoomIn')}
+        title={t('timeline.zoomIn')}
+      >
+        <ZoomIn size={16} />
+      </button>
+    </>
+  );
+
   return (
     <section
       className={`timeline-dock ${externalDropZone === 'timeline' ? 'drop-active' : ''}`}
       data-timeline-drop="true"
     >
-      <div className="timeline-toolbar">
-        <div className="timeline-tools-group">
-          <button
-            className="tl-tool-btn"
-            onClick={() => {
-              const ok = splitAtPlayhead();
-              toast(ok ? t('toast.clipSplit') : t('toast.placePlayheadOverClip'), ok ? 'ok' : 'warn');
-            }}
-            title={`${t('timeline.split')} (S)`}
-          >
-            <Scissors size={13} color="var(--gold)" /> {t('timeline.split')}
-          </button>
-
-          <button
-            className="tl-tool-btn"
-            disabled={!selectedClipId && selectedClipIds.length === 0}
-            onClick={() => duplicateClip()}
-            title={t('timeline.duplicate')}
-          >
-            <Copy size={13} />
-          </button>
-
-          <button
-            className="tl-tool-btn"
-            disabled={!selectedClipId && selectedClipIds.length === 0}
-            onClick={() => deleteClip()}
-            title={t('timeline.delete')}
-          >
-            <Trash2 size={13} />
-          </button>
-
-          <button
-            className={`tl-tool-btn hide-sm ${selectedClipIds.length > 1 ? 'active' : ''}`}
-            disabled={project.clips.length === 0}
-            onClick={() => {
-              const n = selectAllClips();
-              if (n > 0) {
-                toast(
-                  lang === 'en'
-                    ? `${n} clip(s) selected across all tracks.`
-                    : lang === 'es'
-                      ? `${n} clip(s) seleccionados en todas las pistas.`
-                      : `${n} clipe(s) selecionado(s) em todas as trilhas.`,
-                  'info',
-                );
-              }
-            }}
-            title={
-              lang === 'en'
-                ? 'Select all tracks & clips (Ctrl+A)'
-                : lang === 'es'
-                  ? 'Seleccionar todas las pistas y clips (Ctrl+A)'
-                  : 'Selecionar todas as trilhas e clipes (Ctrl+A)'
-            }
-          >
-            <CheckSquare size={13} />
-            <span>{selectionCount > 1 ? `${selectionCount}` : 'Ctrl+A'}</span>
-          </button>
-
-          {selectedClipIds.length >= 2 && (
-            <>
-              <button
-                className="tl-tool-btn active"
-                onClick={() => {
-                  if (groupClips()) toast(t('ctx.grouped'), 'ok');
-                }}
-                title={t('ctx.groupN', { n: selectedClipIds.length })}
-              >
-                <Group size={13} /> {t('ctx.group')} ({selectedClipIds.length})
-              </button>
-              <button
-                className="tl-tool-btn"
-                onClick={() => deselectAllClips()}
-                title="Limpar seleção (Esc)"
-              >
-                <X size={12} />
-              </button>
-            </>
-          )}
-          {selectedClipId && project.clips.find((c) => c.id === selectedClipId)?.groupId && (
+      <div className="timeline-toolbar-row">
+        <div className="timeline-toolbar">
+          <div className="timeline-tools-group">
             <button
               className="tl-tool-btn"
               onClick={() => {
-                if (ungroupClips()) toast(t('ctx.ungrouped'), 'ok');
+                const ok = splitAtPlayhead();
+                toast(ok ? t('toast.clipSplit') : t('toast.placePlayheadOverClip'), ok ? 'ok' : 'warn');
               }}
-              title={t('ctx.ungroup')}
+              title={`${t('timeline.split')} (S)`}
             >
-              <Ungroup size={13} />
+              <Scissors size={13} color="var(--gold)" /> {t('timeline.split')}
             </button>
-          )}
 
-          {workspaceMode === 'pro' && (
-            <>
-              <button
-                className="tl-tool-btn hide-sm"
-                disabled={!selectedClipId && selectedClipIds.length === 0}
-                onClick={() => rippleDeleteClip()}
-                title={t('timeline.rippleDelete')}
-              >
-                <FoldHorizontal size={13} /> {t('timeline.ripple')}
-              </button>
+            <button
+              className="tl-tool-btn"
+              disabled={!selectedClipId && selectedClipIds.length === 0}
+              onClick={() => duplicateClip()}
+              title={t('timeline.duplicate')}
+            >
+              <Copy size={13} />
+            </button>
 
-              <button
-                className={`tl-tool-btn ${snapEnabled ? 'active' : ''}`}
-                onClick={toggleSnap}
-                title={t('timeline.snap')}
-              >
-                <Magnet size={13} />
-              </button>
+            <button
+              className="tl-tool-btn"
+              disabled={!selectedClipId && selectedClipIds.length === 0}
+              onClick={() => deleteClip()}
+              title={t('timeline.delete')}
+            >
+              <Trash2 size={13} />
+            </button>
 
-              <button
-                className={`tl-tool-btn hide-sm ${magneticGaps ? 'active' : ''}`}
-                onClick={() => {
-                  toggleMagneticGaps();
+            <button
+              className={`tl-tool-btn hide-sm ${selectedClipIds.length > 1 ? 'active' : ''}`}
+              disabled={project.clips.length === 0}
+              onClick={() => {
+                const n = selectAllClips();
+                if (n > 0) {
                   toast(
-                    !magneticGaps
-                      ? lang === 'en'
-                        ? 'Magnetic track enabled: empty gaps close automatically.'
-                        : lang === 'es'
-                          ? 'Magnetismo de pista activado: los espacios vacíos se cierran solos.'
-                          : 'Magnetismo de pista ativado: espaços vazios fecham automaticamente.'
-                      : lang === 'en'
-                        ? 'Manual mode: clips stay free on the timeline.'
-                        : lang === 'es'
-                          ? 'Modo manual: los clips quedan libres en la línea de tiempo.'
-                          : 'Modo manual: clipes ficam livres na linha do tempo.',
+                    lang === 'en'
+                      ? `${n} clip(s) selected across all tracks.`
+                      : lang === 'es'
+                        ? `${n} clip(s) seleccionados en todas las pistas.`
+                        : `${n} clipe(s) selecionado(s) em todas as trilhas.`,
                     'info',
                   );
-                }}
-                title={
-                  lang === 'en'
-                    ? 'Magnetic track (auto-close gaps on delete)'
-                    : lang === 'es'
-                      ? 'Magnetismo de pista (cerrar espacios automáticamente)'
-                      : 'Magnetismo de pista (fechar espaços automaticamente ao apagar)'
                 }
-              >
-                <FoldHorizontal size={13} color={magneticGaps ? 'var(--gold)' : undefined} />
-                <span>
-                  {magneticGaps
-                    ? lang === 'en'
-                      ? 'Magnetic ON'
-                      : 'Magnético ON'
-                    : 'Manual'}
-                </span>
-              </button>
+              }}
+              title={
+                lang === 'en'
+                  ? 'Select all tracks & clips (Ctrl+A)'
+                  : lang === 'es'
+                    ? 'Seleccionar todas las pistas y clips (Ctrl+A)'
+                    : 'Selecionar todas as trilhas e clipes (Ctrl+A)'
+              }
+            >
+              <CheckSquare size={13} />
+              <span>{selectionCount > 1 ? `${selectionCount}` : 'Ctrl+A'}</span>
+            </button>
 
-              <button
-                className="tl-tool-btn hide-sm"
-                onClick={() => {
-                  const moved = closeTrackGaps();
-                  toast(
-                    moved > 0
-                      ? lang === 'en'
-                        ? `${moved} clip(s) closed with zero gaps!`
-                        : lang === 'es'
-                          ? `¡${moved} clip(s) unidos sin espacios vacíos!`
-                          : `${moved} clipe(s) agrupados sem espaços vazios!`
-                      : lang === 'en'
-                        ? 'No empty gaps found on tracks.'
-                        : lang === 'es'
-                          ? 'No se encontraron espacios vacíos en las pistas.'
-                          : 'Nenhum espaço vazio encontrado nas pistas.',
-                    moved > 0 ? 'ok' : 'info',
-                  );
-                }}
-                title={
-                  lang === 'en'
-                    ? 'Close all empty gaps across tracks'
-                    : lang === 'es'
-                      ? 'Unir todos los espacios vacíos en las pistas'
-                      : 'Juntar todos os espaços vazios nas pistas agora'
-                }
-              >
-                {lang === 'en' ? 'Close Gaps' : lang === 'es' ? 'Unir Espacios' : 'Juntar Espaços'}
-              </button>
-
+            {selectedClipIds.length >= 2 && (
+              <>
+                <button
+                  className="tl-tool-btn active"
+                  onClick={() => {
+                    if (groupClips()) toast(t('ctx.grouped'), 'ok');
+                  }}
+                  title={t('ctx.groupN', { n: selectedClipIds.length })}
+                >
+                  <Group size={13} /> {t('ctx.group')} ({selectedClipIds.length})
+                </button>
+                <button
+                  className="tl-tool-btn"
+                  onClick={() => deselectAllClips()}
+                  title="Limpar seleção (Esc)"
+                >
+                  <X size={12} />
+                </button>
+              </>
+            )}
+            {selectedClipId && project.clips.find((c) => c.id === selectedClipId)?.groupId && (
               <button
                 className="tl-tool-btn"
                 onClick={() => {
-                  addMarker();
-                  toast(t('toast.markerAdded'), 'info');
+                  if (ungroupClips()) toast(t('ctx.ungrouped'), 'ok');
                 }}
-                title={t('timeline.addMarker')}
+                title={t('ctx.ungroup')}
               >
-                <Bookmark size={13} color="var(--gold)" />
+                <Ungroup size={13} />
               </button>
-            </>
-          )}
+            )}
 
-          <button
-            className="tl-tool-btn rec-btn"
-            onClick={() => openModal('voiceover', true)}
-            title={t('voiceover.title')}
-          >
-            <Mic size={13} /> {t('timeline.voiceover')}
-          </button>
+            {workspaceMode === 'pro' && (
+              <>
+                <button
+                  className="tl-tool-btn hide-sm"
+                  disabled={!selectedClipId && selectedClipIds.length === 0}
+                  onClick={() => rippleDeleteClip()}
+                  title={t('timeline.rippleDelete')}
+                >
+                  <FoldHorizontal size={13} /> {t('timeline.ripple')}
+                </button>
+
+                <button
+                  className={`tl-tool-btn ${snapEnabled ? 'active' : ''}`}
+                  onClick={toggleSnap}
+                  title={t('timeline.snap')}
+                >
+                  <Magnet size={13} />
+                </button>
+
+                <button
+                  className={`tl-tool-btn hide-sm ${magneticGaps ? 'active' : ''}`}
+                  onClick={() => {
+                    toggleMagneticGaps();
+                    toast(
+                      !magneticGaps
+                        ? lang === 'en'
+                          ? 'Magnetic track enabled: empty gaps close automatically.'
+                          : lang === 'es'
+                            ? 'Magnetismo de pista activado: los espacios vacíos se cierran solos.'
+                            : 'Magnetismo de pista ativado: espaços vazios fecham automaticamente.'
+                        : lang === 'en'
+                          ? 'Manual mode: clips stay free on the timeline.'
+                          : lang === 'es'
+                            ? 'Modo manual: los clips quedan libres en la línea de tiempo.'
+                            : 'Modo manual: clipes ficam livres na linha do tempo.',
+                      'info',
+                    );
+                  }}
+                  title={
+                    lang === 'en'
+                      ? 'Magnetic track (auto-close gaps on delete)'
+                      : lang === 'es'
+                        ? 'Magnetismo de pista (cerrar espacios automáticamente)'
+                        : 'Magnetismo de pista (fechar espaços automaticamente ao apagar)'
+                  }
+                >
+                  <FoldHorizontal size={13} color={magneticGaps ? 'var(--gold)' : undefined} />
+                  <span>
+                    {magneticGaps
+                      ? lang === 'en'
+                        ? 'Magnetic ON'
+                        : 'Magnético ON'
+                      : 'Manual'}
+                  </span>
+                </button>
+
+                <button
+                  className="tl-tool-btn hide-sm"
+                  onClick={() => {
+                    const moved = closeTrackGaps();
+                    toast(
+                      moved > 0
+                        ? lang === 'en'
+                          ? `${moved} clip(s) closed with zero gaps!`
+                          : lang === 'es'
+                            ? `¡${moved} clip(s) unidos sin espacios vacíos!`
+                            : `${moved} clipe(s) agrupados sem espaços vazios!`
+                        : lang === 'en'
+                          ? 'No empty gaps found on tracks.'
+                          : lang === 'es'
+                            ? 'No se encontraron espacios vacíos en las pistas.'
+                            : 'Nenhum espaço vazio encontrado nas pistas.',
+                      moved > 0 ? 'ok' : 'info',
+                    );
+                  }}
+                  title={
+                    lang === 'en'
+                      ? 'Close all empty gaps across tracks'
+                      : lang === 'es'
+                        ? 'Unir todos los espacios vacíos en las pistas'
+                        : 'Juntar todos os espaços vazios nas pistas agora'
+                  }
+                >
+                  {lang === 'en' ? 'Close Gaps' : lang === 'es' ? 'Unir Espacios' : 'Juntar Espaços'}
+                </button>
+
+                <button
+                  className="tl-tool-btn"
+                  onClick={() => {
+                    addMarker();
+                    toast(t('toast.markerAdded'), 'info');
+                  }}
+                  title={t('timeline.addMarker')}
+                >
+                  <Bookmark size={13} color="var(--gold)" />
+                </button>
+              </>
+            )}
+
+            <button
+              className="tl-tool-btn rec-btn"
+              onClick={() => openModal('voiceover', true)}
+              title={t('voiceover.title')}
+            >
+              <Mic size={13} /> {t('timeline.voiceover')}
+            </button>
+          </div>
+
+          <div className="timeline-tools-group">
+            {workspaceMode === 'pro' && (
+              <>
+                <button
+                  className="tl-tool-btn hide-sm"
+                  onClick={() => addTrack('video')}
+                  title={t('timeline.addVideoTrack')}
+                >
+                  <Plus size={12} /> V
+                </button>
+                <button
+                  className="tl-tool-btn hide-sm"
+                  onClick={() => addTrack('audio')}
+                  title={t('timeline.addAudioTrack')}
+                >
+                  <Plus size={12} /> A
+                </button>
+              </>
+            )}
+
+            {!isMobile && zoomButtons}
+            <button
+              className="icon-btn hide-sm"
+              style={{ width: 26, height: 26 }}
+              onClick={() => {
+                const w = scrollRef.current?.clientWidth ?? 800;
+                setZoom(Math.max(22, Math.min(180, (w - 40) / Math.max(8, getTotalDuration()))));
+              }}
+              title={t('timeline.fitView')}
+            >
+              <Maximize2 size={12} />
+            </button>
+          </div>
         </div>
 
-        <div className="timeline-tools-group">
-          {workspaceMode === 'pro' && (
-            <>
-              <button
-                className="tl-tool-btn hide-sm"
-                onClick={() => addTrack('video')}
-                title={t('timeline.addVideoTrack')}
-              >
-                <Plus size={12} /> V
-              </button>
-              <button
-                className="tl-tool-btn hide-sm"
-                onClick={() => addTrack('audio')}
-                title={t('timeline.addAudioTrack')}
-              >
-                <Plus size={12} /> A
-              </button>
-            </>
-          )}
-
-          <button
-            className="icon-btn"
-            style={{ width: 26, height: 26 }}
-            onClick={() => setZoom(zoom * 0.78)}
-            title={t('timeline.zoomOut')}
-          >
-            <ZoomOut size={13} />
-          </button>
-          <input
-            type="range"
-            min={18}
-            max={220}
-            value={Math.round(zoom)}
-            onChange={(e) => setZoom(Number(e.target.value))}
-            style={{ width: 82 }}
-            aria-label="Zoom"
-          />
-          <button
-            className="icon-btn"
-            style={{ width: 26, height: 26 }}
-            onClick={() => setZoom(zoom * 1.28)}
-            title={t('timeline.zoomIn')}
-          >
-            <ZoomIn size={13} />
-          </button>
-          <button
-            className="icon-btn hide-sm"
-            style={{ width: 26, height: 26 }}
-            onClick={() => {
-              const w = scrollRef.current?.clientWidth ?? 800;
-              setZoom(Math.max(22, Math.min(180, (w - 40) / Math.max(8, getTotalDuration()))));
-            }}
-            title={t('timeline.fitView')}
-          >
-            <Maximize2 size={12} />
-          </button>
-        </div>
+        {isMobile && <div className="timeline-touch-zoom">{zoomButtons}</div>}
       </div>
 
       <div className="timeline-body">
@@ -907,7 +931,7 @@ export const Timeline: React.FC = () => {
             })}
 
             {/* Agulha de corte (Playhead Needle) */}
-            <div className="playhead-needle" style={{ left: playhead * zoom }}>
+            <div className="playhead-needle" ref={needleRef}>
               <div className="playhead-head" onPointerDown={handleRulerPointerDown} />
             </div>
           </div>

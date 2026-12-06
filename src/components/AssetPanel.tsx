@@ -371,6 +371,7 @@ const LOCAL_STRINGS: Record<string, Record<Lang, string>> = {
     en: 'Geometric Shapes & Callouts',
     es: 'Formas Geométricas y Anotaciones',
   },
+  sfxMusic: { pt: 'Fundos musicais', en: 'Background music', es: 'Música de fondo' },
   sfxAll: { pt: 'Todos', en: 'All', es: 'Todos' },
   sfxTransition: { pt: 'Transições', en: 'Transitions', es: 'Transiciones' },
   sfxUi: { pt: 'UI & Mouse', en: 'UI & Mouse', es: 'UI y Ratón' },
@@ -451,7 +452,6 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   const mode = useEditorStore((s) => s.settings.mode);
   const project = useEditorStore((s) => s.project);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
-  const playhead = useEditorStore((s) => s.playhead);
 
   const importPickedFiles = useEditorStore((s) => s.importPickedFiles);
   const createDemoClip = useEditorStore((s) => s.createDemoClip);
@@ -667,7 +667,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   };
 
   const handleAddTextTemplate = (tpl: (typeof TEXT_TEMPLATES)[number]) => {
-    const id = addTextClip({ ...tpl.style }, tpl.name[lang], playhead);
+    const id = addTextClip({ ...tpl.style }, tpl.name[lang], useEditorStore.getState().playhead);
     updateClipTransform(id, { x: tpl.defaultPosition.x, y: tpl.defaultPosition.y });
     toast(t('toast.clipAdded'), 'ok');
   };
@@ -675,7 +675,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   const handleAddSubtitleCue = () => {
     const txt = subInput.trim() || t('subtitles.textPlaceholder');
     const stylePreset = SUBTITLE_STYLES.find((s) => s.id === activeSubStyleId) ?? SUBTITLE_STYLES[0];
-    addSubtitleClip(txt, playhead, 3.2, { ...stylePreset.style, text: txt });
+    addSubtitleClip(txt, useEditorStore.getState().playhead, 3.2, { ...stylePreset.style, text: txt });
     setSubInput('');
     toast(t('toast.clipAdded'), 'ok');
   };
@@ -725,7 +725,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
       });
       toast(`${preset.name[lang]} · ${tl('appliedTo')} ${selectedClip.name}`, 'ok');
     } else {
-      addSubtitleClip(preset.style.text, playhead, 3.2, { ...preset.style });
+      addSubtitleClip(preset.style.text, useEditorStore.getState().playhead, 3.2, { ...preset.style });
       toast(t('toast.clipAdded'), 'ok');
     }
   };
@@ -792,7 +792,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
     } catch {
       /* ignore */
     }
-    const holdMs = Math.min(3400, Math.max(650, Math.round((durationSec ?? 0.65) * 1000)));
+    const holdMs = Math.max(650, Math.round((durationSec ?? 0.65) * 1000));
     setTimeout(() => {
       setPlayingSfxId((curr) => (curr === sfxId ? null : curr));
     }, holdMs);
@@ -800,7 +800,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
 
   const handleAddSfx = async (sfxId: string, name: string) => {
     try {
-      await addSfxClip(sfxId, name, playhead);
+      await addSfxClip(sfxId, name, useEditorStore.getState().playhead);
       toast(`${name} · ${t('toast.clipAdded')}`, 'ok');
     } catch (err) {
       toast(t('toast.errorGeneric', { error: String(err) }), 'error');
@@ -1363,7 +1363,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                 className="btn primary block"
                 style={{ marginBottom: 10 }}
                 onClick={() => {
-                  addTextClip(undefined, t('text.addText'), playhead);
+                  addTextClip(undefined, t('text.addText'), useEditorStore.getState().playhead);
                   toast(t('toast.clipAdded'), 'ok');
                 }}
               >
@@ -1608,7 +1608,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                         fontSize: 28,
                       }}
                       onClick={() => {
-                        addStickerClip(emoji, playhead);
+                        addStickerClip(emoji, useEditorStore.getState().playhead);
                         toast(`${emoji} · ${t('toast.clipAdded')}`, 'ok');
                       }}
                       title={t('stickers.add')}
@@ -1811,7 +1811,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                             glowBlur: iconGlow ? 14 : 0,
                             animation: iconAnim,
                           },
-                          playhead,
+                          useEditorStore.getState().playhead,
                         );
                         toast(`${entry.name} · ${t('toast.clipAdded')}`, 'ok');
                       }}
@@ -2015,7 +2015,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                           strokeColor: activeKeycapThemeMeta.strokeColor,
                           fillColor: activeKeycapThemeMeta.fillColor,
                         },
-                        playhead,
+                        useEditorStore.getState().playhead,
                       );
                       toast(`${cleanLabel} · ${t('toast.clipAdded')}`, 'ok');
                     }}
@@ -2113,7 +2113,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                           label: cleanLabel,
                           clickRipple: true,
                         },
-                        playhead,
+                        useEditorStore.getState().playhead,
                       );
                       toast(`${cleanLabel} · ${t('toast.clipAdded')}`, 'ok');
                     }}
@@ -2135,7 +2135,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                         type="button"
                         className="fx-card"
                         onClick={() => {
-                          addShapeClip(sh.id, { ...sh.defaultConfig }, playhead);
+                          addShapeClip(sh.id, { ...sh.defaultConfig }, useEditorStore.getState().playhead);
                           toast(`${sh.name[lang]} · ${t('toast.clipAdded')}`, 'ok');
                         }}
                       >
@@ -2250,7 +2250,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                             fillColor: shapeFillTransparent ? 'transparent' : effectiveFill,
                             strokeWidth: shapeWidth,
                           };
-                          addShapeClip(sh.id, stylePatch, playhead);
+                          addShapeClip(sh.id, stylePatch, useEditorStore.getState().playhead);
                           toast(`${sh.name[lang]} · ${t('toast.clipAdded')}`, 'ok');
                         }}
                       >
@@ -2595,6 +2595,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                 {(
                   [
                     ['all', 'sfxAll'],
+                    ['music', 'sfxMusic'],
                     ['transition', 'sfxTransition'],
                     ['ui', 'sfxUi'],
                     ['cartoon', 'sfxCartoon'],
@@ -2819,7 +2820,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                   <button
                     className="btn sm primary"
                     onClick={() => {
-                      addMarker(markerLabel.trim() || undefined, playhead);
+                      addMarker(markerLabel.trim() || undefined, useEditorStore.getState().playhead);
                       setMarkerLabel('');
                       toast(t('utilities.addMarker'), 'ok');
                     }}

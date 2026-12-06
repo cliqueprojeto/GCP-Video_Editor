@@ -57,7 +57,6 @@ export function computeAutoTune(hw: DetectedHardware): Partial<HardwareSettings>
     previewQuality,
     proxyResolution,
     ramCacheLimitMb,
-    autoProxy4k: ram < 16384 || !hasDedicatedGpu,
     gpuAcceleration: hasDedicatedGpu,
     preferredEncoder: 'auto',
   };

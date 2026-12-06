@@ -232,43 +232,23 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           // Hook requestVideoFrameCallback whenever available so every presented frame triggers repaint.
           const vfc = media as VideoWithVfc;
           const watchVfc = () => {
-            if (!vfc.requestVideoFrameCallback || !map.has(asset.id)) return;
+            if (!vfc.requestVideoFrameCallback) return;
             vfc.requestVideoFrameCallback(() => {
+              if (map.get(asset.id) !== media) return;
               dirtyRef.current = true;
-              if (map.get(asset.id) === media) watchVfc();
+              watchVfc();
             });
           };
           watchVfc();
         }
-        media.addEventListener('loadedmetadata', () => {
-          scheduleBurst();
-          if (
-            media instanceof HTMLVideoElement &&
-            media.videoWidth === 0 &&
-            !reportedRef.current.has(asset.id)
-          ) {
-            // Audio track loaded without any decodable video stream (classic WebKitGTK missing codec).
-            const checkId = window.setTimeout(() => {
-              timersRef.current.delete(checkId);
-              if (media.videoWidth === 0 && !reportedRef.current.has(asset.id)) {
-                reportedRef.current.add(asset.id);
-                optsRef.current.onUndecodable?.(asset.id);
-              }
-            }, 600);
-            timersRef.current.add(checkId);
-          }
-        });
+        media.addEventListener('loadedmetadata', scheduleBurst);
         media.addEventListener('loadeddata', scheduleBurst);
         media.addEventListener('seeked', scheduleBurst);
         media.addEventListener('canplay', scheduleBurst);
         media.addEventListener('canplaythrough', markDirty);
         media.addEventListener('playing', markDirty);
         media.addEventListener('resize', scheduleBurst);
-        media.addEventListener('error', () => {
-          if (asset.kind !== 'video' || reportedRef.current.has(asset.id)) return;
-          reportedRef.current.add(asset.id);
-          optsRef.current.onUndecodable?.(asset.id);
-        });
+        media.addEventListener('error', markDirty);
         media.src = asset.src;
         host.appendChild(media);
         el = media;
@@ -321,6 +301,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
     let raf = 0;
     let lastTs = performance.now();
     let lastPlayhead = -1;
+    let wasPlaying = false;
     let frameCounter = 0;
 
     const requestNativeFrameFallback = (asset: MediaAsset, targetTime: number) => {
@@ -435,7 +416,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
             } catch {
               /* metadata not ready */
             }
-          } else if (targetChanged && el.readyState >= 1) {
+          } else if (targetChanged && !el.seeking && el.readyState >= 1) {
             lastSeekTargetRef.current.set(assetId, target);
           }
         }
@@ -509,7 +490,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
             if (!isPlaying && asset && now - first > 350) {
               requestNativeFrameFallback(asset, target);
             }
-            if (now - first > 2800 && !reportedRef.current.has(assetId)) {
+            if ((el.error || now - first > 2800) && !reportedRef.current.has(assetId)) {
               reportedRef.current.add(assetId);
               optsRef.current.onUndecodable?.(assetId);
             }
@@ -545,54 +526,55 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         const hasGoodHold = Boolean(hold && hold.width > 1 && holdGoodRef.current.has(assetId));
 
         if (ready) {
-          const checkFrame = !isPlaying || seekAge < 450 || frameCounter % 10 === 0;
-          const nonBlack = checkFrame ? isFrameNonBlack(el) : true;
+          const lowSpec = isLowSpecMachine({
+            ...useEditorStore.getState().hardwareDetected,
+            isAndroid: isAndroid(),
+          });
+          const holdInterval = lowSpec ? 14 : 6;
+          const checkFrame =
+            !isPlaying || seekAge < 450 || !hasGoodHold || frameCounter % holdInterval === 0;
+          if (!checkFrame) {
+            out.set(assetId, el);
+            continue;
+          }
 
-          if (nonBlack) {
+          if (isFrameNonBlack(el)) {
             hasRealVideoFrameRef.current.add(assetId);
             blackSinceRef.current.delete(assetId);
-            // Only overwrite hold cache with verified non-black frames; cap size on low-RAM/CPU-only PCs.
-            const lowSpec = isLowSpecMachine({
-              ...useEditorStore.getState().hardwareDetected,
-              isAndroid: isAndroid(),
-            });
-            const holdInterval = lowSpec ? 14 : 6;
-            if (!isPlaying || frameCounter % holdInterval === 0 || !hasGoodHold) {
-              let hCanvas = hold;
-              if (!hCanvas) {
-                hCanvas = document.createElement('canvas');
-                holdRef.current.set(assetId, hCanvas);
-              } else {
-                // Refresh LRU order
-                holdRef.current.delete(assetId);
-                holdRef.current.set(assetId, hCanvas);
+            let hCanvas = hold;
+            if (!hCanvas) {
+              hCanvas = document.createElement('canvas');
+              holdRef.current.set(assetId, hCanvas);
+            } else {
+              // Refresh LRU order
+              holdRef.current.delete(assetId);
+              holdRef.current.set(assetId, hCanvas);
+            }
+            const maxHoldCount = lowSpec ? 3 : 8;
+            while (holdRef.current.size > maxHoldCount) {
+              const oldestKey = holdRef.current.keys().next().value;
+              if (!oldestKey || active.has(oldestKey)) break;
+              const oldCanvas = holdRef.current.get(oldestKey);
+              if (oldCanvas) {
+                oldCanvas.width = 1;
+                oldCanvas.height = 1;
               }
-              const maxHoldCount = lowSpec ? 3 : 8;
-              while (holdRef.current.size > maxHoldCount) {
-                const oldestKey = holdRef.current.keys().next().value;
-                if (!oldestKey || active.has(oldestKey)) break;
-                const oldCanvas = holdRef.current.get(oldestKey);
-                if (oldCanvas) {
-                  oldCanvas.width = 1;
-                  oldCanvas.height = 1;
-                }
-                holdRef.current.delete(oldestKey);
-                holdGoodRef.current.delete(oldestKey);
-              }
-              const ratio = el.videoWidth / Math.max(1, el.videoHeight);
-              const maxHoldW = lowSpec ? 540 : 960;
-              const hw = Math.min(maxHoldW, el.videoWidth);
-              const hh = Math.max(1, Math.round(hw / ratio));
-              if (hCanvas.width !== hw || hCanvas.height !== hh) {
-                hCanvas.width = hw;
-                hCanvas.height = hh;
-              }
-              try {
-                hCanvas.getContext('2d')?.drawImage(el, 0, 0, hw, hh);
-                holdGoodRef.current.add(assetId);
-              } catch {
-                /* tainted or not ready */
-              }
+              holdRef.current.delete(oldestKey);
+              holdGoodRef.current.delete(oldestKey);
+            }
+            const ratio = el.videoWidth / Math.max(1, el.videoHeight);
+            const maxHoldW = lowSpec ? 540 : 960;
+            const hw = Math.min(maxHoldW, el.videoWidth);
+            const hh = Math.max(1, Math.round(hw / ratio));
+            if (hCanvas.width !== hw || hCanvas.height !== hh) {
+              hCanvas.width = hw;
+              hCanvas.height = hh;
+            }
+            try {
+              hCanvas.getContext('2d')?.drawImage(el, 0, 0, hw, hh);
+              holdGoodRef.current.add(assetId);
+            } catch {
+              /* tainted or not ready */
             }
             out.set(assetId, el);
           } else {
@@ -673,22 +655,23 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       return needsRetry;
     };
 
-    let lastRenderAt = 0;
+    let nextRenderAt = 0;
 
     const tick = (now: number) => {
       const o = optsRef.current;
       const st = useEditorStore.getState();
       const dt = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
       lastTs = now;
-      frameCounter++;
 
       let t = st.playhead;
-      if (st.playing && o.isClockMaster) {
+      let isPlaying = st.playing;
+      if (isPlaying && o.isClockMaster) {
         const end = st.project.clips.reduce((acc, c) => Math.max(acc, c.start + c.duration), 0);
         const stopAt = st.project.outPoint && st.project.outPoint > t ? st.project.outPoint : end;
         t = st.playhead + dt;
         if (end <= 0 || t >= stopAt) {
           st.setPlaying(false);
+          isPlaying = false;
           t = Math.min(t, Math.max(0, stopAt));
         }
         st.setPlayhead(t);
@@ -696,23 +679,21 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
 
       const changed = Math.abs(t - lastPlayhead) > 1e-6;
       lastPlayhead = t;
-      const isPlaying = st.playing;
-      if (isPlaying || changed || dirtyRef.current) {
-        // On low-RAM / no-dedicated-GPU PCs, pace playback compositing to project FPS (e.g. 30fps or 24fps)
-        // instead of burning 2x CPU drawing duplicate frames at 60Hz!
+      const playbackChanged = isPlaying !== wasPlaying;
+      wasPlaying = isPlaying;
+      if (isPlaying || playbackChanged || changed || dirtyRef.current) {
         const lowSpec = isLowSpecMachine({ ...st.hardwareDetected, isAndroid: isAndroid() });
-        const targetFps =
-          st.settings.hardware.previewQuality === 'quarter'
-            ? 24
-            : Math.min(st.project.fps || 30, lowSpec ? 30 : 60);
-        const minFrameInterval = isPlaying && lowSpec ? 1000 / Math.max(15, targetFps) : 0;
-        const shouldDraw = !isPlaying || dirtyRef.current || now - lastRenderAt >= minFrameInterval - 2;
-
-        if (shouldDraw) {
+        const targetFps = Math.min(
+          st.project.fps || 30,
+          st.settings.hardware.previewQuality === 'quarter' ? 24 : lowSpec ? 30 : 60,
+        );
+        // Video frame callbacks mark the image dirty, but do not bypass the playback cadence.
+        if (!isPlaying || playbackChanged || now + 1 >= nextRenderAt) {
+          frameCounter++;
           const active = syncMedia(t, isPlaying, st.project, now);
-          const needsRetry = draw(t, active, isPlaying, now);
-          lastRenderAt = now;
-          dirtyRef.current = needsRetry;
+          dirtyRef.current = draw(t, active, isPlaying, now);
+          const interval = 1000 / targetFps;
+          nextRenderAt = isPlaying ? Math.max(now, nextRenderAt + interval) : 0;
         }
       }
       raf = requestAnimationFrame(tick);

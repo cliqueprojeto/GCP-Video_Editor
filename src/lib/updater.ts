@@ -213,11 +213,11 @@ export async function downloadAndInstallUpdate(
   }
 
   const native = getGcpNative();
-  if (isAndroid() && native?.updateApk) {
+  if (isAndroid() && native?.updateApk && update.sha256Asset) {
     onProgress?.({ stage: 'downloading', received: 0, total: update.asset.size, percent: 10 });
     native.updateApk(
       update.asset.browser_download_url,
-      update.sha256Asset?.browser_download_url || '',
+      update.sha256Asset.browser_download_url,
     );
     onProgress?.({
       stage: 'installing',

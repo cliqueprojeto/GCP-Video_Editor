@@ -323,10 +323,8 @@ pub fn update_install(app: AppHandle, path: String, kind: String) -> R<()> {
             app.exit(0);
         }
         "macos" => {
-            Command::new("open")
-                .arg(&path)
-                .spawn()
-                .map_err(|e| e.to_string())?;
+            install_macos_dmg(&path)?;
+            app.exit(0);
         }
         _ => {
             let args: Vec<String> = match kind.as_str() {
@@ -374,6 +372,91 @@ pub fn update_install(app: AppHandle, path: String, kind: String) -> R<()> {
         }
     }
     Ok(())
+}
+
+fn install_macos_dmg(archive: &str) -> R<()> {
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bundle = executable
+        .ancestors()
+        .find(|dir| dir.extension().is_some_and(|ext| ext == "app"))
+        .ok_or("Instale o aplicativo na pasta Aplicativos antes de atualizá-lo.")?;
+    let parent = bundle.parent().ok_or("Pasta do aplicativo indisponível.")?;
+    let name = bundle.file_name().ok_or("Nome do aplicativo indisponível.")?;
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let update_dir = parent.join(format!(".gcp-video-editor-update-{timestamp}"));
+    fs::create_dir(&update_dir).map_err(|e| e.to_string())?;
+
+    let mount = update_dir.join("image");
+    let staged = update_dir.join("new.app");
+    let backup = update_dir.join("previous.app");
+    let run = |command: &mut Command| -> R<()> {
+        let output = command.output().map_err(|e| e.to_string())?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    };
+    let read_identifier = |app: &Path| -> R<String> {
+        let output = Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", "Print :CFBundleIdentifier"])
+            .arg(app.join("Contents/Info.plist"))
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err("Identificador do pacote macOS indisponível.".into());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+
+    let result = (|| -> R<()> {
+        fs::create_dir(&mount).map_err(|e| e.to_string())?;
+        run(Command::new("/usr/bin/hdiutil")
+            .args(["attach", "-readonly", "-nobrowse", "-mountpoint"])
+            .arg(&mount)
+            .arg(archive))?;
+        let copy = (|| -> R<()> {
+            let source = mount.join(name);
+            if read_identifier(&source)? != read_identifier(bundle)? {
+                return Err("O pacote baixado pertence a outro aplicativo.".into());
+            }
+            run(Command::new("/usr/bin/ditto").arg(&source).arg(&staged))
+        })();
+        let detach = run(Command::new("/usr/bin/hdiutil").arg("detach").arg(&mount));
+        copy?;
+        detach?;
+
+        fs::rename(bundle, &backup).map_err(|e| e.to_string())?;
+        if let Err(error) = fs::rename(&staged, bundle) {
+            fs::rename(&backup, bundle).map_err(|restore| {
+                format!("Falha ao restaurar o aplicativo em {}: {restore}", backup.display())
+            })?;
+            return Err(error.to_string());
+        }
+        if let Err(error) = run(Command::new("/usr/bin/open").arg("-n").arg(bundle)) {
+            fs::rename(bundle, &staged).map_err(|e| e.to_string())?;
+            fs::rename(&backup, bundle).map_err(|restore| {
+                format!("Falha ao restaurar o aplicativo em {}: {restore}", backup.display())
+            })?;
+            return Err(error);
+        }
+        Ok(())
+    })();
+    // Preserve the previous bundle if recovery itself failed.
+    if result.is_ok() || !backup.exists() {
+        // A failed detach must never lead to recursively traversing a mounted volume.
+        if !mount.exists() || fs::remove_dir(&mount).is_ok() {
+            let _ = fs::remove_dir_all(&update_dir);
+        }
+    }
+    result
 }
 
 /// Atualiza o pacote universal (.tar.gz): extrai a nova versão e substitui o executável atual
