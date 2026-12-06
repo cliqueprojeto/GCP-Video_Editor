@@ -21,6 +21,9 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 - **Divisores de painéis fluidos:** o redimensionamento acompanha o ponteiro a cada quadro e grava a configuração uma única vez, ao soltar.
 - **Barra de rolagem horizontal da linha do tempo** mais alta e visível.
 
+### Corrigido
+- **Windows:** a prévia deixava de poder ser lida (verificação de quadros, Chroma Key e capturas) porque os arquivos locais eram carregados sem CORS no WebView2.
+
 ### Alterado
 - O cartão *Apoie o projeto* saiu da biblioteca de mídia; o apoio permanece no ícone de coração.
 

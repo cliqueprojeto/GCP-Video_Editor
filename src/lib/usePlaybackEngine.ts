@@ -74,12 +74,16 @@ export function getHiddenMediaHost(): HTMLDivElement {
   return hiddenHost;
 }
 
-/** True only for remote cross-origin http(s) URLs; local/Tauri/blob/data URLs must stay un-CORS'd. */
+/** True for remote cross-origin http(s) URLs and for Windows asset URLs; other local/blob/data URLs stay un-CORS'd. */
 export function needsCrossOrigin(src: string): boolean {
   if (!/^https?:\/\//i.test(src)) return false;
   try {
     const u = new URL(src);
-    if (u.hostname === 'asset.localhost' || u.hostname === 'tauri.localhost') return false;
+    // Windows (WebView2) serves local files from another origin than the app: without CORS the
+    // preview canvas becomes "tainted" and can no longer be read (frame checks, chroma key,
+    // snapshots). Tauri's asset protocol answers with the CORS header, so opt in there.
+    if (u.hostname === 'asset.localhost') return /Windows/i.test(navigator.userAgent);
+    if (u.hostname === 'tauri.localhost') return false;
     if (typeof window !== 'undefined' && u.origin === window.location.origin) return false;
     return true;
   } catch {
