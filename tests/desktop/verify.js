@@ -22,6 +22,19 @@ function pixels(source) {
   return [...ctx.getImageData(0, 0, 32, 18).data].filter((_, i) => i % 4 !== 3);
 }
 
+
+/** Samples the playhead and every reader every 250 ms, to explain a slow or stuck cut. */
+function tracePlayback() {
+  const started = performance.now();
+  const samples = [];
+  const timer = setInterval(() => {
+    const readers = [...document.querySelectorAll('video[data-src]')].map(v =>
+      (v.dataset.src || '').slice(-14) + ':' + (v.paused ? 'P' : '>') + v.readyState + (v.seeking ? 'S' : '') + '@' + v.currentTime.toFixed(2));
+    samples.push(Math.round(performance.now() - started) + 'ms t=' + state().playhead.toFixed(2) + ' [' + readers.join(' ') + ']');
+  }, 250);
+  return { stop: () => clearInterval(timer), text: () => samples.join(' | ') };
+}
+
 try {
   const platform = await getPlatformInfo();
   const path = await (await fetch('/test-media-path')).json();
@@ -132,17 +145,19 @@ try {
   state().setPlayhead(Math.max(0, secondClip.start - 0.8));
   await until(() => video()?.readyState >= 2 && !video().seeking, 'Primeiro clipe da sequência');
   const playStart = performance.now();
+  const crossTrace = tracePlayback();
   state().setPlaying(true);
   await until(() => state().playhead > secondClip.start + 0.8,
     () => 'Reprodução parou no corte entre arquivos em ' + state().playhead.toFixed(3));
   const crossMs = Math.round(performance.now() - playStart);
+  crossTrace.stop();
   const nextReader = [...document.querySelectorAll('video[data-src]')]
     .find(element => element.dataset.src === state().project.assets.find(item => item.id === secondClip.assetId)?.src);
   assert(nextReader && !nextReader.paused && nextReader.currentTime > (secondClip.trimStart || 0) + 0.3,
     'O segundo vídeo não está tocando após o corte');
-  assert(crossMs < 4500, 'Corte entre arquivos demorou ' + crossMs + ' ms');
+  assert(crossMs < 4500, 'Corte entre arquivos demorou ' + crossMs + ' ms; corte em ' + secondClip.start.toFixed(2) + '; ' + crossTrace.text());
   state().setPlaying(false);
-  await log('Sequência de vídeos distintos atravessou o corte sem pausa em ' + crossMs + ' ms');
+  await log('Sequência de vídeos distintos atravessou o corte sem pausa em ' + crossMs + ' ms' + (crossMs > 2500 ? '; ' + crossTrace.text() : ''));
 
   // Masks, effects and transitions over several videos: a masked copy of the second file on
   // another video track (overlapping the cut), a VFX on the first clip and a transition on the
@@ -159,12 +174,14 @@ try {
   state().setPlayhead(Math.max(0, secondClip.start - 1));
   await until(() => video()?.readyState >= 2 && !video().seeking, 'Camadas com máscara e efeito');
   const layeredStart = performance.now();
+  const layeredTrace = tracePlayback();
   state().setPlaying(true);
   await until(() => state().playhead > secondClip.start + 0.8,
     () => 'Reprodução com máscara e efeito parou em ' + state().playhead.toFixed(3));
   const layeredMs = Math.round(performance.now() - layeredStart);
+  layeredTrace.stop();
   state().setPlaying(false);
-  assert(layeredMs < 5000, 'Corte com máscara e efeito demorou ' + layeredMs + ' ms');
+  assert(layeredMs < 5000, 'Corte com máscara e efeito demorou ' + layeredMs + ' ms; ' + layeredTrace.text());
   // Export: the masked copy and the original of the same file each get their own frame.
   const { loadFrameSources } = await import('../../src/lib/nativeRender');
   const frameSources = await loadFrameSources(state().project);
