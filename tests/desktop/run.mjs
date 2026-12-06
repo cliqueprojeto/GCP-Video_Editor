@@ -15,6 +15,7 @@ const server = await createServer({
     },
     configureServer(server) {
       server.middlewares.use('/test-export-path', (_, res) => res.end(JSON.stringify(process.env.GCP_TEST_EXPORT || null)));
+      server.middlewares.use('/test-scrub-path', (_, res) => res.end(JSON.stringify(resolve('tests/desktop/scrub-colors.mp4'))));
       server.middlewares.use('/test-media-path', (_, res) => res.end(JSON.stringify(file)));
       server.middlewares.use('/test-result', (req, res) => {
         const message = new URL(req.url, 'http://localhost').searchParams.get('result');

@@ -99,7 +99,6 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
     selectedClipId,
     activeStrokeRef,
     onUndecodable: (assetId) => void ensurePlayable(assetId, 'compat'),
-    prepareProxy: (assetId) => ensurePlayable(assetId, 'proxy'),
   });
 
   // ------------------------------------------- detached preview (2nd monitor)

@@ -90,7 +90,7 @@ export interface ImportOptimizeContext {
   mode: HardwareSettings['optimizeOnImport'];
   proxyResolution: number;
   /** Linux desktop (WebKitGTK/GStreamer): seeks and frame uploads cost far more than elsewhere. */
-  linuxWebView: boolean;
+  autoProxy4k: boolean;
   lowSpec: boolean;
   /** False when the WebView could not decode the original file. */
   decodable: boolean;
@@ -112,8 +112,7 @@ export function importOptimizeReason(
   const shortSide = Math.min(media.width || 0, media.height || 0);
   if (shortSide > ctx.proxyResolution) return 'proxy';
   if (media.codec && !/h264|avc|vp8|vp9/i.test(media.codec)) return 'proxy';
-  // Long-GOP originals make every needle move decode dozens of frames through GStreamer.
-  if (ctx.linuxWebView) return 'proxy';
+  if (ctx.autoProxy4k && Math.max(media.width, media.height) >= 3840) return 'proxy';
   if (ctx.lowSpec && ((media.fps || 30) > 31 || shortSide > 720)) return 'proxy';
   return null;
 }

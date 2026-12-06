@@ -45,7 +45,7 @@ describe('cortes contínuos (v1.7.0)', () => {
 });
 
 describe('preparação de mídia ao importar (v1.7.0)', () => {
-  const ctx = { mode: 'auto' as const, proxyResolution: 720, linuxWebView: false, lowSpec: false, decodable: true };
+  const ctx = { mode: 'auto' as const, proxyResolution: 720, autoProxy4k: false, lowSpec: false, decodable: true };
 
   it('converte sempre o que a WebView não decodifica, mesmo com a otimização desligada', () => {
     expect(importOptimizeReason({ width: 1280, height: 720 }, { ...ctx, mode: 'off', decodable: false })).toBe('compat');
@@ -56,10 +56,10 @@ describe('preparação de mídia ao importar (v1.7.0)', () => {
     expect(importOptimizeReason({ width: 640, height: 360, codec: 'h264' }, { ...ctx, mode: 'always' })).toBe('proxy');
   });
 
-  it('no automático gera cópia para arquivos maiores que o proxy, codecs pesados e Linux', () => {
+  it('no automático gera cópia para arquivos acima da resolução escolhida e codecs pesados', () => {
     expect(importOptimizeReason({ width: 1920, height: 1080, codec: 'h264' }, ctx)).toBe('proxy');
     expect(importOptimizeReason({ width: 1280, height: 720, codec: 'hevc' }, ctx)).toBe('proxy');
-    expect(importOptimizeReason({ width: 1280, height: 720, codec: 'h264' }, { ...ctx, linuxWebView: true })).toBe('proxy');
+    expect(importOptimizeReason({ width: 4096, height: 720, codec: 'h264' }, { ...ctx, autoProxy4k: true })).toBe('proxy');
     expect(importOptimizeReason({ width: 1280, height: 720, codec: 'h264', fps: 30 }, ctx)).toBeNull();
     expect(importOptimizeReason({ width: 1080, height: 1920, codec: 'h264' }, { ...ctx, proxyResolution: 1080 })).toBeNull();
   });

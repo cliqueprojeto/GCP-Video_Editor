@@ -161,10 +161,7 @@ export function flushLibrarySave(): Promise<unknown> {
   }
   const p = pendingLibraryProject;
   pendingLibraryProject = null;
-  return p ? saveProjectToLibrary(p).catch(() => false) : Promise.resolve(true);
-}
-
-function persistProject(p: ProjectData): void {
+  if (!p) return Promise.resolve(true);
   try {
     localStorage.setItem(CURRENT_ID_KEY, p.id);
   } catch {
@@ -180,7 +177,11 @@ function persistProject(p: ProjectData): void {
       /* ignore */
     }
   }
-  // Debounced write to the IndexedDB project library (no limit, survives restarts).
+  return saveProjectToLibrary(p).catch(() => false);
+}
+
+function persistProject(p: ProjectData): void {
+  // Serialize the autosave once after an edit burst, away from pointer and cut handlers.
   pendingLibraryProject = p;
   if (libraryTimer) clearTimeout(libraryTimer);
   libraryTimer = setTimeout(flushLibrarySave, 600);
@@ -349,7 +350,7 @@ async function probeBrowserMedia(
             if (settled) return;
             ctx.drawImage(v, 0, 0, c.width, c.height);
             const retryOk = isFrameNonBlack(c);
-            done(retryOk, retryOk ? c.toDataURL('image/jpeg', 0.76) : undefined, !retryOk);
+            done(true, retryOk ? c.toDataURL('image/jpeg', 0.76) : undefined, !retryOk);
           }, 180);
           return;
         }
@@ -409,7 +410,12 @@ function guessMediaKind(name: string, mime?: string): 'video' | 'image' | 'audio
 
 const inFlightProxies = new Set<string>();
 const prepQueue: { assetId: string; reason: 'compat' | 'proxy' }[] = [];
-let waveformQueue = Promise.resolve();
+let mediaPreparation = Promise.resolve();
+function queueMediaPreparation<T>(work: () => Promise<T>): Promise<T> {
+  const result = mediaPreparation.then(work);
+  mediaPreparation = result.then(() => {}, () => {});
+  return result;
+}
 
 interface NativeProbe {
   duration: number;
@@ -665,9 +671,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
   const commitProject = (updater: (p: ProjectData) => ProjectData, recordHistory = true) => {
     set((s) => {
-      const past = recordHistory ? [...s.past.slice(-(MAX_HISTORY - 1)), cloneProject(s.project)] : s.past;
-      const next = updater(cloneProject(s.project));
-      next.updatedAt = Date.now();
+      const past = recordHistory ? [...s.past.slice(-(MAX_HISTORY - 1)), s.project] : s.past;
+      const next = { ...updater(s.project), updatedAt: Date.now() };
       persistProject(next);
       return { project: next, past, future: recordHistory ? [] : s.future };
     });
@@ -1010,10 +1015,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
       }
     },
 
-    ensurePlayable: async (assetId, reason = 'compat', opts) => {
+    ensurePlayable: (assetId, reason = 'compat', opts) => queueMediaPreparation(async () => {
       const asset = get().project.assets.find((a) => a.id === assetId);
       if (!asset || asset.kind !== 'video') return false;
-      if (inFlightProxies.has(assetId)) return false;
+      if (inFlightProxies.has(assetId) || (opts?.foreground && asset.proxyPath)) return false;
       // Startup race: hardware/FFmpeg detection runs in the background for a few seconds.
       for (let i = 0; i < 60 && !get().hardwareDetected.ffmpegChecked && isTauri() && !isAndroid(); i++) {
         await new Promise((r) => setTimeout(r, 250));
@@ -1104,7 +1109,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
               maxHeight,
               container,
               gpu: hardware.gpuAcceleration && container === 'mp4',
-              threads: opts?.foreground ? prepareThreads(get().hardwareDetected.cpuThreads) : 2,
+              threads: opts?.foreground ? Math.min(4, prepareThreads(get().hardwareDetected.cpuThreads)) : 2,
             });
           } catch (error) {
             conversionError = error;
@@ -1113,7 +1118,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
           const url = await diskPathToUrl(out);
           if (!url) continue;
           const probed = await probeBrowserMedia(url, 'video');
-          if (probed.decodable && !probed.blackFrame) {
+          if (probed.decodable) {
             finalOut = out;
             finalUrl = url;
             finalProbed = probed;
@@ -1158,7 +1163,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
           return { transcodingAssets: next };
         });
       }
-    },
+    }),
 
     clearMediaLibrary: () => {
       const used = new Set(get().project.clips.map((clip) => clip.assetId));
@@ -1184,7 +1189,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
         return {
           project: prev,
           past: s.past.slice(0, -1),
-          future: [cloneProject(s.project), ...s.future.slice(0, MAX_HISTORY - 1)],
+          future: [s.project, ...s.future.slice(0, MAX_HISTORY - 1)],
         };
       }),
 
@@ -1195,14 +1200,14 @@ export const useEditorStore = create<EditorState>((set, get) => {
         persistProject(next);
         return {
           project: next,
-          past: [...s.past.slice(-(MAX_HISTORY - 1)), cloneProject(s.project)],
+          past: [...s.past.slice(-(MAX_HISTORY - 1)), s.project],
           future: s.future.slice(1),
         };
       }),
 
     pushHistory: () =>
       set((s) => ({
-        past: [...s.past.slice(-(MAX_HISTORY - 1)), cloneProject(s.project)],
+        past: [...s.past.slice(-(MAX_HISTORY - 1)), s.project],
         future: [],
       })),
 
@@ -1492,9 +1497,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
             {
               mode: hardware.optimizeOnImport,
               proxyResolution: hardware.proxyResolution,
-              linuxWebView: /Linux/i.test(navigator.userAgent),
+              autoProxy4k: hardware.autoProxy4k,
               lowSpec: isLowSpecMachine({ ...hw, isAndroid: false }),
-              decodable: probed.decodable && !probed.blackFrame,
+              decodable: probed.decodable,
             },
           );
           if (reason) prepJobs.push({ assetId: asset.id, reason });
@@ -1511,7 +1516,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
             );
             if (isCurrent()) get().updateAsset(asset.id, { waveform });
           };
-          waveformQueue = waveformQueue.then(loadWaveform, loadWaveform);
+          void queueMediaPreparation(loadWaveform).catch(() => {});
         }
         count++;
       }
@@ -2012,11 +2017,11 @@ export const useEditorStore = create<EditorState>((set, get) => {
           for (const clip of candidates) {
             const offset = playhead - clip.start;
             const rightClip: TimelineClip = {
-              ...JSON.parse(JSON.stringify(clip)),
+              ...clip,
               id: uid('clip'),
               start: playhead,
-              duration: Number((clip.duration - offset).toFixed(3)),
-              trimStart: Number((clip.trimStart + offset * clip.speed).toFixed(3)),
+              duration: clip.duration - offset,
+              trimStart: clip.trimStart + offset * clip.speed,
             };
             splitMap.set(clip.id, rightClip);
             rightIds.push(rightClip.id);
@@ -2026,7 +2031,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
             clips: p.clips.flatMap((c) => {
               const rc = splitMap.get(c.id);
               if (!rc) return [c];
-              return [{ ...c, duration: Number((playhead - c.start).toFixed(3)) }, rc];
+              return [{ ...c, duration: playhead - c.start }, rc];
             }),
           }));
           set({ selectedClipId: rightIds[0] ?? null, selectedClipIds: rightIds });
@@ -2046,17 +2051,17 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const offset = atTime - clip.start;
       if (offset <= 0.06 || offset >= clip.duration - 0.06) return false;
       const rightClip: TimelineClip = {
-        ...JSON.parse(JSON.stringify(clip)),
+        ...clip,
         id: uid('clip'),
         start: atTime,
-        duration: Number((clip.duration - offset).toFixed(3)),
-        trimStart: Number((clip.trimStart + offset * clip.speed).toFixed(3)),
+        duration: clip.duration - offset,
+        trimStart: clip.trimStart + offset * clip.speed,
       };
       commitProject((p) => ({
         ...p,
         clips: p.clips.flatMap((c) =>
           c.id === clipId
-            ? [{ ...c, duration: Number(offset.toFixed(3)) }, rightClip]
+            ? [{ ...c, duration: offset }, rightClip]
             : [c],
         ),
       }));
@@ -2270,7 +2275,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const clip = project.clips.find((c) => c.id === id);
       if (!clip) return;
       const freezeClip: TimelineClip = {
-        ...JSON.parse(JSON.stringify(clip)),
+        ...clip,
         id: uid('freeze'),
         name: `${clip.name} (Congelado)`,
         start: playhead,
@@ -2824,7 +2829,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
     applyAiActions: (actions) => {
       if (!actions.length) return 0;
       let applied = 0;
-      commitProject((p) => {
+      commitProject((project) => {
+        const p = { ...project, clips: [...project.clips], markers: [...project.markers] };
         for (const act of actions) {
           switch (act.type) {
             case 'add_text': {

@@ -114,6 +114,7 @@ export const Timeline: React.FC = () => {
     }
   };
   const scrubFrame = useRef<number | null>(null);
+  const scrubX = useRef(0);
   const trackHeadersRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const needleRef = useRef<HTMLDivElement | null>(null);
@@ -178,16 +179,18 @@ export const Timeline: React.FC = () => {
   const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !e.isPrimary) return;
     e.currentTarget.setPointerCapture(e.pointerId);
+    const editor = useEditorStore.getState();
+    if (!isMobile && editor.playing) editor.setPlaying(false);
     scrubFromClientX(e.clientX);
   };
 
   const handleRulerPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-    if (scrubFrame.current !== null) cancelAnimationFrame(scrubFrame.current);
-    const x = event.clientX;
+    scrubX.current = event.clientX;
+    if (scrubFrame.current !== null) return;
     scrubFrame.current = requestAnimationFrame(() => {
       scrubFrame.current = null;
-      scrubFromClientX(x);
+      scrubFromClientX(scrubX.current);
     });
   };
 

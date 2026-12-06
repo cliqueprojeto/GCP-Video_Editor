@@ -5,6 +5,12 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.7.1] — 2026-12-06
+
+- A prévia do desktop prioriza a posição mais recente da agulha. Ao soltar, mostra o quadro solicitado, inclusive em cenas pretas.
+- O mesmo decodificador atende os dois lados de um corte ao mover a agulha para frente ou para trás. O corte preserva a precisão da posição e mantém a referência ao arquivo original.
+- A geração de cópias de edição e o cálculo das formas de onda entram em fila. Os vídeos que já são compatíveis e atendem às definições de qualidade podem ser editados diretamente. O histórico reaproveita os dados do projeto e o salvamento automático agrupa edições sucessivas.
+
 ## [1.7.0] — 2026-12-06
 
 ### Adicionado
