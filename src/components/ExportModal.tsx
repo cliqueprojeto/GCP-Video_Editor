@@ -38,7 +38,7 @@ import {
   type QuickResolutionOption,
 } from '../lib/exportPresets';
 import { exportCanvasVideo } from '../lib/compositor';
-import { loadVisualSources, renderWithFfmpeg } from '../lib/nativeRender';
+import { loadFrameSources, renderWithFfmpeg } from '../lib/nativeRender';
 import {
   isAndroid,
   isTauri,
@@ -382,7 +382,7 @@ export const ExportModal: React.FC = () => {
         const controller = new AbortController();
         abortRef.current = controller;
 
-        const loaded = await loadVisualSources(project.assets);
+        const loaded = await loadFrameSources(project);
         const mediaMap = loaded.map;
         const canvasFmt: 'mp4' | 'webm' = format === 'mp4' ? 'mp4' : 'webm';
         const targetW = audioOnly ? 640 : Math.max(320, width);
@@ -401,6 +401,7 @@ export const ExportModal: React.FC = () => {
             format: canvasFmt,
             startTime: exportStartTime,
             endTime: exportEndTime,
+            prepareFrame: loaded.sync,
           },
           (info) => {
             setProgressPct(Math.round(info.progress * 100));

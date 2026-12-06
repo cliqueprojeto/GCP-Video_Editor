@@ -17,6 +17,7 @@ import {
 } from './hardwareTuning';
 import { setChromaKeyQuality } from './chromaKey';
 import { isAndroid, isTauri } from './platform';
+import { FRAME_SEEK_EPSILON } from './frameGrid';
 
 type MediaEl = HTMLVideoElement | HTMLImageElement | HTMLAudioElement;
 
@@ -164,8 +165,34 @@ function mediaTimeFor(clip: TimelineClip, t: number): number {
   return (clip.trimStart || 0) + local;
 }
 
+/**
+ * True when a paused reader shows the requested position. Engines snap a completed seek to the
+ * file's own time base (macOS AVFoundation reports 0.2021 for 0.201), so once the seek for this
+ * target has finished, anything within half a frame is that frame.
+ */
+function landedOn(element: HTMLMediaElement, target: number, seekTarget: number | undefined, fps: number): boolean {
+  const delta = Math.abs(element.currentTime - target);
+  if (delta <= 0.001) return true;
+  return !element.seeking && seekTarget !== undefined && Math.abs(seekTarget - target) <= 0.0005 &&
+    delta < Math.min(0.02, 0.5 / Math.max(1, fps));
+}
+
+/**
+ * True when the clip asks for the very end of its file and the reader already got there.
+ * Calling play() on an ended element restarts it from 0 (macOS WebKit does so even before
+ * `ended` is reported), which kept the needle on the last frame while the file replayed.
+ */
+function atMediaEnd(element: HTMLMediaElement, clip: TimelineClip, time: number, fps: number): boolean {
+  const duration = element.duration;
+  if (!Number.isFinite(duration) || duration <= 0 || clip.reversed || clip.frozen) return false;
+  const margin = 2 / Math.max(1, fps);
+  return mediaTimeFor(clip, time) >= duration - margin &&
+    (element.ended || element.currentTime >= duration - margin);
+}
+
 function seekTarget(element: HTMLMediaElement, clip: TimelineClip, time: number, mobile: boolean): number {
-  const target = mediaTimeFor(clip, time);
+  // Land inside the requested frame, never on the edge of the previous one.
+  const target = mediaTimeFor(clip, time) + (clip.reversed || clip.frozen ? 0 : FRAME_SEEK_EPSILON);
   const duration = element.duration;
   return Number.isFinite(duration) && duration > 0
     ? Math.min(target, Math.max(0, duration - (mobile ? 0.03 : 0.001)))
@@ -296,6 +323,13 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
     let wasPlaying = false;
     let frameCounter = 0;
     let naturalCut = false;
+    /** Set by the stall watchdog: the next sync re-seeks the primary decoder even within tolerance. */
+    let forceAlignPrimary = false;
+    let lastKickAt = 0;
+    /** Decoder time and moment of its last progress while the clock is stalled. */
+    let stallMediaTime = -1;
+    let stallProgressAt = 0;
+    const playRequestedAt = new WeakMap<HTMLMediaElement, number>();
     let continuations = new Map<string, string>();
     let clipsById = new Map<string, TimelineClip>();
 
@@ -498,9 +532,14 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         ensureReader(clip.id, asset);
         const reader = mediaRef.current.get(clip.id);
         const start = mediaTimeFor(clip, clip.start);
-        if (reader instanceof HTMLMediaElement && reader.readyState >= 1 &&
-            !reader.seeking && Math.abs(reader.currentTime - start) > 0.05) {
+        if (reader instanceof HTMLMediaElement && reader.readyState >= 1 && !reader.seeking &&
+            (Math.abs(reader.currentTime - start) > 0.05 ||
+              // WebKitGTK/GStreamer can sit on metadata only (no decoded frame) until a seek
+              // prerolls the pipeline: without it the cut stays black and the clock waits forever.
+              (!mobile && reader instanceof HTMLVideoElement && reader.readyState < 2 &&
+                now - (lastSeekAtRef.current.get(clip.id) ?? 0) > 2000))) {
           reader.currentTime = start;
+          lastSeekAtRef.current.set(clip.id, now);
           prewarmedRef.current.delete(clip.id);
         } else if (reader instanceof HTMLVideoElement && reader.readyState >= 2 && !reader.seeking &&
             reader.videoWidth > 0 && !prewarmedRef.current.has(clip.id)) {
@@ -548,7 +587,10 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           // seeking it again would flush the pipeline exactly where the picture must not stop.
           const tolerance = aligningPrimary ? (naturalCut ? 0.15 : 0.5 / fps) : clip.reversed ? 2 / fps : isAndroid() ? 0.45 : 0.35;
           const canCorrect = clip.id !== lastVideo || aligningPrimary || clip.reversed;
-          if (canCorrect && !el.seeking && el.readyState >= 1 && Math.abs(el.currentTime - target) > tolerance) {
+          const forced = forceAlignPrimary && clip.id === lastVideo;
+          if (forced && !el.seeking && el.readyState >= 1) forceAlignPrimary = false;
+          if (canCorrect && !el.seeking && el.readyState >= 1 &&
+              (forced || Math.abs(el.currentTime - target) > tolerance)) {
             try {
               if (el instanceof HTMLVideoElement) presentedFrames.current.delete(el);
               el.currentTime = target;
@@ -572,7 +614,8 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           if (singleVideo && el instanceof HTMLVideoElement && !clip.frozen && !clip.reversed &&
               prevTarget !== undefined && paintedSeek.get(el) !== prevTarget &&
               el.readyState >= 2 && !el.seeking && !el.error && now - lastMoveAt < 80 &&
-              Math.abs(el.currentTime - prevTarget) <= pausedTolerance) {
+              (mobile ? Math.abs(el.currentTime - prevTarget) <= pausedTolerance
+                : landedOn(el, prevTarget, prevTarget, fps))) {
             paintedSeek.set(el, prevTarget);
             frameTime = clip.start + (prevTarget - clip.trimStart) / (clip.speed || 1);
           } else if (
@@ -612,8 +655,14 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         }
 
         const shouldPlay = isPlaying && !clip.frozen && !clip.reversed &&
-          (!waitingForVideo || clip.id === lastVideo);
-        if (shouldPlay && el.paused && el.readyState >= 2) {
+          (!waitingForVideo || clip.id === lastVideo) && !atMediaEnd(el, clip, t, fps);
+        // Desktop: start the decoder even before it holds a frame. WebKitGTK/GStreamer only
+        // prerolls a paused element that was parked on its first frame once playback is asked
+        // for, so waiting for HAVE_CURRENT_DATA here froze the playhead at the cut.
+        const canStart = el.readyState >= 2 ||
+          (!mobile && el.readyState >= 1 && now - (playRequestedAt.get(el) ?? 0) > 400);
+        if (shouldPlay && el.paused && canStart) {
+          playRequestedAt.set(el, now);
           el.play().catch((err: unknown) => {
             if (err instanceof DOMException && err.name === 'NotAllowedError' && !el.muted) {
               mutedFallbackRef.current.add(clipId);
@@ -702,8 +751,14 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         const ready = el.readyState >= 2 && el.videoWidth > 0 && !el.seeking;
         if (!mobile) {
           const target = seekTarget(el, entry.clip, t, mobile);
-          if (ready && (isPlaying || Math.abs(el.currentTime - target) <= 0.001)) {
+          if (ready && (isPlaying ||
+              landedOn(el, target, lastSeekTargetRef.current.get(clipId), useEditorStore.getState().project.fps || 30))) {
             out.set(clipId, el);
+          } else if (isPlaying && clipId !== lastVideo &&
+              now - (waitingSinceRef.current.get(clipId) ?? now) > 300) {
+            // A second layer (masked copy, picture in picture, effect over video) that is still
+            // decoding must not freeze every other layer: draw without it for now.
+            continue;
           } else if (!isPlaying && nativeFrames.get(clipId) === target && holdRef.current.has(clipId)) {
             out.set(clipId, holdRef.current.get(clipId)!);
           } else if (!el.error || !failedSources.has(el.getAttribute('data-src') ?? '')) {
@@ -940,6 +995,8 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
             lastVideo = primary?.id;
             lastVideoReader = reader;
             lastClockMovement = now;
+            stallProgressAt = now;
+            stallMediaTime = reader instanceof HTMLMediaElement ? reader.currentTime : -1;
             videoReady = false;
           }
 
@@ -948,7 +1005,14 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
             clockHasVideo = true;
             next = t;
             const video = reader;
-            if (!alignVideo && video instanceof HTMLVideoElement && video.readyState >= 2 && !video.seeking && !video.error) {
+            // The file is over before the clip's cut: the last frame stays and the clock runs on
+            // to the next clip instead of waiting for frames that will never come.
+            const fileEnded = video instanceof HTMLVideoElement && !video.seeking && atMediaEnd(video, primary, t, fps);
+            if (fileEnded) {
+              next = Math.min(t + elapsed, primary.start + primary.duration);
+              lastClockMovement = now;
+              stallProgressAt = now;
+            } else if (!alignVideo && video instanceof HTMLVideoElement && video.readyState >= 2 && !video.seeking && !video.error) {
               const lastCallback = lastCallbackAt.current.get(video) ?? 0;
               const target = mediaTimeFor(primary, t);
               const callbackStalled = !isAndroid() && !alignPrimary && !video.paused &&
@@ -975,7 +1039,50 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
                 next = Math.min(next, end);
               }
             }
-            if (next > t) lastClockMovement = now;
+            if (next > t) {
+              lastClockMovement = now;
+              stallProgressAt = now;
+              if (video instanceof HTMLMediaElement) stallMediaTime = video.currentTime;
+            }
+            const stalledFor = now - lastClockMovement;
+            // Stall watchdog. A slow decoder that is still working (seeking, prerolling or
+            // advancing its time) is left alone: re-seeking it would only restart the work.
+            // Only a decoder that is truly stuck is kicked, instead of waiting for the user to
+            // press pause and play again.
+            if (stalledFor > 450 && video instanceof HTMLMediaElement && !video.seeking && !video.error) {
+              const advancing = Math.abs(video.currentTime - stallMediaTime) > 0.01;
+              if (advancing) {
+                stallMediaTime = video.currentTime;
+                stallProgressAt = now;
+                // Frames are decoding but their callbacks stopped: follow the decoder clock.
+                if (!video.paused && video.readyState >= 2 &&
+                    (fallbackAt === undefined || fallbackAt < lastClockMovement)) fallbackAt = now;
+              }
+              if (video.paused && !atMediaEnd(video, primary, t, fps) &&
+                  now - (playRequestedAt.get(video) ?? 0) > 400) {
+                playRequestedAt.set(video, now);
+                video.play().catch(() => {
+                  video.muted = true;
+                  void video.play().catch(() => {});
+                });
+              }
+              const stuckFor = now - Math.max(stallProgressAt, lastClockMovement);
+              // Data already buffered but no progress: stuck after 0.6s. Still buffering: give it 1.5s.
+              const patience = video.readyState >= 3 ? 600 : 1500;
+              if (!advancing && stuckFor > patience && now - lastKickAt > patience) {
+                lastKickAt = now;
+                forceAlignPrimary = true;
+                alignPrimary = true;
+                naturalCut = false;
+                videoReady = false;
+              }
+            }
+            // Never freeze the timeline: when the decoder makes no progress for a long time the
+            // clock follows the wall clock and the preview keeps the last good frame.
+            if (stalledFor > 3000 && now - stallProgressAt > 3000 && elapsed > 0) {
+              next = Math.min(t + elapsed, primary.start + primary.duration);
+              lastClockMovement = now;
+            }
             waitingForVideo = now - lastClockMovement > 120;
             // A stalled decoder may need recovery, but the displayed frame and needle stay together.
             if (now - lastClockMovement > 700) videoReady = false;

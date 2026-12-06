@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { FINE_SCRUB_FACTOR, MAX_ZOOM, MIN_ZOOM, formatRulerLabel, frameAt, rulerStep, snapToFrame } from '../lib/frameGrid';
 import { ClipContextMenu, type ClipMenuState } from './ClipContextMenu';
+import { TimelineContextMenu, type TimelineMenuState } from './TimelineContextMenu';
 import { SplitHandle } from './SplitHandle';
 import { announceSyncResult } from '../lib/syncFeedback';
 import {
@@ -44,12 +46,6 @@ function groupColor(id: string): string {
   return GROUP_COLORS[Math.abs(h) % GROUP_COLORS.length];
 }
 
-function formatRulerTime(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-}
-
 export const Timeline: React.FC = () => {
   const { t, lang } = useT();
   const project = useEditorStore((s) => s.project);
@@ -70,7 +66,11 @@ export const Timeline: React.FC = () => {
   const ungroupClips = useEditorStore((s) => s.ungroupClips);
   const [menu, setMenu] = useState<ClipMenuState | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
+  const [timelineMenu, setTimelineMenu] = useState<TimelineMenuState | null>(null);
+  const closeTimelineMenu = useCallback(() => setTimelineMenu(null), []);
+  const [renamingTrackId, setRenamingTrackId] = useState<string | null>(null);
   const setPlayhead = useEditorStore((s) => s.setPlayhead);
+  const renameTrack = useEditorStore((s) => s.renameTrack);
   const setZoom = useEditorStore((s) => s.setZoom);
   const toggleSnap = useEditorStore((s) => s.toggleSnap);
   const toggleMagneticGaps = useEditorStore((s) => s.toggleMagneticGaps);
@@ -115,20 +115,57 @@ export const Timeline: React.FC = () => {
   };
   const scrubFrame = useRef<number | null>(null);
   const scrubX = useRef(0);
+  const scrubFine = useRef(false);
+  /** Where precision (Shift) dragging started: pointer x and the needle time at that moment. */
+  const scrubAnchor = useRef<{ clientX: number; time: number } | null>(null);
+  const [scrubbing, setScrubbing] = useState(false);
+  const fps = project.fps || 30;
   const trackHeadersRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [view, setView] = useState({ left: 0, width: 1600 });
+  const viewFrame = useRef<number | null>(null);
+  const updateView = () => {
+    if (viewFrame.current !== null) return;
+    viewFrame.current = requestAnimationFrame(() => {
+      viewFrame.current = null;
+      const el = scrollRef.current;
+      if (!el) return;
+      setView((prev) =>
+        prev.left === el.scrollLeft && prev.width === el.clientWidth
+          ? prev
+          : { left: el.scrollLeft, width: el.clientWidth || 1600 });
+    });
+  };
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    updateView();
+    const observer = new ResizeObserver(updateView);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      if (viewFrame.current !== null) cancelAnimationFrame(viewFrame.current);
+      viewFrame.current = null;
+    };
+  }, []);
   const needleRef = useRef<HTMLDivElement | null>(null);
+  const needleLabelRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     const needle = needleRef.current;
     if (!needle) return;
     const positionNeedle = (time: number) => {
       needle.style.transform = `translateX(${time * zoom}px)`;
+      const label = needleLabelRef.current;
+      if (label) {
+        const frame = frameAt(time, fps);
+        label.textContent = `${formatRulerLabel(frame / fps, fps, 0)} · ${frame}`;
+      }
     };
     positionNeedle(useEditorStore.getState().playhead);
     return useEditorStore.subscribe((state, previous) => {
       if (state.playhead !== previous.playhead) positionNeedle(state.playhead);
     });
-  }, [zoom]);
+  }, [zoom, fps]);
 
   const headerListRef = useRef<HTMLDivElement | null>(null);
 
@@ -147,7 +184,7 @@ export const Timeline: React.FC = () => {
       if (ev.ctrlKey || ev.metaKey) {
         ev.preventDefault();
         const current = useEditorStore.getState().zoomPxPerSec;
-        const next = Math.max(16, Math.min(260, current * Math.exp(-delta * 0.0022)));
+        const next = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, current * Math.exp(-delta * 0.0022)));
         if (Math.abs(next - current) < 0.01) return;
         const offset = ev.clientX - el.getBoundingClientRect().left;
         zoomAnchor.current = { time: (el.scrollLeft + offset) / current, offset };
@@ -167,13 +204,43 @@ export const Timeline: React.FC = () => {
     zoomAnchor.current = null;
     el.scrollLeft = Math.max(0, anchor.time * zoom - anchor.offset);
   }, [zoom]);
+  // The visible stretch of the ruler changes with the zoom even when no scroll event follows.
+  useEffect(() => updateView(), [zoom]);
 
-  const scrubFromClientX = (clientX: number) => {
+  /**
+   * Moves the needle to the frame under the pointer. With `fine` (Shift held) the pointer
+   * travel is divided by FINE_SCRUB_FACTOR from where the precision drag started.
+   */
+  const fitToView = () => {
+    const w = scrollRef.current?.clientWidth ?? 800;
+    setZoom(Math.max(22, Math.min(180, (w - 40) / Math.max(8, getTotalDuration()))));
+    if (scrollRef.current) scrollRef.current.scrollLeft = 0;
+  };
+
+  /** Timeline time under a pointer x (not snapped). */
+  const timeAtClientX = (clientX: number) => {
+    const el = scrollRef.current;
+    if (!el) return 0;
+    return Math.max(0, (clientX - el.getBoundingClientRect().left + el.scrollLeft) / zoom);
+  };
+
+  const scrubFromClientX = (clientX: number, fine = false) => {
     const el = scrollRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const x = clientX - rect.left + el.scrollLeft;
-    setPlayhead(Math.max(0, x / zoom));
+    let time = Math.max(0, x / zoom);
+    if (fine) {
+      if (!scrubAnchor.current) {
+        scrubAnchor.current = { clientX, time: useEditorStore.getState().playhead };
+      }
+      const anchor = scrubAnchor.current;
+      time = Math.max(0, anchor.time + (clientX - anchor.clientX) / zoom / FINE_SCRUB_FACTOR);
+    } else {
+      scrubAnchor.current = null;
+    }
+    const snapped = snapToFrame(time, fps);
+    if (snapped !== useEditorStore.getState().playhead) setPlayhead(snapped);
   };
 
   const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -181,28 +248,39 @@ export const Timeline: React.FC = () => {
     e.currentTarget.setPointerCapture(e.pointerId);
     const editor = useEditorStore.getState();
     if (!isMobile && editor.playing) editor.setPlaying(false);
-    scrubFromClientX(e.clientX);
+    scrubAnchor.current = null;
+    scrubFine.current = e.shiftKey;
+    setScrubbing(true);
+    // Shift-click on the needle head starts a precision drag from the current position.
+    if (!e.shiftKey) scrubFromClientX(e.clientX);
+    else scrubAnchor.current = { clientX: e.clientX, time: editor.playhead };
   };
 
   const handleRulerPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
     scrubX.current = event.clientX;
+    scrubFine.current = event.shiftKey;
     if (scrubFrame.current !== null) return;
     scrubFrame.current = requestAnimationFrame(() => {
       scrubFrame.current = null;
-      scrubFromClientX(scrubX.current);
+      scrubFromClientX(scrubX.current, scrubFine.current);
     });
   };
 
   const cancelScrubFrame = () => {
     if (scrubFrame.current !== null) cancelAnimationFrame(scrubFrame.current);
     scrubFrame.current = null;
+    scrubAnchor.current = null;
+    setScrubbing(false);
   };
 
   const handleRulerPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    const fine = event.shiftKey;
+    if (scrubFrame.current !== null) cancelAnimationFrame(scrubFrame.current);
+    scrubFrame.current = null;
+    scrubFromClientX(event.clientX, fine);
     cancelScrubFrame();
-    scrubFromClientX(event.clientX);
   };
 
   useLayoutEffect(() => cancelScrubFrame, []);
@@ -216,6 +294,7 @@ export const Timeline: React.FC = () => {
 
   const openClipMenu = (clip: TimelineClip, x: number, y: number) => {
     selectClip(clip.id);
+    setTimelineMenu(null);
     setMenu({ clipId: clip.id, x, y });
     try {
       navigator.vibrate?.(12);
@@ -343,9 +422,15 @@ export const Timeline: React.FC = () => {
     window.addEventListener('pointerup', onUp);
   };
 
-  const stepSec = zoom >= 120 ? 1 : zoom >= 50 ? 2 : zoom >= 28 ? 5 : 10;
+  // Ruler labels adapt down to single frames; only the visible stretch is rendered.
+  const stepSec = rulerStep(zoom, fps);
   const ticks: number[] = [];
-  for (let s = 0; s <= totalDuration; s += stepSec) ticks.push(s);
+  {
+    const from = Math.max(0, Math.floor((view.left - view.width) / zoom / stepSec));
+    const to = Math.ceil(Math.min(totalDuration, (view.left + view.width * 2) / zoom) / stepSec);
+    for (let i = from; i <= to; i++) ticks.push(Math.round(i * stepSec * 1e6) / 1e6);
+  }
+  const framePx = zoom / fps;
 
   const trackIcon = (kind: TrackKind) => {
     if (kind === 'video') return <Film size={12} color="#38bdf8" />;
@@ -370,10 +455,11 @@ export const Timeline: React.FC = () => {
       {!isMobile && (
         <input
           type="range"
-          min={16}
-          max={260}
-          value={Math.round(zoom)}
-          onChange={(e) => setZoom(Number(e.target.value))}
+          min={Math.log(MIN_ZOOM)}
+          max={Math.log(MAX_ZOOM)}
+          step={0.01}
+          value={Math.log(zoom)}
+          onChange={(e) => setZoom(Math.exp(Number(e.target.value)))}
           style={{ width: 82 }}
           aria-label="Zoom"
         />
@@ -627,10 +713,7 @@ export const Timeline: React.FC = () => {
             <button
               className="icon-btn hide-sm"
               style={{ width: 26, height: 26 }}
-              onClick={() => {
-                const w = scrollRef.current?.clientWidth ?? 800;
-                setZoom(Math.max(22, Math.min(180, (w - 40) / Math.max(8, getTotalDuration()))));
-              }}
+              onClick={fitToView}
               title={t('timeline.fitView')}
             >
               <Maximize2 size={12} />
@@ -673,6 +756,16 @@ export const Timeline: React.FC = () => {
                   key={track.id}
                   className={`track-header ${isTrackSel ? 'selected-track' : ''}`}
                   style={{ height: track.height, cursor: 'pointer' }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setMenu(null);
+                    setTimelineMenu({ kind: 'track', trackId: track.id, x: e.clientX, y: e.clientY });
+                  }}
+                  onDoubleClick={(e) => {
+                    if ((e.target as HTMLElement).closest('.track-header-actions')) return;
+                    setRenamingTrackId(track.id);
+                  }}
                   title={
                     lang === 'en'
                       ? 'Click to select track clips · Ctrl+Click to add/remove individual tracks'
@@ -690,9 +783,36 @@ export const Timeline: React.FC = () => {
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
                     {trackIcon(track.kind)}
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {track.name}
-                    </span>
+                    {renamingTrackId === track.id ? (
+                      <input
+                        className="track-rename-input"
+                        defaultValue={track.name}
+                        autoFocus
+                        maxLength={40}
+                        aria-label={t('tctx.rename')}
+                        onClick={(e) => e.stopPropagation()}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === 'Enter') e.currentTarget.blur();
+                          if (e.key === 'Escape') {
+                            e.currentTarget.value = track.name;
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        onBlur={(e) => {
+                          renameTrack(track.id, e.currentTarget.value);
+                          setRenamingTrackId(null);
+                        }}
+                      />
+                    ) : (
+                      <span
+                        style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                        title={t('tctx.renameHint')}
+                      >
+                        {track.name}
+                      </span>
+                    )}
                   </div>
                   <div className="track-header-actions" onClick={(e) => e.stopPropagation()}>
                     <button
@@ -758,13 +878,24 @@ export const Timeline: React.FC = () => {
             if (headerListRef.current) {
               headerListRef.current.scrollTop = e.currentTarget.scrollTop;
             }
+            updateView();
           }}
         >
           <div className="timeline-canvas" style={{ width: canvasWidth }}>
-            <div className="time-ruler" {...scrubHandlers}>
+            <div
+              className={`time-ruler ${framePx >= 6 ? 'frame-ticks' : ''}`}
+              style={framePx >= 6 ? ({ '--frame-px': `${framePx}px` } as React.CSSProperties) : undefined}
+              title={t('timeline.scrubHint')}
+              {...scrubHandlers}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setMenu(null);
+                setTimelineMenu({ kind: 'ruler', time: timeAtClientX(e.clientX), x: e.clientX, y: e.clientY });
+              }}
+            >
               {ticks.map((sec) => (
                 <div key={sec} className="ruler-tick" style={{ left: sec * zoom }}>
-                  {formatRulerTime(sec)}
+                  {formatRulerLabel(sec, fps, stepSec)}
                 </div>
               ))}
               {project.markers.map((m) => (
@@ -798,6 +929,14 @@ export const Timeline: React.FC = () => {
                       if (!e.ctrlKey && !e.metaKey) deselectAllClips();
                       scrubFromClientX(e.clientX);
                     }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    if (e.target !== e.currentTarget) return;
+                    setMenu(null);
+                    setTimelineMenu({
+                      kind: 'track', trackId: track.id, time: timeAtClientX(e.clientX), x: e.clientX, y: e.clientY,
+                    });
                   }}
                 >
                   {laneClips.map((clip) => {
@@ -1044,13 +1183,22 @@ export const Timeline: React.FC = () => {
             })}
 
             {/* Agulha de corte (Playhead Needle) */}
-            <div className="playhead-needle" ref={needleRef}>
-              <div className="playhead-head" {...scrubHandlers} />
+            <div className={`playhead-needle ${scrubbing ? 'scrubbing' : ''}`} ref={needleRef}>
+              <div className="playhead-head" title={t('timeline.scrubHint')} {...scrubHandlers} />
+              <div className="playhead-label" ref={needleLabelRef} aria-hidden="true" />
             </div>
           </div>
         </div>
       </div>
       {menu && <ClipContextMenu state={menu} onClose={closeMenu} />}
+      {timelineMenu && (
+        <TimelineContextMenu
+          state={timelineMenu}
+          onClose={closeTimelineMenu}
+          onRename={setRenamingTrackId}
+          onFit={fitToView}
+        />
+      )}
     </section>
   );
 };

@@ -5,6 +5,25 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.7.3] — 2026-12-06
+
+- A reprodução segue de um vídeo para o próximo na linha do tempo, mesmo quando são arquivos diferentes. Antes, a prévia podia parar em tela preta no início do clipe seguinte e só continuava depois de pausar e dar play de novo.
+- Vídeos inteiros em sequência: ao chegar ao fim de um arquivo, a prévia segue para o próximo clipe em vez de recomeçar o mesmo vídeo escondido com a agulha parada no último quadro (macOS).
+- O próximo vídeo é preparado antes do corte e já começa a tocar ao chegar nele, também no Linux (WebKitGTK/GStreamer).
+- Se um vídeo demorar para entregar o primeiro quadro, a prévia o reinicia sozinha e a agulha não congela.
+- A agulha da linha do tempo para sempre em um quadro exato do projeto, ao arrastar, clicar ou avançar quadro a quadro (← / →), sem acumular desvio.
+- Segure **Shift** enquanto arrasta a agulha para o ajuste fino: o movimento fica 8 vezes mais lento e preciso.
+- O zoom da linha do tempo vai até o nível de quadro (até 1600 px por segundo). A régua mostra minutos, segundos e quadros, com uma marca por quadro quando há espaço.
+- Durante o arraste, a agulha mostra o timecode e o número do quadro.
+- A prévia exibe exatamente o quadro indicado pela agulha, sem cair no quadro anterior por arredondamento de tempo do arquivo.
+- Botão direito nas trilhas: selecionar os clipes, renomear, silenciar, solo, ocultar, bloquear, mudar a altura, fechar espaços vazios, mover a trilha para cima ou para baixo, criar uma nova trilha do mesmo tipo, remover os clipes ou excluir a trilha. Com várias trilhas selecionadas, as opções valem para todas de uma vez.
+- Clique duplo no nome da trilha para renomear.
+- Botão direito na régua e no espaço vazio das trilhas: mover a agulha, adicionar marcador, definir pontos de entrada e saída, aproximar até os quadros e ajustar o projeto à tela.
+- O menu genérico do navegador (Voltar, Avançar, Recarregar) não aparece mais no editor. Ele continua disponível só nos campos de texto, para recortar, copiar e colar.
+- Máscaras, efeitos e transições com vários vídeos: uma segunda camada de vídeo (cópia com máscara, vídeo sobre vídeo ou efeito sobre o vídeo) que ainda está carregando não congela mais a prévia inteira. As outras camadas continuam sendo desenhadas até ela ficar pronta.
+- Na exportação, cada camada recebe o próprio quadro mesmo quando o mesmo arquivo aparece em duas trilhas ao mesmo tempo, como numa cópia com máscara sobre o vídeo original. Antes, as duas camadas podiam sair com o mesmo quadro e o recorte ficava errado.
+- Em computadores lentos, a recuperação de travamentos espera o vídeo terminar de carregar em vez de reiniciá-lo.
+
 ## [1.7.2] — 2026-12-06
 
 - Textos, legendas, ícones, stickers, formas e desenhos podem ser animados com keyframes de transformação. Na aba **Transf.**, ative **Auto-Keyframe**, mova a agulha e arraste o conteúdo na prévia. A primeira edição depois do início cria uma posição inicial. Use **+ Keyframe** para marcar posições manualmente.
