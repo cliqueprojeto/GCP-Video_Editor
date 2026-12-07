@@ -10,6 +10,13 @@
 import { setChromaKeyQuality } from './chromaKey';
 import type { MediaAsset, ProjectData, TimelineClip } from '../types/editor';
 import { renderFrame, type MediaSource } from './compositor';
+import { getHiddenMediaHost, needsCrossOrigin } from './usePlaybackEngine';
+
+/** A stretch of the timeline to export; several are joined one after the other. */
+export interface ExportSegment {
+  start: number;
+  end: number;
+}
 
 export interface NativeRenderOptions {
   outputPath: string;
@@ -23,6 +30,8 @@ export interface NativeRenderOptions {
   audioOnly: boolean;
   startTime: number;
   endTime: number;
+  /** Optional stretches to export back to back (selected clips). Defaults to start → end. */
+  segments?: ExportSegment[];
 }
 
 export interface NativeRenderProgress {
@@ -50,23 +59,19 @@ interface AudioClipSpec {
   reversed: boolean;
 }
 
-let hiddenHost: HTMLDivElement | null = null;
 function host(): HTMLDivElement {
-  if (hiddenHost && document.body.contains(hiddenHost)) return hiddenHost;
-  hiddenHost = document.createElement('div');
-  Object.assign(hiddenHost.style, {
-    position: 'fixed',
-    left: '0',
-    bottom: '0',
-    width: '2px',
-    height: '2px',
-    overflow: 'hidden',
-    opacity: '0.01',
-    pointerEvents: 'none',
-    zIndex: '-1',
-  });
-  document.body.appendChild(hiddenHost);
-  return hiddenHost;
+  // Same visible-size host as the preview: WebKitGTK/GStreamer stop producing frames for 2x2 videos.
+  return getHiddenMediaHost();
+}
+
+function prepareVideo(vid: HTMLVideoElement, src: string): void {
+  // Only opt in to CORS where the preview does: macOS asset:// URLs fail to load with it,
+  // which left every video layer of the export black.
+  if (needsCrossOrigin(src)) vid.crossOrigin = 'anonymous';
+  vid.muted = true;
+  vid.playsInline = true;
+  vid.preload = 'auto';
+  Object.assign(vid.style, { position: 'absolute', inset: '0', width: '160px', height: '90px' });
 }
 
 /** Loads every visual asset; videos are attached to the DOM so WebKit decodes their frames. */
@@ -88,7 +93,7 @@ export async function loadVisualSources(
             };
             if (asset.kind === 'image') {
               const img = new Image();
-              img.crossOrigin = 'anonymous';
+              if (needsCrossOrigin(asset.src)) img.crossOrigin = 'anonymous';
               img.onload = () => {
                 map.set(asset.id, img);
                 finish();
@@ -97,12 +102,7 @@ export async function loadVisualSources(
               img.src = asset.src;
             } else {
               const vid = document.createElement('video');
-              vid.crossOrigin = 'anonymous';
-              vid.muted = true;
-              vid.playsInline = true;
-              vid.preload = 'auto';
-              vid.width = 2;
-              vid.height = 2;
+              prepareVideo(vid, asset.src);
               vid.onloadeddata = () => {
                 map.set(asset.id, vid);
                 finish();
@@ -163,12 +163,7 @@ export async function seekVideoExact(video: HTMLVideoElement, target: number): P
 function loadVideoReader(src: string): Promise<HTMLVideoElement | null> {
   return new Promise((resolve) => {
     const vid = document.createElement('video');
-    vid.crossOrigin = 'anonymous';
-    vid.muted = true;
-    vid.playsInline = true;
-    vid.preload = 'auto';
-    vid.width = 2;
-    vid.height = 2;
+    prepareVideo(vid, src);
     const timeout = window.setTimeout(() => resolve(vid.readyState >= 1 ? vid : null), 15000);
     vid.onloadeddata = () => {
       window.clearTimeout(timeout);
@@ -251,6 +246,135 @@ export async function loadFrameSources(project: ProjectData): Promise<FrameSourc
   };
 }
 
+/** Largest scale a clip reaches, so the decoded frame keeps its detail when zoomed in. */
+function clipMaxScale(clip: TimelineClip): number {
+  let k = Math.abs(clip.transform?.scale || 1);
+  if (clip.panZoom?.enabled) k *= Math.max(clip.panZoom.startScale || 1, clip.panZoom.endScale || 1);
+  for (const kf of clip.transformKeyframes ?? []) {
+    if (typeof kf.values?.scale === 'number') k = Math.max(k, Math.abs(kf.values.scale));
+  }
+  return Math.max(1, Math.min(2, k));
+}
+
+/**
+ * Export frames decoded natively by FFmpeg, one sequential reader per clip.
+ *
+ * The WebView readers (one <video> sought to every frame) were the reason exports came out with
+ * effects and masks but a black picture where the video should be, and why long or 4K videos
+ * took ages: every seek decodes from the previous keyframe. FFmpeg reads each clip forward,
+ * already scaled to the output size, ahead of the compositor.
+ */
+export async function loadNativeFrameSources(
+  project: ProjectData,
+  opts: { width: number; height: number; fps: number; pathCache: Map<string, string> },
+): Promise<FrameSources> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const images = await loadVisualSources(project.assets.filter((a) => a.kind === 'image'));
+  const map = new Map(images.map);
+  const assets = new Map(project.assets.map((asset) => [asset.id, asset]));
+  const tracks = new Map(project.tracks.map((track) => [track.id, track]));
+  const videoClips = project.clips.filter(
+    (clip) => clip.kind === 'video' && clip.assetId && !tracks.get(clip.trackId)?.hidden,
+  );
+  const decoders = new Map<string, Promise<number | null>>();
+  const bitmaps = new Map<string, ImageBitmap>();
+  const fallbackClips = new Set<string>();
+  let fallback: FrameSources | null = null;
+
+  const open = (clip: TimelineClip): Promise<number | null> => {
+    const existing = decoders.get(clip.id);
+    if (existing) return existing;
+    const created = (async () => {
+      const asset = assets.get(clip.assetId!);
+      if (!asset || asset.missing) return null;
+      // The original file keeps the full quality; the edit copy is only a fallback.
+      const path = asset.localPath || asset.proxyPath || (await materializeAssetPath(asset, opts.pathCache));
+      if (!path) return null;
+      const k = clipMaxScale(clip);
+      try {
+        return await invoke<number>('export_decoder_open', {
+          path,
+          maxWidth: Math.round(opts.width * k),
+          maxHeight: Math.round(opts.height * k),
+          rate: opts.fps / Math.max(0.05, clip.speed || 1),
+        });
+      } catch {
+        return null;
+      }
+    })();
+    decoders.set(clip.id, created);
+    return created;
+  };
+
+  const close = (clipId: string) => {
+    const pending = decoders.get(clipId);
+    decoders.delete(clipId);
+    bitmaps.get(clipId)?.close();
+    bitmaps.delete(clipId);
+    map.delete(clipId);
+    void pending?.then((id) => (id ? invoke('export_decoder_close', { ids: [id] }) : undefined)).catch(() => {});
+  };
+
+  const frameFor = async (clip: TimelineClip, time: number): Promise<void> => {
+    const id = await open(clip);
+    if (!id) {
+      fallbackClips.add(clip.id);
+      return;
+    }
+    let bytes: ArrayBuffer;
+    try {
+      bytes = await invoke<ArrayBuffer>('export_decoder_frame', { id, time: mediaTime(clip, time) });
+    } catch {
+      fallbackClips.add(clip.id);
+      return;
+    }
+    if (!bytes || bytes.byteLength === 0) return; // keeps the previous frame of this clip
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+    bitmaps.get(clip.id)?.close();
+    bitmaps.set(clip.id, bitmap);
+    map.set(clip.id, bitmap);
+  };
+
+  return {
+    map,
+    sync: async (time) => {
+      const visible: TimelineClip[] = [];
+      for (const clip of videoClips) {
+        const end = clip.start + clip.duration;
+        if (time >= clip.start && time <= end) visible.push(clip);
+        else if (decoders.has(clip.id) && (time > end || time < clip.start - 2)) close(clip.id);
+        else if (clip.start > time && clip.start - time <= 1 && !decoders.has(clip.id)) {
+          // Starts in a moment: open its reader now so the cut does not wait for FFmpeg.
+          void open(clip).then((id) => {
+            if (id) void invoke('export_decoder_prepare', { id, time: mediaTime(clip, clip.start) }).catch(() => {});
+          });
+        }
+      }
+      await Promise.all(visible.filter((c) => !fallbackClips.has(c.id)).map((c) => frameFor(c, time)));
+      const needFallback = visible.filter((c) => fallbackClips.has(c.id));
+      if (needFallback.length > 0) {
+        // Media FFmpeg cannot read: decode it in the WebView as before.
+        fallback ??= await loadFrameSources({
+          ...project,
+          clips: project.clips.filter((c) => fallbackClips.has(c.id)),
+        });
+        await fallback.sync(time);
+        for (const clip of needFallback) {
+          const source = fallback.map.get(clip.id);
+          if (source) map.set(clip.id, source);
+        }
+      }
+    },
+    dispose: () => {
+      for (const clipId of Array.from(decoders.keys())) close(clipId);
+      for (const bitmap of bitmaps.values()) bitmap.close();
+      bitmaps.clear();
+      fallback?.dispose();
+      images.dispose();
+    },
+  };
+}
+
 function mediaTime(clip: TimelineClip, t: number): number {
   const speed = clip.speed || 1;
   if (clip.frozen) return clip.trimStart || 0;
@@ -289,11 +413,16 @@ async function materializeAssetPath(asset: MediaAsset, cache: Map<string, string
   }
 }
 
-async function buildAudioPlan(project: ProjectData, start: number, end: number): Promise<AudioClipSpec[]> {
+async function buildAudioPlan(
+  project: ProjectData,
+  start: number,
+  end: number,
+  temp: Map<string, string>,
+  offset = 0,
+): Promise<AudioClipSpec[]> {
   const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
   const assetMap = new Map(project.assets.map((a) => [a.id, a]));
   const hasSolo = project.tracks.some((t) => t.solo);
-  const temp = new Map<string, string>();
   const specs: AudioClipSpec[] = [];
 
   for (const clip of project.clips) {
@@ -323,7 +452,7 @@ async function buildAudioPlan(project: ProjectData, start: number, end: number):
 
     specs.push({
       path,
-      start: visStart - start,
+      start: visStart - start + offset,
       trim_start: trimStart,
       duration: visEnd - visStart,
       speed,
@@ -358,6 +487,31 @@ function canvasToJpeg(canvas: HTMLCanvasElement, quality: number): Promise<Uint8
   });
 }
 
+/** Sorted, merged stretches of the timeline (selected clips may overlap or touch). */
+export function normalizeSegments(segments: ExportSegment[]): ExportSegment[] {
+  const sorted = segments
+    .filter((seg) => Number.isFinite(seg.start) && Number.isFinite(seg.end) && seg.end - seg.start > 0.01)
+    .map((seg) => ({ start: Math.max(0, seg.start), end: seg.end }))
+    .sort((a, b) => a.start - b.start);
+  const out: ExportSegment[] = [];
+  for (const seg of sorted) {
+    const last = out[out.length - 1];
+    if (last && seg.start <= last.end + 0.001) last.end = Math.max(last.end, seg.end);
+    else out.push({ ...seg });
+  }
+  return out;
+}
+
+/** Timeline time of every output frame, segment after segment. */
+export function exportFrameTimes(segments: ExportSegment[], fps: number): number[] {
+  const times: number[] = [];
+  for (const seg of segments) {
+    const n = Math.max(1, Math.round((seg.end - seg.start) * fps));
+    for (let i = 0; i < n; i++) times.push(seg.start + i / fps);
+  }
+  return times;
+}
+
 export async function renderWithFfmpeg(
   project: ProjectData,
   opts: NativeRenderOptions,
@@ -365,12 +519,23 @@ export async function renderWithFfmpeg(
   signal: AbortSignal,
 ): Promise<string> {
   const { invoke } = await import('@tauri-apps/api/core');
-  const duration = Math.max(0.1, opts.endTime - opts.startTime);
   const fps = Math.max(1, Math.min(120, opts.fps || 30));
-  const totalFrames = opts.audioOnly ? 0 : Math.max(1, Math.round(duration * fps));
+  let segments = normalizeSegments(opts.segments?.length ? opts.segments : [{ start: opts.startTime, end: opts.endTime }]);
+  if (segments.length === 0) segments = [{ start: opts.startTime, end: Math.max(opts.startTime + 0.1, opts.endTime) }];
+  const frameTimes = opts.audioOnly ? [] : exportFrameTimes(segments, fps);
+  const duration = opts.audioOnly
+    ? Math.max(0.1, segments.reduce((sum, seg) => sum + (seg.end - seg.start), 0))
+    : Math.max(0.1, frameTimes.length / fps);
+  const totalFrames = frameTimes.length;
+  const pathCache = new Map<string, string>();
 
   onProgress({ stage: 'audio', progress: 0.01, frame: 0, totalFrames });
-  const audioClips = await buildAudioPlan(project, opts.startTime, opts.endTime);
+  const audioClips: AudioClipSpec[] = [];
+  let offset = 0;
+  for (const seg of segments) {
+    audioClips.push(...(await buildAudioPlan(project, seg.start, seg.end, pathCache, offset)));
+    offset += opts.audioOnly ? seg.end - seg.start : Math.max(1, Math.round((seg.end - seg.start) * fps)) / fps;
+  }
   if (signal.aborted) throw new DOMException('Export cancelled by user.', 'AbortError');
 
   await invoke('render_begin', {
@@ -393,26 +558,39 @@ export async function renderWithFfmpeg(
   try {
     if (!opts.audioOnly) {
       onProgress({ stage: 'preparing', progress: 0.02, frame: 0, totalFrames });
-      sources = await loadFrameSources(project);
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(16, Math.round(opts.width / 2) * 2);
       canvas.height = Math.max(16, Math.round(opts.height / 2) * 2);
+      sources = await loadNativeFrameSources(project, {
+        width: canvas.width,
+        height: canvas.height,
+        fps,
+        pathCache,
+      });
       const ctx = canvas.getContext('2d', { alpha: false });
       if (!ctx) throw new Error('Canvas 2D indisponível para renderização.');
       const quality = opts.videoBitrateKbps > 12000 ? 0.95 : 0.92;
       setChromaKeyQuality(Math.min(1920, canvas.width));
-      const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
 
-      let pending: Promise<unknown> | null = null;
+      // toBlob copies the canvas when called, so the next frame is composed while earlier ones are
+      // still being compressed and sent. Frames reach FFmpeg in order through one chain.
+      const MAX_IN_FLIGHT = 4;
+      const inFlight: Promise<unknown>[] = [];
+      let chain: Promise<unknown> = Promise.resolve();
+      let failure: unknown = null;
       for (let frame = 0; frame < totalFrames; frame++) {
         if (signal.aborted) throw new DOMException('Export cancelled by user.', 'AbortError');
-        const t = opts.startTime + frame / fps;
+        if (failure) throw failure;
+        const t = frameTimes[frame];
         await sources.sync(t);
         renderFrame(ctx, project, t, sources.map);
-        const bytes = await canvasToJpeg(canvas, quality);
-        // Keep one frame in flight: encode the next frame while FFmpeg consumes this one.
-        if (pending) await pending;
-        pending = invoke<number>('render_frame', bytes);
+        const jpeg = canvasToJpeg(canvas, quality);
+        chain = chain.then(async () => invoke<number>('render_frame', await jpeg));
+        chain.catch((err) => {
+          failure ??= err;
+        });
+        inFlight.push(chain);
+        if (inFlight.length >= MAX_IN_FLIGHT) await inFlight.shift();
         if (frame % 3 === 0 || frame === totalFrames - 1) {
           onProgress({
             stage: 'rendering',
@@ -422,7 +600,7 @@ export async function renderWithFfmpeg(
           });
         }
       }
-      if (pending) await pending;
+      await chain;
     }
     onProgress({ stage: 'finalizing', progress: 0.995, frame: totalFrames, totalFrames });
     setChromaKeyQuality(1280);

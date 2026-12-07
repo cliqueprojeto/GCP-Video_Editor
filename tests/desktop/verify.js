@@ -78,12 +78,40 @@ try {
   await log('Corte, desfazer, limpeza, projeto vazio e reabertura aprovados');
   const outputPath = await (await fetch('/test-export-path')).json();
   if (outputPath) {
+    const ffmpeg = await (await import('@tauri-apps/api/core')).invoke('detect_ffmpeg');
+    assert(ffmpeg.available, 'FFmpeg indisponível para verificar a exportação');
     const { renderWithFfmpeg } = await import('../../src/lib/nativeRender');
     await renderWithFfmpeg(state().project, {
       outputPath, width: 320, height: 180, fps: 12, format: 'mp4', encoder: 'libx264',
       videoBitrateKbps: 1200, audioBitrateKbps: 96, audioOnly: false, startTime: 1, endTime: 3,
     }, () => {}, new AbortController().signal);
-    await log('Exportação MP4 pelo FFmpeg concluída');
+    // The exported picture must be the video itself, not the black background.
+    const { invoke } = await import('@tauri-apps/api/core');
+    const still = async (file, time) => {
+      const image = new Image();
+      image.src = await invoke('extract_frame_jpeg', { path: file, timeSec: time, maxWidth: 160 });
+      await image.decode();
+      return pixels(image);
+    };
+    const exported = await still(outputPath, 1);
+    const original = await still(path, 2);
+    const exportDelta = exported.reduce((sum, p, i) => sum + Math.abs(p - original[i]), 0) / exported.length;
+    assert(Math.max(...exported) > 30, 'Exportação saiu sem o vídeo (quadro preto)');
+    assert(exportDelta < 25, 'Exportação com quadro diferente do vídeo original, erro ' + exportDelta.toFixed(1));
+    await log('Exportação MP4 pelo FFmpeg com o vídeo correto, erro ' + exportDelta.toFixed(1));
+    const selectionPath = outputPath.replace(/(\.mp4)?$/i, '-selecao.mp4');
+    await renderWithFfmpeg(state().project, {
+      outputPath: selectionPath, width: 320, height: 180, fps: 12, format: 'mp4', encoder: 'libx264',
+      videoBitrateKbps: 1200, audioBitrateKbps: 96, audioOnly: false, startTime: 0, endTime: 3,
+      segments: [{ start: 0.5, end: 1.5 }, { start: 2.5, end: 3.5 }],
+    }, () => {}, new AbortController().signal);
+    const probe = await invoke('probe_media', { path: selectionPath });
+    assert(Math.abs(probe.duration - 2) < 0.3, 'Exportação da seleção com duração ' + probe.duration);
+    const joined = await still(selectionPath, 1.25);
+    const source = await still(path, 2.75);
+    const joinDelta = joined.reduce((sum, p, i) => sum + Math.abs(p - source[i]), 0) / joined.length;
+    assert(joinDelta < 25, 'Seleção exportada fora do trecho, erro ' + joinDelta.toFixed(1));
+    await log('Exportação da seleção: trechos unidos em ' + probe.duration.toFixed(2) + ' s');
   }
   state().newProject();
   state().updateHardwareSettings({ autoTune: false, proxyResolution: 720, optimizeOnImport: 'auto' });

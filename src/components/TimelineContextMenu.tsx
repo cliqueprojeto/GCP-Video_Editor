@@ -8,6 +8,7 @@ import {
   Eraser,
   Eye,
   EyeOff,
+  FileVideo,
   Flag,
   FoldHorizontal,
   Headphones,
@@ -26,7 +27,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { useEditorStore } from '../store/editorStore';
-import { toast } from '../store/uiStore';
+import { toast, useUiStore } from '../store/uiStore';
 import { useT } from '../i18n';
 import { MAX_ZOOM, formatRulerLabel, snapToFrame } from '../lib/frameGrid';
 import type { TrackKind } from '../types/editor';
@@ -95,6 +96,9 @@ export const TimelineContextMenu: React.FC<{
     const at = snapToFrame(time, fps);
     const label = formatRulerLabel(at, fps, 0);
     const hasRange = project.inPoint != null || project.outPoint != null;
+    const hasInOut = project.inPoint != null && project.outPoint != null && project.outPoint > project.inPoint + 0.1;
+    const { selectedClipIds, selectedClipId } = useEditorStore.getState();
+    const hasSelection = selectedClipIds.length > 0 || Boolean(selectedClipId);
     return [
       { icon: <MousePointer2 size={14} />, label: t('tctx.playheadHere', { time: label }), onClick: run(() => store.setPlayhead(at)) },
       {
@@ -115,6 +119,19 @@ export const TimelineContextMenu: React.FC<{
           store.setInPoint(null);
           store.setOutPoint(null);
         }),
+      },
+      'sep',
+      {
+        icon: <FileVideo size={14} />,
+        label: t('tctx.exportSelection'),
+        disabled: !hasSelection,
+        onClick: run(() => useUiStore.getState().openExport('selection')),
+      },
+      {
+        icon: <FileVideo size={14} />,
+        label: t('tctx.exportInOut'),
+        disabled: !hasInOut,
+        onClick: run(() => useUiStore.getState().openExport('inout')),
       },
     ];
   };

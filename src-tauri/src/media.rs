@@ -1095,7 +1095,7 @@ fn video_codec_args(req: &RenderRequest) -> (Vec<String>, Vec<String>, String) {
             }
             codec.extend(["-c:v".into(), enc.clone()]);
             if enc == "libx264" || enc == "libx265" {
-                codec.extend(["-preset".into(), "medium".into()]);
+                codec.extend(["-preset".into(), "faster".into()]);
             }
             if enc.contains("hevc") || enc == "libx265" {
                 codec.extend(["-tag:v".into(), "hvc1".into()]);
@@ -1350,4 +1350,300 @@ pub async fn write_temp_media(request: tauri::ipc::Request<'_>) -> R<String> {
         std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
     }
     Ok(path.to_string_lossy().to_string())
+}
+
+// ------------------------------------------------------------------ decodificação para exportação
+//
+// A exportação lia o vídeo por elementos <video> da WebView, reposicionados a cada quadro. Em
+// várias WebViews o quadro não chega ao canvas (sai preto) e cada busca custa centenas de
+// milissegundos. Aqui o FFmpeg decodifica cada clipe em sequência, já redimensionado, e entrega os
+// quadros como JPEG; um fio separado lê adiante enquanto o compositor trabalha.
+
+use std::collections::HashMap;
+use std::sync::atomic::AtomicU32;
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
+
+#[derive(Default)]
+pub struct DecoderState {
+    next_id: AtomicU32,
+    decoders: Mutex<HashMap<u32, Arc<Mutex<ExportDecoder>>>>,
+}
+
+struct ExportDecoder {
+    path: String,
+    max_w: u32,
+    max_h: u32,
+    rate: f64,
+    origin: f64,
+    next_index: i64,
+    last_index: i64,
+    last: Option<Arc<Vec<u8>>>,
+    ended: bool,
+    child: Option<Child>,
+    rx: Option<Receiver<Vec<u8>>>,
+}
+
+impl ExportDecoder {
+    fn stop(&mut self) {
+        self.rx = None;
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn start(&mut self, origin: f64) -> R<()> {
+        self.stop();
+        let origin = origin.max(0.0);
+        let scale = format!(
+            "fps={rate:.6},scale=w='min(iw,{w})':h='min(ih,{h})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic,format=yuvj420p",
+            rate = self.rate,
+            w = self.max_w.max(16),
+            h = self.max_h.max(16),
+        );
+        let mut cmd = ffmpeg_cmd()?;
+        cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+        if origin > 0.0005 {
+            cmd.args(["-ss", &format!("{origin:.6}")]);
+        }
+        cmd.args(["-i", &self.path, "-an", "-sn", "-dn", "-vf", &scale])
+            .args(["-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "pipe:1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Não foi possível iniciar o FFmpeg: {e}"))?;
+        let mut stdout = child.stdout.take().ok_or("saída do FFmpeg indisponível")?;
+        let (tx, rx) = sync_channel::<Vec<u8>>(8);
+        std::thread::spawn(move || {
+            let mut buf: Vec<u8> = Vec::with_capacity(1 << 20);
+            let mut chunk = vec![0u8; 1 << 16];
+            let mut scan = 0usize;
+            loop {
+                let n = match stdout.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                buf.extend_from_slice(&chunk[..n]);
+                // Cada JPEG termina em FF D9; o codificador do FFmpeg não grava miniaturas,
+                // e nos dados comprimidos todo FF é seguido de 00 ou de um marcador RSTn.
+                loop {
+                    let start = scan.saturating_sub(1);
+                    let Some(pos) = buf[start..].windows(2).position(|w| w == [0xFF, 0xD9]) else {
+                        scan = buf.len();
+                        break;
+                    };
+                    let end = start + pos + 2;
+                    let frame: Vec<u8> = buf.drain(..end).collect();
+                    scan = 0;
+                    if tx.send(frame).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        self.child = Some(child);
+        self.rx = Some(rx);
+        self.origin = origin;
+        self.next_index = 0;
+        self.last_index = -1;
+        self.ended = false;
+        Ok(())
+    }
+
+    /// Quadro mais próximo do tempo `t` (segundos do arquivo de origem).
+    fn frame_at(&mut self, t: f64) -> R<Option<Arc<Vec<u8>>>> {
+        let t = t.max(0.0);
+        let mut idx = ((t - self.origin) * self.rate).round() as i64;
+        let far = (self.rate * 3.0).max(30.0) as i64;
+        if self.rx.is_none() || idx < self.last_index || idx > self.next_index + far {
+            self.start(t)?;
+            idx = 0;
+        }
+        if idx == self.last_index || (self.ended && self.last.is_some()) {
+            return Ok(self.last.clone());
+        }
+        while self.next_index <= idx {
+            let Some(rx) = self.rx.as_ref() else { break };
+            match rx.recv_timeout(Duration::from_secs(30)) {
+                Ok(bytes) => {
+                    self.last = Some(Arc::new(bytes));
+                    self.last_index = self.next_index;
+                    self.next_index += 1;
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    // Fim do arquivo: mantém o último quadro (clipe esticado até o fim da mídia).
+                    self.ended = true;
+                    break;
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err("O FFmpeg não entregou o quadro do vídeo a tempo.".into());
+                }
+            }
+        }
+        Ok(self.last.clone())
+    }
+}
+
+impl Drop for ExportDecoder {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Abre um leitor de quadros para a exportação. `rate` é o número de quadros por segundo do
+/// arquivo de origem que a exportação vai pedir (fps do projeto ÷ velocidade do clipe).
+#[tauri::command]
+pub fn export_decoder_open(
+    state: tauri::State<'_, DecoderState>,
+    path: String,
+    max_width: u32,
+    max_height: u32,
+    rate: f64,
+) -> R<u32> {
+    if !Path::new(&path).is_file() {
+        return Err("Arquivo de vídeo não encontrado.".into());
+    }
+    tools().ok_or("FFmpeg não encontrado.")?;
+    let id = state.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+    let decoder = ExportDecoder {
+        path,
+        max_w: max_width.clamp(16, 8192),
+        max_h: max_height.clamp(16, 8192),
+        rate: if rate.is_finite() { rate.clamp(0.5, 480.0) } else { 30.0 },
+        origin: 0.0,
+        next_index: 0,
+        last_index: -1,
+        last: None,
+        ended: false,
+        child: None,
+        rx: None,
+    };
+    state
+        .decoders
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(id, Arc::new(Mutex::new(decoder)));
+    Ok(id)
+}
+
+fn decoder(state: &DecoderState, id: u32) -> R<Arc<Mutex<ExportDecoder>>> {
+    state
+        .decoders
+        .lock()
+        .map_err(|e| e.to_string())?
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| "leitor de vídeo encerrado".into())
+}
+
+/// Inicia a decodificação em `time` sem esperar (o clipe começa em breve).
+#[tauri::command]
+pub async fn export_decoder_prepare(
+    state: tauri::State<'_, DecoderState>,
+    id: u32,
+    time: f64,
+) -> R<()> {
+    let dec = decoder(&state, id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut d = dec.lock().map_err(|e| e.to_string())?;
+        if d.rx.is_none() {
+            d.start(time)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// JPEG do quadro em `time` (vazio quando o arquivo não tem quadro nesse ponto).
+#[tauri::command]
+pub async fn export_decoder_frame(
+    state: tauri::State<'_, DecoderState>,
+    id: u32,
+    time: f64,
+) -> R<tauri::ipc::Response> {
+    let dec = decoder(&state, id)?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let mut d = dec.lock().map_err(|e| e.to_string())?;
+        d.frame_at(time)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(
+        bytes.map(|b| b.as_ref().clone()).unwrap_or_default(),
+    ))
+}
+
+#[tauri::command]
+pub fn export_decoder_close(state: tauri::State<'_, DecoderState>, ids: Vec<u32>) {
+    let removed: Vec<_> = match state.decoders.lock() {
+        Ok(mut map) => ids.iter().filter_map(|id| map.remove(id)).collect(),
+        Err(_) => return,
+    };
+    drop(removed);
+}
+
+#[cfg(test)]
+mod export_decoder_tests {
+    use super::*;
+
+    fn sample() -> Option<PathBuf> {
+        let out = std::env::temp_dir().join("gcp-export-decoder-test.mp4");
+        let ok = ffmpeg_cmd()
+            .ok()?
+            .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=4"])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&out)
+            .status()
+            .ok()?
+            .success();
+        ok.then_some(out)
+    }
+
+    fn open(path: &Path, rate: f64) -> ExportDecoder {
+        ExportDecoder {
+            path: path.to_string_lossy().to_string(),
+            max_w: 320,
+            max_h: 320,
+            rate,
+            origin: 0.0,
+            next_index: 0,
+            last_index: -1,
+            last: None,
+            ended: false,
+            child: None,
+            rx: None,
+        }
+    }
+
+    #[test]
+    fn decodes_sequential_frames_seeks_and_holds_the_last_frame() {
+        let Some(path) = sample() else { return };
+        let mut d = open(&path, 30.0);
+        let mut distinct = 0;
+        let mut prev: Option<Arc<Vec<u8>>> = None;
+        for k in 0..30 {
+            let f = d.frame_at(1.0 + k as f64 / 30.0).unwrap().expect("frame");
+            assert_eq!(&f[..2], &[0xFF, 0xD8]);
+            assert_eq!(&f[f.len() - 2..], &[0xFF, 0xD9]);
+            if prev.as_ref().map_or(true, |p| !Arc::ptr_eq(p, &f)) {
+                distinct += 1;
+            }
+            prev = Some(f);
+        }
+        assert_eq!(distinct, 30);
+        // Backwards: restarts at the requested time.
+        assert!(d.frame_at(0.2).unwrap().is_some());
+        assert!((d.origin - 0.2).abs() < 1e-6);
+        // Past the end: keeps the last decoded frame.
+        assert!(d.frame_at(3.9).unwrap().is_some());
+        assert!(d.frame_at(3.99).unwrap().is_some());
+        // Half speed asks for 60 source frames per second.
+        let mut slow = open(&path, 60.0);
+        for k in 0..20 {
+            assert!(slow.frame_at(k as f64 / 60.0).unwrap().is_some());
+        }
+    }
 }

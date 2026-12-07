@@ -6,7 +6,7 @@
 
 **Editor de vídeo completo, gratuito, sem marca d'água e com aceleração de GPU — simples como iMovie, poderoso como CapCut.**
 
-[![Versão](https://img.shields.io/badge/versão-1.7.3-e11d48?style=for-the-badge)](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest)
+[![Versão](https://img.shields.io/badge/versão-1.8.0-e11d48?style=for-the-badge)](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest)
 [![Licença GNU GPL v3](https://img.shields.io/badge/licença-GNU%20GPL--3.0-0ea5e9?style=for-the-badge)](LICENSE)
 [![Linux](https://img.shields.io/badge/Linux-Arch%2FBigLinux%20%7C%20deb%20%7C%20rpm%20%7C%20tar.gz-f59e0b?style=for-the-badge)](#-download-e-instalação)
 [![Android](https://img.shields.io/badge/Android-APK%20Assinado%20(Retrato%20%26%20Paisagem)-334155?style=for-the-badge)](#-android-celulares-e-tablets)
@@ -51,6 +51,7 @@ O **GCP-Video Editor** combina a leveza intuitiva do **iMovie** (no **Modo Simpl
 | 🎙️ | **Narração ao vivo com Interfaces Externas** | Grava narração direto na pista `VO` enquanto assiste ao vídeo sincronizado, com **seleção de interfaces de áudio USB/XLR e microfones externos** (Focusrite, Behringer, M-Audio, Fifine, Shure etc.), medidor VU em dB e contagem regressiva 3-2-1 |
 | 🤖 | **Estúdio IA: Rastreamento/Remoção de Objetos + Modelos Gratuitos** | **Configuração rápida de provedores com cotas gratuitas generosas** (**Google Gemini 2.5 Flash**, **Groq**, **OpenRouter `:free`** e **Ollama Local**) além de OpenAI, Anthropic, Mistral, DeepSeek e xAI · **Detectar, Seguir (Máscara de Foco/Desfoque) e Remover Objetos quadro a quadro**, legendas automáticas, cortes, títulos, cor/áudio e descrições/capítulos para YouTube/Reels |
 | 📤 | **33 Templates de Exportação com Selos das Plataformas + Compactador** | Selos de cada rede social e serviço de streaming em cada modelo · YouTube 4K/1080p/Shorts/Live Replay, Instagram Reels/Feed/Stories, TikTok, Facebook Feed/Reels, Kwai, Pinterest, Threads, Snapchat, X, LinkedIn, **WhatsApp Compacto (≤ 16 MB)** e **HD (≤ 64 MB)**, Telegram, Discord (8 MB / 25 MB), aba **Streaming** (Twitch, Kick, Vimeo 4K, Streaming 4K H.265, Spotify Video Podcast), Cinema H.265, GIF e áudio (MP3/WAV/FLAC) · **renderização nativa com todos os clipes, textos, efeitos, transições e mixagem de áudio aplicados** |
+| ✂️ | **Exportar o Projeto Inteiro ou Só a Seleção** | Na janela de exportação escolha **Projeto inteiro** (padrão), **Seleção** ou **Entrada → Saída** · os clipes selecionados viram trechos unidos em sequência no vídeo final · **botão direito no clipe** → *Exportar este trecho* / *Exportar seleção*, e na régua ou trilha → *Exportar clipes selecionados* / *Exportar trecho entrada → saída* · no desktop o FFmpeg lê cada vídeo direto do arquivo original, em qualidade total e em sequência, para exportar muito mais rápido |
 | ⚡ | **Aceleração de GPU e Otimização Automática de GPU/RAM** | Detecção automática de encoders de hardware (**NVIDIA NVENC, Linux VAAPI, Intel QSV, AMD AMF e Apple VideoToolbox**), geração automática de **proxies 720p** para edição fluida em 4K, limite configurável de cache RAM e qualidade de prévia ajustável |
 | 🖥️ | **Prévia em Tela Cheia e no 2º Monitor** | Prévia em tela cheia (botão ou duplo clique; <kbd>F</kbd>/<kbd>F11</kbd> na janela destacada) e **prévia destacável**: 1 clique envia a imagem para o outro monitor já em tela cheia (ou janela flutuante com um só monitor) e outro clique recolhe de volta ao editor |
 | 🗂️ | **Meus Projetos** | Todos os projetos salvos automaticamente no dispositivo: abrir, duplicar, buscar e **excluir**, com as mídias recuperadas automaticamente ao reabrir e opção **Reconectar mídia** para arquivos movidos |
@@ -105,14 +106,14 @@ Baixe o instalador para o seu sistema na [página da última versão](https://gi
 
 | Prioridade | Sistema | Arquivo | Como instalar |
 |---|---|---|---|
-| **1º** | **BigLinux, Arch Linux, Manjaro, CachyOS** | [`gcp-video-editor-bin-1.7.3-1-x86_64.pkg.tar.zst`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-bin-1.7.3-1-x86_64.pkg.tar.zst) | **2 cliques** no arquivo (abre no gerenciador de pacotes do BigLinux/Pamac/Octopi) e confirme. |
-| **2º** | **Debian, Ubuntu, Linux Mint, Pop!_OS** | [`gcp-video-editor_1.7.3_amd64.deb`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor_1.7.3_amd64.deb) | Dê dois cliques e escolha **Instalar**. |
-| **3º** | **Fedora, openSUSE, RHEL** | [`gcp-video-editor-1.7.3-1.x86_64.rpm`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-1.7.3-1.x86_64.rpm) | Dê dois cliques e escolha **Instalar**. |
-| **4º** | **Qualquer distribuição Linux (Universal)** | [`gcp-video-editor-1.7.3-linux-x86_64.tar.gz`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-1.7.3-linux-x86_64.tar.gz) | Extraia e execute `./install-linux.sh` (instala app, ícones e menu "Abrir com"). |
-| **5º** | **📱 Android (Celulares e Tablets)** | [`GCP-Video-Editor-1.7.3-Android.apk`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.3-Android.apk) | APK **assinado com chave permanente** (`arm64` + `armv7` + `x86_64`). Baixe, toque e confirme **Instalar**. |
-| **6º** | **Windows 10 / 11 (x64)** | [`GCP-Video-Editor-1.7.3-Windows-x64-Setup.exe`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.3-Windows-x64-Setup.exe) | Dê dois cliques para instalar com integração ao menu "Abrir com". |
-| **7º** | **macOS Apple Silicon (M1–M4)** | [`GCP-Video-Editor-1.7.3-macOS-arm64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.3-macOS-arm64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
-| **8º** | **macOS Intel (x86_64)** | [`GCP-Video-Editor-1.7.3-macOS-x86_64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.7.3-macOS-x86_64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
+| **1º** | **BigLinux, Arch Linux, Manjaro, CachyOS** | [`gcp-video-editor-bin-1.8.0-1-x86_64.pkg.tar.zst`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-bin-1.8.0-1-x86_64.pkg.tar.zst) | **2 cliques** no arquivo (abre no gerenciador de pacotes do BigLinux/Pamac/Octopi) e confirme. |
+| **2º** | **Debian, Ubuntu, Linux Mint, Pop!_OS** | [`gcp-video-editor_1.8.0_amd64.deb`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor_1.8.0_amd64.deb) | Dê dois cliques e escolha **Instalar**. |
+| **3º** | **Fedora, openSUSE, RHEL** | [`gcp-video-editor-1.8.0-1.x86_64.rpm`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-1.8.0-1.x86_64.rpm) | Dê dois cliques e escolha **Instalar**. |
+| **4º** | **Qualquer distribuição Linux (Universal)** | [`gcp-video-editor-1.8.0-linux-x86_64.tar.gz`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/gcp-video-editor-1.8.0-linux-x86_64.tar.gz) | Extraia e execute `./install-linux.sh` (instala app, ícones e menu "Abrir com"). |
+| **5º** | **📱 Android (Celulares e Tablets)** | [`GCP-Video-Editor-1.8.0-Android.apk`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.8.0-Android.apk) | APK **assinado com chave permanente** (`arm64` + `armv7` + `x86_64`). Baixe, toque e confirme **Instalar**. |
+| **6º** | **Windows 10 / 11 (x64)** | [`GCP-Video-Editor-1.8.0-Windows-x64-Setup.exe`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.8.0-Windows-x64-Setup.exe) | Dê dois cliques para instalar com integração ao menu "Abrir com". |
+| **7º** | **macOS Apple Silicon (M1–M4)** | [`GCP-Video-Editor-1.8.0-macOS-arm64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.8.0-macOS-arm64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
+| **8º** | **macOS Intel (x86_64)** | [`GCP-Video-Editor-1.8.0-macOS-x86_64.dmg`](https://github.com/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest/download/GCP-Video-Editor-1.8.0-macOS-x86_64.dmg) | Abra o `.dmg` e arraste o **GCP-Video Editor** para **Aplicativos**. |
 
 **Android (migração única para a chave permanente 1.6.0+):** quem tinha uma versão anterior (`1.5.1` ou menor) deve exportar seus projetos, desinstalar a versão antiga e instalar a `1.6.0` uma única vez. A partir da `1.6.0`, todas as futuras atualizações são instaladas diretamente por cima dentro do aplicativo sem desinstalar. Consulte as [notas da versão 1.6.0](docs/release-notes/v1.6.0.md).
 
@@ -209,6 +210,7 @@ Qualquer vídeo, áudio, imagem ou projeto `.gcpvid` passado por linha de comand
 
 | Versão | Plataforma | Destaques |
 |---|---|---|
+| **1.8.0** (07/12/2026) | Linux · Android · Windows · macOS | **Exportação corrigida e mais rápida:** o vídeo não sai mais preto na exportação do desktop (leitura direta pelo FFmpeg, em qualidade total), exportação muito mais rápida para vídeos longos e 4K, e escolha entre **Projeto inteiro** (padrão), **Seleção** ou **Entrada → Saída**, também pelo botão direito no clipe, na trilha e na régua. [Notas da versão](docs/release-notes/v1.8.0.md) |
 | **1.7.3** (06/12/2026) | Linux · Android · Windows · macOS | Reprodução contínua entre vídeos diferentes, agulha precisa quadro a quadro com ajuste fino (Shift), zoom até o nível de quadro, prévia exibindo o quadro exato, menus de botão direito nas trilhas e na régua, e máscaras/efeitos com vários vídeos corretos na prévia e na exportação. [Notas da versão](docs/release-notes/v1.7.3.md) |
 | **1.7.2** (06/12/2026) | Linux · Android · Windows · macOS | Auto-Keyframe para conteúdos, máscaras em textos e animações da biblioteca aplicadas à máscara. [Notas da versão](docs/release-notes/v1.7.2.md) |
 | **1.7.1** (06/12/2026) | Linux · Android · Windows · macOS | Prévia seguindo a agulha no desktop, decodificador reaproveitado nos cortes e preparação de mídia em fila. [Notas da versão](docs/release-notes/v1.7.1.md) |
@@ -252,36 +254,12 @@ npx tauri dev        # Aplicativo nativo desktop
 
 O **GCP-Video Editor** é **100% gratuito, sem marca d'água e sem anúncios**. Se ele acelera suas produções, considere apoiar o desenvolvimento independente:
 
-<table>
-<tr>
-<td width="50%" valign="top">
+| PIX (Brasil) | Stripe (internacional) |
+|---|---|
+| <img src="docs/pix-qrcode.png" width="200" alt="QR Code PIX" /> | [**Contribuir via Stripe →**](https://donate.stripe.com/fZu4gzeBSfhbd7451F6Ri00) |
+| <details><summary>Código PIX copia e cola</summary><code>00020126850014br.gov.bcb.pix0136e474b71b-7491-4eac-992f-632652e5a4eb0223DEV GESTAO CULTURAL PRO5204000053039865802BR5915BRUNO ALBERTINI6006BRASIL62200516ChromeExtensions63042B27</code></details> | Qualquer valor, checkout seguro (Cartão, Apple Pay ou Google Pay). |
 
-### 🇧🇷 PIX (Brasil)
-
-Copie e cole o código PIX no aplicativo do seu banco (ou abra o botão **♥** dentro do aplicativo para escanear o **QR Code PIX**):
-
-```text
-00020126850014br.gov.bcb.pix0136e474b71b-7491-4eac-992f-632652e5a4eb0223DEV GESTAO CULTURAL PRO5204000053039865802BR5915BRUNO ALBERTINI6006BRASIL62200516ChromeExtensions63042B27
-```
-
-</td>
-<td width="50%" valign="top">
-
-### 🌍 Stripe (Internacional)
-
-Contribua com qualquer valor pelo checkout seguro do Stripe (Cartão, Apple Pay ou Google Pay):
-
-<br />
-
-**[❤️ Contribuir via Stripe](https://donate.stripe.com/fZu4gzeBSfhbd7451F6Ri00)**
-
-<br />
-
-<sub>O apoio é voluntário. Todas as funções do aplicativo estão disponíveis sem contribuição.</sub>
-
-</td>
-</tr>
-</table>
+O apoio é voluntário: todas as funções do aplicativo estão disponíveis sem contribuição. Dentro do aplicativo, o botão **♥** também mostra o QR Code PIX.
 
 ---
 

@@ -6,6 +6,7 @@ import {
   ListPlus,
   CheckSquare,
   Copy,
+  FileVideo,
   FoldHorizontal,
   Gauge,
   Group,
@@ -90,6 +91,15 @@ export const ClipContextMenu: React.FC<{ state: ClipMenuState; onClose: () => vo
       }),
     },
     { icon: <Copy size={14} />, label: t('ctx.duplicate'), onClick: run(() => store.duplicateClip(clip.id)) },
+    {
+      icon: <FileVideo size={14} />,
+      label: inSelection && selectedIds.length > 1 ? t('ctx.exportSelectionN', { n: selectedIds.length }) : t('ctx.exportClip'),
+      onClick: run(() => {
+        // Outside the selection, the clip under the pointer becomes the selection to export.
+        if (!inSelection) useEditorStore.setState({ selectedClipId: clip.id, selectedClipIds: [clip.id] });
+        useUiStore.getState().openExport('selection');
+      }),
+    },
     {
       icon: <ArrowRightToLine size={14} />,
       label: t('ctx.moveToPlayhead'),
