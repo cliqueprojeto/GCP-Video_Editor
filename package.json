@@ -1,7 +1,7 @@
 {
   "name": "gcp-video-editor",
   "private": true,
-  "version": "1.7.3",
+  "version": "1.8.0",
   "description": "GCP-Video Editor — editor de vídeo completo e premium com aceleração de GPU, IA integrada, estúdio de áudio e narração ao vivo. Linux (Arch/BigLinux, .deb, .rpm), Android, Windows e macOS.",
   "author": "Bruno Albertini | Gestão Cultural Pro",
   "license": "GPL-3.0-or-later",

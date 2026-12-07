@@ -5,6 +5,13 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.8.0] — 2026-12-07
+
+- **Exportação corrigida:** no desktop, o vídeo podia sair preto, só com efeitos, máscaras e textos. Agora cada clipe é lido pelo FFmpeg direto do arquivo original, com qualidade total. No macOS, os vídeos do protocolo local voltam a abrir na exportação.
+- **Exportação muito mais rápida no desktop:** o FFmpeg lê cada clipe em sequência, já no tamanho final, e prepara os próximos quadros enquanto o atual é montado, sem uma busca por quadro. O próximo clipe começa a ser lido antes do corte, vários quadros são compactados ao mesmo tempo e o x264/x265 usa uma predefinição mais rápida.
+- **Exportar o projeto inteiro ou só a seleção:** a janela de exportação oferece **Projeto inteiro** (padrão), **Seleção** e **Entrada → Saída**. Na seleção, os trechos dos clipes selecionados são unidos em sequência.
+- Botão direito no clipe: **Exportar este trecho** / **Exportar seleção**. Botão direito na régua ou na trilha: **Exportar clipes selecionados** e **Exportar trecho entrada → saída**.
+
 ## [1.7.3] — 2026-12-06
 
 - A reprodução segue de um vídeo para o próximo na linha do tempo, mesmo quando são arquivos diferentes. Antes, a prévia podia parar em tela preta no início do clipe seguinte e só continuava depois de pausar e dar play de novo.

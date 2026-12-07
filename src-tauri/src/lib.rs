@@ -57,6 +57,7 @@ pub fn run() {
             std::sync::atomic::AtomicBool::new(false),
         )))
         .manage(media::RenderState(Mutex::new(None)))
+        .manage(media::DecoderState::default())
         .setup(|app| {
             if let Ok(dir) = app.path().app_local_data_dir() {
                 let _ = std::fs::create_dir_all(&dir);
@@ -115,6 +116,10 @@ pub fn run() {
             media::render_finish,
             media::write_temp_media,
             media::cancel_export,
+            media::export_decoder_open,
+            media::export_decoder_prepare,
+            media::export_decoder_frame,
+            media::export_decoder_close,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao construir o GCP-Video Editor")

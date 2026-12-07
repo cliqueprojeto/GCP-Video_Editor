@@ -141,6 +141,8 @@ interface UiState {
   settingsOpen: boolean;
   settingsTab: 'general' | 'themes' | 'shortcuts' | 'hardware' | 'permissions' | 'updates' | 'about';
   exportOpen: boolean;
+  /** What the export window starts with: the whole project (default), the selected clips or In → Out. */
+  exportRange: 'all' | 'selection' | 'inout';
   aiOpen: boolean;
   voiceoverOpen: boolean;
   mobileSheetOpen: boolean;
@@ -170,6 +172,8 @@ interface UiState {
   setAssetTab: (tab: AssetTab) => void;
   setInspectorTab: (tab: InspectorTab) => void;
   openModal: (modal: 'support' | 'settings' | 'export' | 'ai' | 'voiceover', open?: boolean) => void;
+  /** Opens the export window on a given range (right click → Export selection). */
+  openExport: (range?: 'all' | 'selection' | 'inout') => void;
   setSettingsTab: (tab: UiState['settingsTab']) => void;
   setMobileSheetOpen: (open: boolean) => void;
   setMobileDrawerMode: (mode: 'assets' | 'inspector') => void;
@@ -192,6 +196,7 @@ export const useUiStore = create<UiState>((set) => ({
   settingsOpen: false,
   settingsTab: 'general',
   exportOpen: false,
+  exportRange: 'all',
   aiOpen: false,
   voiceoverOpen: false,
   mobileSheetOpen: false,
@@ -228,10 +233,11 @@ export const useUiStore = create<UiState>((set) => ({
     set(() => {
       if (modal === 'support') return { supportOpen: open };
       if (modal === 'settings') return { settingsOpen: open };
-      if (modal === 'export') return { exportOpen: open };
+      if (modal === 'export') return open ? { exportOpen: true, exportRange: 'all' as const } : { exportOpen: false };
       if (modal === 'ai') return { aiOpen: open };
       return { voiceoverOpen: open };
     }),
+  openExport: (range = 'all') => set({ exportOpen: true, exportRange: range }),
   setSettingsTab: (settingsTab) => set({ settingsTab }),
   setMobileSheetOpen: (mobileSheetOpen) => set({ mobileSheetOpen }),
   setMobileDrawerMode: (mobileDrawerMode) => set({ mobileDrawerMode }),

@@ -38,7 +38,7 @@ import {
   type QuickResolutionOption,
 } from '../lib/exportPresets';
 import { exportCanvasVideo } from '../lib/compositor';
-import { loadFrameSources, renderWithFfmpeg } from '../lib/nativeRender';
+import { loadFrameSources, normalizeSegments, renderWithFfmpeg } from '../lib/nativeRender';
 import {
   isAndroid,
   isTauri,
@@ -137,7 +137,10 @@ export const ExportModal: React.FC = () => {
       ? hardwareSettings.preferredEncoder || 'auto'
       : 'libx264',
   );
-  const [rangeMode, setRangeMode] = useState<'all' | 'inout'>('all');
+  const requestedRange = useUiStore((s) => s.exportRange);
+  const [rangeMode, setRangeMode] = useState<'all' | 'selection' | 'inout'>('all');
+  const selectedClipIds = useEditorStore((s) => s.selectedClipIds);
+  const selectedClipId = useEditorStore((s) => s.selectedClipId);
 
   const [exporting, setExporting] = useState(false);
   const [progressPct, setProgressPct] = useState(0);
@@ -169,10 +172,28 @@ export const ExportModal: React.FC = () => {
     return Math.max(1, maxEnd);
   }, [project.clips]);
 
-  const exportStartTime = rangeMode === 'inout' && hasInOut ? (project.inPoint ?? 0) : 0;
-  const exportEndTime =
-    rangeMode === 'inout' && hasInOut ? (project.outPoint ?? projectDuration) : projectDuration;
-  const exportDuration = Math.max(0.5, exportEndTime - exportStartTime);
+  // Selected clips → stretches of the timeline, joined back to back in the exported file.
+  const selectionSegments = useMemo(() => {
+    const ids = new Set(selectedClipIds.length > 0 ? selectedClipIds : selectedClipId ? [selectedClipId] : []);
+    return normalizeSegments(
+      project.clips.filter((c) => ids.has(c.id)).map((c) => ({ start: c.start, end: c.start + c.duration })),
+    );
+  }, [project.clips, selectedClipIds, selectedClipId]);
+  const hasSelection = selectionSegments.length > 0;
+  const useSelection = rangeMode === 'selection' && hasSelection;
+
+  const exportStartTime = useSelection
+    ? selectionSegments[0].start
+    : rangeMode === 'inout' && hasInOut ? (project.inPoint ?? 0) : 0;
+  const exportEndTime = useSelection
+    ? selectionSegments[selectionSegments.length - 1].end
+    : rangeMode === 'inout' && hasInOut ? (project.outPoint ?? projectDuration) : projectDuration;
+  const exportDuration = Math.max(
+    0.5,
+    useSelection
+      ? selectionSegments.reduce((sum, seg) => sum + seg.end - seg.start, 0)
+      : exportEndTime - exportStartTime,
+  );
 
   const filteredPresets = useMemo(
     () =>
@@ -187,6 +208,7 @@ export const ExportModal: React.FC = () => {
     if (!open) return;
     setExportError(null);
     setCompletedFile(null);
+    setRangeMode(requestedRange);
     setCustomPresets(loadCustomExportPresets());
     setWidth(project.width || 1920);
     setHeight(project.height || 1080);
@@ -198,6 +220,7 @@ export const ExportModal: React.FC = () => {
     );
   }, [
     open,
+    requestedRange,
     project.width,
     project.height,
     project.fps,
@@ -323,6 +346,10 @@ export const ExportModal: React.FC = () => {
       toast(t('export.noClips'), 'warn');
       return;
     }
+    if (rangeMode === 'selection' && !hasSelection) {
+      toast(t('export.noSelection'), 'warn');
+      return;
+    }
 
     setExporting(true);
     setExportError(null);
@@ -355,6 +382,7 @@ export const ExportModal: React.FC = () => {
             audioOnly,
             startTime: exportStartTime,
             endTime: exportEndTime,
+            segments: useSelection ? selectionSegments : undefined,
           },
           (info) => {
             setProgressPct(Math.round(info.progress * 100));
@@ -621,15 +649,22 @@ export const ExportModal: React.FC = () => {
               ))}
             </div>
 
-            {hasInOut && (
-              <div className="segmented">
-                <button
-                  className={rangeMode === 'all' ? 'active' : ''}
-                  disabled={exporting}
-                  onClick={() => setRangeMode('all')}
-                >
-                  {t('export.rangeAll')}
-                </button>
+            <div className="segmented" role="radiogroup" aria-label={t('export.rangeTitle')}>
+              <button
+                className={rangeMode === 'all' ? 'active' : ''}
+                disabled={exporting}
+                onClick={() => setRangeMode('all')}
+              >
+                {t('export.rangeProject')}
+              </button>
+              <button
+                className={rangeMode === 'selection' ? 'active' : ''}
+                disabled={exporting}
+                onClick={() => setRangeMode('selection')}
+              >
+                {t('export.rangeSelection')}
+              </button>
+              {hasInOut && (
                 <button
                   className={rangeMode === 'inout' ? 'active' : ''}
                   disabled={exporting}
@@ -637,6 +672,16 @@ export const ExportModal: React.FC = () => {
                 >
                   {t('export.rangeInOut')}
                 </button>
+              )}
+            </div>
+            {rangeMode === 'selection' && (
+              <div style={{ flexBasis: '100%', textAlign: 'right', fontSize: 11, color: hasSelection ? 'var(--text-dim)' : 'var(--warn, #f59e0b)' }}>
+                {hasSelection
+                  ? t('export.rangeSelectionHint', {
+                      n: selectedClipIds.length || 1,
+                      dur: `${exportDuration.toFixed(1)}s`,
+                    })
+                  : t('export.rangeSelectionEmpty')}
               </div>
             )}
           </div>
