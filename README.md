@@ -254,36 +254,12 @@ npx tauri dev        # Aplicativo nativo desktop
 
 O **GCP-Video Editor** é **100% gratuito, sem marca d'água e sem anúncios**. Se ele acelera suas produções, considere apoiar o desenvolvimento independente:
 
-<table>
-<tr>
-<td width="50%" valign="top">
+| PIX (Brasil) | Stripe (internacional) |
+|---|---|
+| <img src="docs/pix-qrcode.png" width="200" alt="QR Code PIX" /> | [**Contribuir via Stripe →**](https://donate.stripe.com/fZu4gzeBSfhbd7451F6Ri00) |
+| <details><summary>Código PIX copia e cola</summary><code>00020126850014br.gov.bcb.pix0136e474b71b-7491-4eac-992f-632652e5a4eb0223DEV GESTAO CULTURAL PRO5204000053039865802BR5915BRUNO ALBERTINI6006BRASIL62200516ChromeExtensions63042B27</code></details> | Qualquer valor, checkout seguro (Cartão, Apple Pay ou Google Pay). |
 
-### 🇧🇷 PIX (Brasil)
-
-Copie e cole o código PIX no aplicativo do seu banco (ou abra o botão **♥** dentro do aplicativo para escanear o **QR Code PIX**):
-
-```text
-00020126850014br.gov.bcb.pix0136e474b71b-7491-4eac-992f-632652e5a4eb0223DEV GESTAO CULTURAL PRO5204000053039865802BR5915BRUNO ALBERTINI6006BRASIL62200516ChromeExtensions63042B27
-```
-
-</td>
-<td width="50%" valign="top">
-
-### 🌍 Stripe (Internacional)
-
-Contribua com qualquer valor pelo checkout seguro do Stripe (Cartão, Apple Pay ou Google Pay):
-
-<br />
-
-**[❤️ Contribuir via Stripe](https://donate.stripe.com/fZu4gzeBSfhbd7451F6Ri00)**
-
-<br />
-
-<sub>O apoio é voluntário. Todas as funções do aplicativo estão disponíveis sem contribuição.</sub>
-
-</td>
-</tr>
-</table>
+O apoio é voluntário: todas as funções do aplicativo estão disponíveis sem contribuição. Dentro do aplicativo, o botão **♥** também mostra o QR Code PIX.
 
 ---
 
