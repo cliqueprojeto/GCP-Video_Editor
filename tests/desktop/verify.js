@@ -77,7 +77,9 @@ try {
   assert(state().project.clips.length === 2, 'Clipes após reabertura');
   await log('Corte, desfazer, limpeza, projeto vazio e reabertura aprovados');
   const outputPath = await (await fetch('/test-export-path')).json();
-  if (outputPath && state().hardwareDetected.ffmpegAvailable) {
+  if (outputPath) {
+    const ffmpeg = await (await import('@tauri-apps/api/core')).invoke('detect_ffmpeg');
+    assert(ffmpeg.available, 'FFmpeg indisponível para verificar a exportação');
     const { renderWithFfmpeg } = await import('../../src/lib/nativeRender');
     await renderWithFfmpeg(state().project, {
       outputPath, width: 320, height: 180, fps: 12, format: 'mp4', encoder: 'libx264',
