@@ -5,6 +5,16 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.11.0]
+
+- Novo motor de prévia nativo: um decodificador FFmpeg por vídeo, cada um em sua própria thread, entrega o quadro exato da agulha no tamanho da prévia. Arrastar com o play rodando, voltar e atravessar cortes entre arquivos diferentes não congela mais a imagem, com qualquer quantidade de clipes.
+- O primeiro quadro do próximo corte é preparado antes da passagem, e decodificadores fora de cena são liberados automaticamente.
+- Busca pausada exata, inclusive em vídeos com poucos quadros-chave.
+- Áudio do play a partir de uma cópia leve preparada em segundo plano, sincronizado ao relógio da prévia com correção contínua.
+- Cópia de edição automática em segundo plano para HEVC, ProRes, MKV com quadros-chave espaçados e formatos pesados.
+- Exportação: corrigida a duplicação do primeiro quadro (e o atraso de um quadro) em MKV e MP4 com áudio AAC.
+- Configurações › Hardware › Motor da prévia permite voltar ao motor de compatibilidade (WebView).
+
 ## [1.10.0]
 
 - Na abertura, escolha um projeto recente, abra um arquivo `.gcpvid` ou crie um projeto. Se houver alterações pendentes ao fechar, escolha **Salvar**, **Descartar alterações** ou **Cancelar**. Sessões interrompidas aparecem como recuperação.

@@ -154,11 +154,53 @@ fn reset_tool_cache() {
     }
 }
 
-fn ffmpeg_cmd() -> R<Command> {
+pub(crate) fn ffmpeg_cmd() -> R<Command> {
     let (ffmpeg, _) = tools().ok_or_else(|| {
         "FFmpeg não encontrado. Instale pelo botão em Configurações › Hardware ou pelo gerenciador de pacotes do sistema.".to_string()
     })?;
     Ok(quiet_command(ffmpeg))
+}
+
+/// Quanto o primeiro quadro de vídeo fica depois do início do arquivo, na linha do tempo que o
+/// FFmpeg usa para `-ss` (ele desconta o início do contêiner). MKV e MP4 com áudio AAC costumam
+/// começar o contêiner antes do vídeo (pré-roll do codificador): sem compensar, a busca e o filtro
+/// `fps` entregam o quadro anterior e repetem o primeiro.
+pub(crate) fn video_start_offset(path: &str) -> f64 {
+    static CACHE: Mutex<BTreeMap<String, f64>> = Mutex::new(BTreeMap::new());
+    if let Some(v) = CACHE.lock().ok().and_then(|c| c.get(path).copied()) {
+        return v;
+    }
+    let Some((_, ffprobe)) = tools() else { return 0.0 };
+    let out = quiet_command(ffprobe)
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=start_time:format=start_time", "-of", "default=nw=1"])
+        .arg(path)
+        .output();
+    let Ok(out) = out else { return 0.0 };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (mut stream, mut format) = (None, None);
+    for line in text.lines() {
+        // A ordem é stream e depois format.
+        if let Some(v) = line.strip_prefix("start_time=").and_then(|v| v.trim().parse::<f64>().ok()) {
+            if stream.is_none() { stream = Some(v) } else { format = Some(v) }
+        }
+    }
+    let offset = match (stream, format) {
+        (Some(s), Some(f)) if (s - f).is_finite() => (s - f).clamp(0.0, 10.0),
+        _ => 0.0,
+    };
+    if let Ok(mut c) = CACHE.lock() {
+        c.insert(path.to_string(), offset);
+    }
+    offset
+}
+
+/// Argumentos de busca e de filtro que fazem o quadro `j` da saída ser o quadro do tempo
+/// `origin + j / rate` do fluxo de vídeo, sem quadro repetido no começo.
+pub(crate) fn exact_frame_args(path: &str, origin: f64, rate: f64) -> (Option<String>, String) {
+    let offset = video_start_offset(path);
+    let seek = origin + offset - 0.25 / rate.max(1.0);
+    let seek = (origin > 0.0005 && seek > 0.0).then(|| format!("{seek:.6}"));
+    (seek, format!("setpts=PTS-STARTPTS,fps={rate:.6}"))
 }
 
 pub fn has_ffprobe() -> bool {
@@ -874,6 +916,103 @@ pub async fn prepare_media(
     .map_err(|e| e.to_string())?
 }
 
+/// Maior intervalo entre quadros-chave (segundos) nos primeiros 30 s do vídeo, lido dos pacotes
+/// sem decodificar. Arquivos de câmera, gravação de tela e download costumam ter GOP de vários
+/// segundos: cada salto da agulha decodifica desde o quadro-chave anterior. Esses ganham uma
+/// cópia de edição em segundo plano.
+#[tauri::command]
+pub async fn probe_keyframes(path: String) -> R<f64> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, ffprobe) = tools().ok_or("FFmpeg não encontrado.")?;
+        let out = quiet_command(ffprobe)
+            .args(["-v", "error", "-select_streams", "v:0", "-read_intervals", "%+30"])
+            .args(["-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0"])
+            .arg(&path)
+            .output()
+            .map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut keys: Vec<f64> = Vec::new();
+        let mut last = 0.0f64;
+        for line in text.lines() {
+            let mut cols = line.split(',');
+            let pts = cols.next().and_then(|v| v.parse::<f64>().ok());
+            let dts = cols.next().and_then(|v| v.parse::<f64>().ok());
+            let flags = cols.next().unwrap_or("");
+            let Some(t) = pts.or(dts) else { continue };
+            last = last.max(t);
+            if flags.contains('K') {
+                keys.push(t);
+            }
+        }
+        if keys.is_empty() {
+            return Ok(0.0);
+        }
+        keys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mut gap = keys.windows(2).map(|w| w[1] - w[0]).fold(0.0f64, f64::max);
+        // Um único quadro-chave no trecho lido: o GOP é pelo menos o resto do trecho.
+        gap = gap.max(last - keys[keys.len() - 1]);
+        Ok(gap)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Extrai a trilha de áudio de um vídeo para um arquivo só de áudio (AAC em M4A ou Opus em Ogg).
+/// A prévia toca o som por esse arquivo: buscas de áudio são instantâneas e o decodificador de
+/// vídeo da WebView não participa da reprodução. O resultado fica em cache.
+#[tauri::command]
+pub async fn prepare_audio(input_path: String, format: Option<String>) -> R<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        static AUDIO_JOB: Mutex<()> = Mutex::new(());
+        let _job = AUDIO_JOB.lock().map_err(|e| e.to_string())?;
+        let ogg = format.as_deref() == Some("ogg");
+        let ext = if ogg { "ogg" } else { "m4a" };
+        let dir = cache_dir("audio")?;
+        let stem: String = Path::new(&input_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("audio")
+            .chars()
+            .filter(|c| c.is_alphanumeric() || "-_".contains(*c))
+            .take(40)
+            .collect();
+        let out_path = dir.join(format!("{stem}_{}.{ext}", stable_key(&input_path, &format!("audio-v2-{ext}"))));
+        if out_path.is_file() && std::fs::metadata(&out_path).map(|m| m.len() > 256).unwrap_or(false) {
+            return Ok(out_path.to_string_lossy().to_string());
+        }
+        let tmp = out_path.with_extension(format!("part.{ext}"));
+        let attempts: Vec<Vec<&str>> = if ogg {
+            vec![
+                vec!["-c:a", "libvorbis", "-q:a", "6", "-ar", "48000"],
+                vec!["-c:a", "libopus", "-b:a", "160k", "-ar", "48000"],
+            ]
+        } else {
+            vec![vec!["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart"]]
+        };
+        let mut last_err = String::from("sem trilha de áudio");
+        for codec in attempts {
+            let out = ffmpeg_cmd()?
+                .args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+                .arg(&input_path)
+                .args(["-vn", "-sn", "-dn", "-map", "0:a:0", "-ac", "2"])
+                .args(&codec)
+                .args(["-f", if ogg { "ogg" } else { "mp4" }])
+                .arg(&tmp)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if out.status.success() && std::fs::metadata(&tmp).map(|m| m.len() > 256).unwrap_or(false) {
+                std::fs::rename(&tmp, &out_path).map_err(|e| e.to_string())?;
+                return Ok(out_path.to_string_lossy().to_string());
+            }
+            last_err = String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("falha").to_string();
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Err(format!("Não foi possível extrair o áudio: {last_err}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Mantido por compatibilidade com versões anteriores da interface.
 #[tauri::command]
 pub async fn generate_proxy(app: AppHandle, input_path: String, max_height: Option<u32>) -> R<String> {
@@ -1419,16 +1558,16 @@ impl ExportDecoder {
     fn start(&mut self, origin: f64) -> R<()> {
         self.stop();
         let origin = origin.max(0.0);
+        let (seek, timing) = exact_frame_args(&self.path, origin, self.rate);
         let scale = format!(
-            "fps={rate:.6},scale=w='min(iw,{w})':h='min(ih,{h})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic,format=yuvj420p",
-            rate = self.rate,
+            "{timing},scale=w='min(iw,{w})':h='min(ih,{h})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic,format=yuvj420p",
             w = self.max_w.max(16),
             h = self.max_h.max(16),
         );
         let mut cmd = ffmpeg_cmd()?;
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
-        if origin > 0.0005 {
-            cmd.args(["-ss", &format!("{origin:.6}")]);
+        if let Some(seek) = seek {
+            cmd.args(["-ss", &seek]);
         }
         cmd.args(["-i", &self.path, "-an", "-sn", "-dn", "-vf", &scale])
             .args(["-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "pipe:1"])

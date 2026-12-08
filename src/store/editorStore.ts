@@ -503,6 +503,10 @@ async function buildWaveform(asset: MediaAsset, ffmpegAvailable: boolean, sample
 }
 
 /** Container/codec the current WebView decodes natively (WebKitGTK without gst-libav cannot play H.264). */
+const audioTrackRequests = new Set<string>();
+const optimizeChecks = new Set<string>();
+let audioTrackQueue: Promise<void> = Promise.resolve();
+
 function preferredProxyContainer(): 'mp4' | 'webm' {
   if (typeof document === 'undefined') return 'mp4';
   const v = document.createElement('video');
@@ -583,6 +587,13 @@ export interface EditorState {
   duplicateLibraryProject: (id: string) => Promise<boolean>;
   updateAsset: (assetId: string, patch: Partial<MediaAsset>) => void;
   ensureWaveform: (assetId: string) => Promise<void>;
+  /** Builds the audio-only copy the native preview plays (desktop + FFmpeg, in the background). */
+  ensureAudioTrack: (assetId: string) => void;
+  /**
+   * Builds the editing copy in the background (no dialog) for videos that are slow to seek:
+   * long GOP (several seconds between keyframes) or heavy codecs (HEVC, ProRes, AV1...).
+   */
+  optimizeForEditing: (assetId: string) => void;
   /** Converts media the WebView cannot decode (HEVC, ProRes, AVI, WMV, MTS...) or 4K into a smooth proxy. */
   ensurePlayable: (
     assetId: string,
@@ -1108,6 +1119,59 @@ export const useEditorStore = create<EditorState>((set, get) => {
         prepQueue.length = 0;
         set({ mediaPrep: null });
       }
+    },
+
+    optimizeForEditing: (assetId) => {
+      const asset = get().project.assets.find((item) => item.id === assetId);
+      const input = asset?.localPath;
+      if (!asset || asset.kind !== 'video' || asset.proxyPath || asset.missing || !input) return;
+      if (!isTauri() || isAndroid() || !get().hardwareDetected.ffmpegAvailable) return;
+      if (get().settings.hardware.optimizeOnImport === 'off' || optimizeChecks.has(input)) return;
+      optimizeChecks.add(input);
+      void (async () => {
+        const heavyCodec = /hevc|h265|prores|dnx|mpeg2|mpeg4|av1|vp9|mjpeg|wmv|vc1/i.test(asset.codec ?? '');
+        let gop = 0;
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          gop = await invoke<number>('probe_keyframes', { path: input });
+        } catch {
+          return;
+        }
+        if (!heavyCodec && !(gop > 2.5)) return;
+        const current = get().project.assets.find((item) => item.id === assetId);
+        if (!current || current.proxyPath || current.localPath !== input) return;
+        await get().ensurePlayable(assetId, 'proxy');
+      })();
+    },
+
+    ensureAudioTrack: (assetId) => {
+      const asset = get().project.assets.find((item) => item.id === assetId);
+      if (!asset || asset.kind !== 'video' || !asset.hasAudio || asset.audioPath || asset.missing) return;
+      const input = asset.localPath || asset.proxyPath;
+      if (!input || !isTauri() || isAndroid() || !get().hardwareDetected.ffmpegAvailable) return;
+      if (audioTrackRequests.has(input)) return;
+      audioTrackRequests.add(input);
+      audioTrackQueue = audioTrackQueue.then(async () => {
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          // AAC wherever the WebView decodes it (it also plays H.264 files' sound); Ogg otherwise.
+          const probe = document.createElement('audio');
+          const format = probe.canPlayType('audio/mp4; codecs="mp4a.40.2"') ? 'm4a' : 'ogg';
+          const audioPath = await invoke<string>('prepare_audio', { inputPath: input, format });
+          const current = get().project.assets.find((item) => item.id === assetId);
+          if (!current || (current.localPath || current.proxyPath) !== input) return;
+          set((state) => {
+            const project = {
+              ...state.project,
+              assets: state.project.assets.map((item) => item.id === assetId ? { ...item, audioPath } : item),
+            };
+            if (state.projectDirty) persistProject(project, state.projectFilePath);
+            return { project };
+          });
+        } catch {
+          // The preview keeps playing the sound from the video file itself.
+        }
+      });
     },
 
     ensureWaveform: (assetId) => {

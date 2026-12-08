@@ -38,6 +38,9 @@ function tracePlayback() {
 
 try {
   state().setLang('pt', true);
+  // The checks below read the WebView <video> readers: they cover the compatibility engine.
+  // The native frame server (FFmpeg per source) is checked in its own section further down.
+  state().updateHardwareSettings({ previewEngine: 'webview' });
   const platform = await getPlatformInfo();
   const path = await (await fetch('/test-media-path')).json();
   await until(() => document.querySelector('.stage-canvas-wrap canvas'), 'Editor não abriu');
@@ -130,7 +133,7 @@ try {
     await log('Exportação da seleção: trechos unidos em ' + probe.duration.toFixed(2) + ' s');
   }
   state().newProject();
-  state().updateHardwareSettings({ autoTune: false, proxyResolution: 720, optimizeOnImport: 'auto' });
+  state().updateHardwareSettings({ autoTune: false, proxyResolution: 720, optimizeOnImport: 'auto', previewEngine: 'webview' });
   const scrubPath = await (await fetch('/test-scrub-path')).json();
   await state().importLocalPaths([scrubPath], true);
   state().setPlayhead(0.2);
@@ -265,6 +268,56 @@ try {
     frameSources.dispose();
   }
   await log('Máscara, efeito e transição sobre vários vídeos: corte em ' + layeredMs + ' ms; exportação com um leitor por camada');
+  // Native preview engine: one FFmpeg decoder per source in its own thread serves exact frames.
+  // Known colors across a cut between two files, while paused, while dragging and while playing.
+  if (state().hardwareDetected.ffmpegAvailable && platform.os !== 'android') {
+    state().newProject();
+    state().updateHardwareSettings({ previewEngine: 'native', optimizeOnImport: 'off' });
+    await state().importLocalPaths([scrubPath, path], true);
+    const [scrubClip, otherClip] = state().project.clips;
+    const preview = () => window.__gcpPreview;
+    const stage = () => document.querySelector('.stage-canvas-wrap canvas');
+    const center = () => { const i = (9 * 32 + 16) * 3; return pixels(stage()).slice(i, i + 3); };
+    const shows = (color) => {
+      const rgb = center();
+      if (color === 'black') return Math.max(...rgb) < 25;
+      if (color === 'white') return Math.min(...rgb) > 215;
+      const channel = ['red', 'green', 'blue'].indexOf(color);
+      return rgb[channel] > 80 && rgb.every((value, i) => i === channel || rgb[channel] - value > 65);
+    };
+    state().setPlayhead(0.2);
+    await until(() => preview()?.mode === 'native' && shows('red'), () => 'Motor nativo: quadro vermelho ' + center() + ' modo ' + preview()?.mode);
+    state().setPlayhead(0.73342);
+    assert(state().splitAtPlayhead(scrubClip.id), 'Corte no motor nativo');
+    const nativeSeeks = [];
+    for (const [time, color] of [[0.75, 'green'], [1.65, 'blue'], [0.42, 'red'], [2.5, 'white'], [1.12, 'black'], [0.55, 'green']]) {
+      const started = performance.now();
+      state().setPlayhead(time);
+      await until(() => shows(color), () => 'Motor nativo: quadro incorreto em ' + time + ': ' + center());
+      nativeSeeks.push(Math.round(performance.now() - started));
+    }
+    for (const time of [2.7, 1.8, 0.26, 1.35, 0.62]) {
+      state().setPlayhead(time);
+      await wait(18);
+    }
+    await until(() => shows('green'), 'Motor nativo: o último ponto do arraste não foi exibido');
+    assert(Object.keys(state().transcodingAssets).length === 0, 'Motor nativo disparou conversão durante o arraste');
+    const secondStart = state().project.clips.find(c => c.assetId === otherClip.assetId).start;
+    state().setPlayhead(Math.max(0, secondStart - 0.6));
+    await wait(300);
+    const presentedBefore = preview().presented;
+    const crossStart = performance.now();
+    state().setPlaying(true);
+    await until(() => state().playhead > secondStart + 0.8, () => 'Motor nativo parou no corte em ' + state().playhead.toFixed(3));
+    const crossMs = Math.round(performance.now() - crossStart);
+    const presented = preview().presented - presentedBefore;
+    state().setPlaying(false);
+    assert(!shows('red') && Math.max(...center()) > 30, 'Motor nativo não mostrou o segundo arquivo: ' + center());
+    assert(presented > 15, 'Motor nativo apresentou poucos quadros: ' + presented);
+    assert(crossMs < 3500, 'Motor nativo demorou ' + crossMs + ' ms para atravessar o corte');
+    await log('Motor nativo: quadros exatos em ' + nativeSeeks.join(', ') + ' ms; corte entre arquivos em ' + crossMs + ' ms com ' + presented + ' quadros');
+    state().updateHardwareSettings({ previewEngine: 'webview' });
+  }
   const { renderFrame } = await import('../../src/lib/compositor');
   const { DEFAULT_MOTION } = await import('../../src/lib/motion');
   const frame = document.createElement('canvas');

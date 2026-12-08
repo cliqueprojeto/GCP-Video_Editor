@@ -368,6 +368,7 @@ export interface MediaAsset {
   src: string;         // objectURL or convertFileSrc URL
   localPath?: string;  // original disk path for FFmpeg export
   proxyPath?: string;  // 720p proxy path for smooth 4K editing
+  audioPath?: string;  // audio-only copy played by the native preview engine
   duration: number;
   width: number;
   height: number;
@@ -559,6 +560,11 @@ export interface HardwareSettings {
    * the original file.
    */
   optimizeOnImport?: 'auto' | 'always' | 'off';
+  /**
+   * Desktop preview engine. `native`: each video is decoded by FFmpeg in its own native thread
+   * and the preview shows exactly the frame of the needle. `webview`: the WebView's <video>.
+   */
+  previewEngine?: 'native' | 'webview';
 }
 
 export interface PermissionSettings {

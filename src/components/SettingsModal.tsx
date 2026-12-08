@@ -934,6 +934,23 @@ export const SettingsModal: React.FC = () => {
                     </select>
                   </div>
 
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <span style={{ fontSize: 12.5 }} title={t('settings.previewEngineHint')}>
+                      {t('settings.previewEngine')}
+                    </span>
+                    <select
+                      className="select"
+                      style={{ width: 'auto', minWidth: 170 }}
+                      value={settings.hardware.previewEngine ?? 'native'}
+                      onChange={(e) =>
+                        updateHardwareSettings({ previewEngine: e.target.value as 'native' | 'webview' })
+                      }
+                    >
+                      <option value="native">{t('settings.previewEngineNative')}</option>
+                      <option value="webview">{t('settings.previewEngineWebview')}</option>
+                    </select>
+                  </div>
+
                   <label
                     style={{
                       display: 'flex',

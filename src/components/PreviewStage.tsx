@@ -115,6 +115,8 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
     selectedClipId,
     activeStrokeRef,
     onUndecodable: (assetId) => void ensurePlayable(assetId, 'compat'),
+    onNeedAudio: (assetId) => useEditorStore.getState().ensureAudioTrack(assetId),
+    onNeedOptimize: (assetId) => useEditorStore.getState().optimizeForEditing(assetId),
   });
 
   // ------------------------------------------- detached preview (2nd monitor)
