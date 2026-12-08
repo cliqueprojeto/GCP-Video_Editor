@@ -318,6 +318,33 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
     let nativeBusy = false;
     const mobile = isAndroid();
     const nativeFrames = new Map<string, number>();
+    const pausedRetry = new WeakMap<HTMLMediaElement, number>();
+    const recentFrames = new Map<string, HTMLCanvasElement>();
+    let lastFrameStoredAt = -Infinity;
+    const frameKey = (reader: HTMLVideoElement, target: number) =>
+      `${reader.getAttribute('data-src')}
+${target.toFixed(6)}`;
+    const rememberFrame = (reader: HTMLVideoElement, target: number, now: number) => {
+      const key = frameKey(reader, target);
+      if (recentFrames.has(key) || now - lastFrameStoredAt < 64) return;
+      const copy = document.createElement('canvas');
+      const scale = Math.min(1, 640 / Math.max(reader.videoWidth, reader.videoHeight));
+      copy.width = Math.max(1, Math.round(reader.videoWidth * scale));
+      copy.height = Math.max(1, Math.round(reader.videoHeight * scale));
+      const context = copy.getContext('2d');
+      if (!context) return;
+      try {
+        context.drawImage(reader, 0, 0, copy.width, copy.height);
+        if (recentFrames.size === 8) {
+          const oldest = recentFrames.keys().next().value;
+          if (oldest !== undefined) recentFrames.delete(oldest);
+        }
+        recentFrames.set(key, copy);
+        lastFrameStoredAt = now;
+      } catch {
+        // The decoder can still present this frame directly on the next paint.
+      }
+    };
     const paintedSeek = new WeakMap<HTMLVideoElement, number>();
     const failedSources = new Set<string>();
     let lastMoveAt = 0;
@@ -618,11 +645,17 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
             }
           }
         } else {
-          // Paused: ONLY seek when the playhead target actually moved!
-          // Touching sliders, colors, masks, or clicking clips never re-seeks the video.
+          // Reuse the paused frame for inspector updates. A decoder that completed a seek
+          // outside the requested frame gets one retry before the native frame fallback.
+          if (!el.paused) el.pause();
           const prevTarget = lastSeekTargetRef.current.get(clipId);
           const targetChanged = prevTarget === undefined || Math.abs(prevTarget - target) > (mobile ? 0.005 : 0.0005);
           const pausedTolerance = mobile ? 0.5 / fps : 0.001;
+          if (targetChanged) pausedRetry.delete(el);
+          const shouldRetry = !mobile && prevTarget !== undefined && !targetChanged &&
+            pausedRetry.get(el) !== prevTarget && !el.error &&
+            now - (lastSeekAtRef.current.get(clipId) ?? 0) > 120 &&
+            !landedOn(el, target, prevTarget, fps);
           // Present a completed seek before requesting the newest position during a
           // continuous drag. Otherwise every completed seek can be replaced before
           // it reaches the canvas. Compose at its own time so effects match the frame.
@@ -634,13 +667,14 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
             paintedSeek.set(el, prevTarget);
             frameTime = clip.start + (prevTarget - clip.trimStart) / (clip.speed || 1);
           } else if (
-            targetChanged &&
+            (targetChanged || shouldRetry) &&
             !el.seeking &&
             el.readyState >= 1 &&
             Math.abs(el.currentTime - target) > pausedTolerance
           ) {
             try {
               if (el instanceof HTMLVideoElement) presentedFrames.current.delete(el);
+              if (shouldRetry) pausedRetry.set(el, target);
               el.currentTime = target;
               lastSeekTargetRef.current.set(clipId, target);
               lastSeekAtRef.current.set(clipId, now);
@@ -723,7 +757,9 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         // Detect stalled / undecodable video tracks (no `error` event fired) and trigger compat transcoder.
         if (el instanceof HTMLVideoElement) {
           const undecodableNow = el.readyState < 2 || el.videoWidth === 0 || (!mobile && el.seeking);
-          if (undecodableNow) {
+          const offTarget = !mobile && !isPlaying &&
+            !landedOn(el, target, lastSeekTargetRef.current.get(clipId), fps);
+          if (undecodableNow || offTarget) {
             const first = waitingSinceRef.current.get(clipId) ?? now;
             waitingSinceRef.current.set(clipId, first);
             const asset = entry.clip.assetId ? assets.get(entry.clip.assetId) : undefined;
@@ -796,6 +832,10 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           if (ready && (isPlaying ||
               landedOn(el, target, lastSeekTargetRef.current.get(clipId), useEditorStore.getState().project.fps || 30))) {
             out.set(clipId, el);
+            if (!isPlaying && active.size === 1) rememberFrame(el, target, now);
+          } else if (!isPlaying && recentFrames.has(frameKey(el, target))) {
+            out.set(clipId, recentFrames.get(frameKey(el, target))!);
+            needsRetry = true;
           } else if (isPlaying && clipId === primaryId && prewarmedRef.current.has(clipId) &&
               t - entry.clip.start <= 3 / (useEditorStore.getState().project.fps || 30) &&
               holdGoodRef.current.has(clipId)) {
@@ -1170,6 +1210,10 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
             st.setPlaying(false);
             isPlaying = false;
           }
+        }
+        if (wasPlaying && !isPlaying) {
+          lastSeekTargetRef.current.clear();
+          lastSeekAtRef.current.clear();
         }
         frameCounter++;
         handOverContinuations(t);

@@ -132,6 +132,16 @@ class MainActivity : TauriActivity() {
     handleIncomingIntent(intent)
   }
 
+  @Deprecated("Handled by the editor so an unsaved project can be saved before leaving.")
+  override fun onBackPressed() {
+    val editor = webView
+    if (editor == null) {
+      super.onBackPressed()
+    } else {
+      editor.evaluateJavascript("window.dispatchEvent(new Event('gcp-editor-close-requested'))", null)
+    }
+  }
+
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
@@ -193,6 +203,11 @@ class MainActivity : TauriActivity() {
     }
 
     webView.addJavascriptInterface(object {
+      @JavascriptInterface
+      fun exitEditor() {
+        runOnUiThread { finish() }
+      }
+
       @JavascriptInterface
       fun setLightBars(light: Boolean) {
         runOnUiThread {
@@ -844,14 +859,14 @@ class MainActivity : TauriActivity() {
     return try {
       val mime = rawMime.substringBefore(';').trim().ifEmpty { "video/mp4" }
       val isAudio = mime.startsWith("audio/")
-      val isImage = mime.startsWith("image/")
-      val isVideo = !isAudio && !isImage
+      val isVideo = mime.startsWith("video/")
       val defaultExt = when {
         mime.contains("webm") -> "webm"
         mime.contains("mp4") -> "mp4"
         mime.contains("mpeg") || mime.contains("mp3") -> "mp3"
         mime.contains("wav") -> "wav"
         mime.contains("gif") -> "gif"
+        mime == "application/json" -> "gcpvid"
         else -> if (isAudio) "mp3" else "mp4"
       }
       val safeName = sanitizeExportName(fileName, defaultExt)

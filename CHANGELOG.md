@@ -7,6 +7,8 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ## [1.10.0]
 
+- Na abertura, escolha um projeto recente, abra um arquivo `.gcpvid` ou crie um projeto. Se houver alterações pendentes ao fechar, escolha **Salvar**, **Descartar alterações** ou **Cancelar**. Sessões interrompidas aparecem como recuperação.
+
 - A prévia avança pelos cortes enquanto prepara o próximo arquivo. O transporte percorre o projeto inteiro e usa os pontos de entrada e saída para delimitar exportações.
 - A agulha interpola entre quadros durante a reprodução e retoma o play depois de um arraste preciso.
 - O botão direito oferece etiquetas de cor para distinguir clipes e abre os ajustes de cor da imagem.

@@ -3272,3 +3272,26 @@ textarea::placeholder {
   opacity: 0.62;
   pointer-events: none;
 }
+
+.project-save-dialog {
+  width: min(440px, calc(100% - 32px));
+  padding: 0;
+  margin: auto;
+  color: var(--text);
+}
+
+.project-save-dialog::backdrop {
+  background: rgba(5, 7, 15, 0.72);
+}
+
+.project-save-dialog .modal-content p {
+  margin: 0;
+}
+
+.project-save-dialog .modal-footer {
+  flex-wrap: wrap;
+}
+
+.project-recovery-row {
+  margin-bottom: 12px;
+}

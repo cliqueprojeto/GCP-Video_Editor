@@ -10,9 +10,15 @@
 import type { ProjectData } from '../types/editor';
 
 const DB_NAME = 'gcp-video-editor';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const MEDIA_STORE = 'media';
 const PROJECT_STORE = 'projects';
+const RECOVERY_STORE = 'recovery';
+
+export interface ProjectRecovery {
+  project: ProjectData;
+  filePath: string | null;
+}
 
 export interface StoredMedia {
   id: string;
@@ -38,6 +44,7 @@ interface StoredProject {
   updatedAt: number;
   project: ProjectData;
   summary: ProjectSummary;
+  filePath?: string | null;
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -55,6 +62,9 @@ function openDb(): Promise<IDBDatabase> {
       const db = req.result;
       if (!db.objectStoreNames.contains(MEDIA_STORE)) {
         db.createObjectStore(MEDIA_STORE, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(RECOVERY_STORE)) {
+        db.createObjectStore(RECOVERY_STORE);
       }
       if (!db.objectStoreNames.contains(PROJECT_STORE)) {
         const store = db.createObjectStore(PROJECT_STORE, { keyPath: 'id' });
@@ -92,6 +102,19 @@ function run<T>(
         tx.onabort = () => reject(tx.error ?? new Error('Transação IndexedDB abortada'));
       }),
   );
+}
+
+export async function saveProjectRecovery(recovery: ProjectRecovery): Promise<void> {
+  await run(RECOVERY_STORE, 'readwrite', (store) => store.put(recovery, recovery.project.id));
+}
+
+export async function loadProjectRecovery(): Promise<ProjectRecovery | null> {
+  const drafts = await run<ProjectRecovery[]>(RECOVERY_STORE, 'readonly', (store) => store.getAll());
+  return drafts?.sort((a, b) => b.project.updatedAt - a.project.updatedAt)[0] ?? null;
+}
+
+export async function clearProjectRecovery(projectId: string): Promise<void> {
+  await run(RECOVERY_STORE, 'readwrite', (store) => store.delete(projectId));
 }
 
 /* ------------------------------------------------------------------ media */
@@ -157,13 +180,14 @@ export function summarizeProject(project: ProjectData): ProjectSummary {
   };
 }
 
-export async function saveProjectToLibrary(project: ProjectData): Promise<boolean> {
+export async function saveProjectToLibrary(project: ProjectData, filePath?: string | null): Promise<boolean> {
   try {
     const rec: StoredProject = {
       id: project.id,
       updatedAt: project.updatedAt || Date.now(),
       project,
       summary: summarizeProject(project),
+      filePath,
     };
     await run(PROJECT_STORE, 'readwrite', (s) => s.put(rec));
     return true;
@@ -172,13 +196,17 @@ export async function saveProjectToLibrary(project: ProjectData): Promise<boolea
   }
 }
 
-export async function loadProjectFromLibrary(id: string): Promise<ProjectData | null> {
+export async function loadProjectEntry(id: string): Promise<ProjectRecovery | null> {
   try {
-    const rec = await run<StoredProject>(PROJECT_STORE, 'readonly', (s) => s.get(id));
-    return rec?.project ?? null;
+    const record = await run<StoredProject>(PROJECT_STORE, 'readonly', (s) => s.get(id));
+    return record ? { project: record.project, filePath: record.filePath ?? null } : null;
   } catch {
     return null;
   }
+}
+
+export async function loadProjectFromLibrary(id: string): Promise<ProjectData | null> {
+  return (await loadProjectEntry(id))?.project ?? null;
 }
 
 export async function listLibraryProjects(): Promise<ProjectSummary[]> {
@@ -204,6 +232,10 @@ export async function deleteLibraryProject(id: string): Promise<boolean> {
       for (const rec of all) {
         if (rec.id === id) continue;
         for (const a of rec.project.assets) stillUsed.add(a.id);
+      }
+      const drafts = await run<ProjectRecovery[]>(RECOVERY_STORE, 'readonly', (store) => store.getAll());
+      for (const draft of drafts ?? []) {
+        for (const asset of draft.project.assets) stillUsed.add(asset.id);
       }
       const orphaned = target.project.assets.map((a) => a.id).filter((aid) => !stillUsed.has(aid));
       await deleteMediaBlobs(orphaned);

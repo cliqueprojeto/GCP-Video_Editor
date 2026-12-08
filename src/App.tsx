@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Topbar } from './components/Topbar';
 import { AssetPanel } from './components/AssetPanel';
 import { PreviewStage } from './components/PreviewStage';
@@ -10,7 +10,7 @@ import { SupportModal } from './components/SupportModal';
 import { MediaPrepOverlay } from './components/MediaPrepOverlay';
 import { SettingsModal } from './components/SettingsModal';
 import { ExportModal } from './components/ExportModal';
-import { ProjectsModal } from './components/ProjectsModal';
+import { ProjectsModal, type RequestProjectAction, type ProjectAction } from './components/ProjectsModal';
 import { AiStudioModal } from './components/AiStudioModal';
 import { VoiceoverModal } from './components/VoiceoverModal';
 import { PermissionsModal } from './components/PermissionsModal';
@@ -18,7 +18,7 @@ import { UpdateBanner } from './components/UpdateBanner';
 import { useEditorStore } from './store/editorStore';
 import { useUiStore, toast, clampLayoutForViewport, type PanelLayout } from './store/uiStore';
 import { matchShortcut } from './lib/shortcuts';
-import { isAndroid, isTauri, takeLaunchFiles, type PickedMediaFile } from './lib/platform';
+import { getGcpNative, isAndroid, isTauri, takeLaunchFiles, type PickedMediaFile } from './lib/platform';
 import { setElementFullscreen } from './lib/previewSync';
 import { checkForUpdates } from './lib/updater';
 import { useT } from './i18n';
@@ -68,23 +68,100 @@ export const App: React.FC = () => {
   const toasts = useUiStore((s) => s.toasts);
   const setUpdateState = useUiStore((s) => s.setUpdateState);
 
+  const [savePrompt, setSavePrompt] = useState(false);
+  const [savingFromPrompt, setSavingFromPrompt] = useState(false);
+  const [promptError, setPromptError] = useState('');
+  const projectAction = useRef<ProjectAction | null>(null);
+  const deciding = useRef(false);
+  const launched = useRef(false);
+  const saveDialog = useRef<HTMLDialogElement>(null);
+
+  const requestProjectAction: RequestProjectAction = useCallback((action) => {
+    if (projectAction.current || deciding.current) return;
+    if (useEditorStore.getState().projectDirty) {
+      useEditorStore.getState().setPlaying(false);
+      projectAction.current = action;
+      setPromptError('');
+      setSavePrompt(true);
+    } else {
+      void Promise.resolve().then(action).catch(() => toast(t('toast.projectActionFailed'), 'error'));
+    }
+  }, [t]);
+
+  const finishProjectAction = async (choice: 'save' | 'discard' | 'cancel') => {
+    const action = projectAction.current;
+    if (!action || deciding.current) return;
+    if (choice === 'cancel') {
+      projectAction.current = null;
+      setSavePrompt(false);
+      return;
+    }
+    deciding.current = true;
+    setSavingFromPrompt(true);
+    setPromptError('');
+    const before = useEditorStore.getState();
+    try {
+      if (choice === 'save' && (!(await before.saveProjectFile()) || useEditorStore.getState().projectDirty)) return;
+      const completed = await action();
+      if (completed === false) return;
+      if (choice === 'discard' && useEditorStore.getState().project.id !== before.project.id) {
+        await before.dismissProjectRecovery(before.project.id);
+      }
+      projectAction.current = null;
+      setSavePrompt(false);
+    } catch {
+      setPromptError(t(choice === 'save' ? 'toast.projectSaveFailed' : 'toast.projectActionFailed'));
+    } finally {
+      deciding.current = false;
+      setSavingFromPrompt(false);
+    }
+  };
+
+  useEffect(() => {
+    if (savePrompt && !saveDialog.current?.open) saveDialog.current?.showModal();
+  }, [savePrompt]);
+
+  const closeProject = () => requestProjectAction(() => {
+    useEditorStore.getState().newProject();
+    useUiStore.getState().setProjectsOpen(true);
+  });
+
+  useEffect(() => {
+    if (!isTauri()) {
+      const onUnload = (event: BeforeUnloadEvent) => {
+        if (!useEditorStore.getState().projectDirty) return;
+        event.preventDefault();
+        event.returnValue = '';
+      };
+      window.addEventListener('beforeunload', onUnload);
+      return () => window.removeEventListener('beforeunload', onUnload);
+    }
+    const exit = () => requestProjectAction(async () => {
+      const state = useEditorStore.getState();
+      if (state.projectDirty) await state.dismissProjectRecovery();
+      const native = getGcpNative();
+      if (native?.exitEditor) native.exitEditor();
+      else {
+        const { invoke } = await import('@tauri-apps/api/core');
+        await invoke('exit_editor');
+      }
+    });
+    if (isAndroid()) {
+      window.addEventListener('gcp-editor-close-requested', exit);
+      return () => window.removeEventListener('gcp-editor-close-requested', exit);
+    }
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void import('@tauri-apps/api/event')
+      .then(({ listen }) => listen('editor-close-requested', exit))
+      .then((off) => { if (disposed) off(); else unlisten = off; })
+      .catch(() => {});
+    return () => { disposed = true; unlisten?.(); };
+  }, [requestProjectAction]);
+
   // Initialize theme, language, hardware detection, "Open With" launch files, Tauri Drag-Drop, and update check
   useEffect(() => {
     initApp();
-
-    // Restores the last project (IndexedDB) and rebuilds media URLs that died with the previous session.
-    void useEditorStore
-      .getState()
-      .restoreLastSession()
-      .then(() => {
-        const missing = useEditorStore.getState().project.assets.filter((a) => a.missing);
-        if (missing.length > 0) {
-          toast(
-            `${missing.length} mídia(s) não encontrada(s). Use "Reconectar" na aba Mídia para apontar o arquivo.`,
-            'warn',
-          );
-        }
-      });
 
     // Hardware detection with automatic GPU/RAM tuning, then 4K/incompatible media check.
     void useEditorStore
@@ -99,13 +176,19 @@ export const App: React.FC = () => {
         }
       });
 
-    // Handle files opened via File Explorer "Abrir com", GCP-Capture-Studio-Desktop, or Android Intent
-    void takeLaunchFiles().then(async (paths) => {
-      if (paths.length > 0) {
-        const count = await importLocalPaths(paths, true);
-        if (count > 0) toast(t('toast.filesImported', { count }), 'ok');
-      }
-    });
+    // When launched with media, open the editor directly. Otherwise show saved projects.
+    if (!launched.current) {
+      launched.current = true;
+      void Promise.all([takeLaunchFiles(), useEditorStore.getState().checkProjectRecovery()])
+        .then(async ([paths]) => {
+          if (paths.length > 0) {
+            const count = await importLocalPaths(paths, true);
+            if (count > 0) toast(t('toast.filesImported', { count }), 'ok');
+          } else {
+            useUiStore.getState().setProjectsOpen(true);
+          }
+        }).catch(() => { useUiStore.getState().setProjectsOpen(true); });
+    }
 
     window.__gcpOpenFiles = (paths: string[]) => {
       if (Array.isArray(paths) && paths.length > 0) {
@@ -266,6 +349,7 @@ export const App: React.FC = () => {
   // Global Customizable Keyboard Shortcuts + Guaranteed Escape Fullscreen Exit
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (saveDialog.current?.open) return;
       const ui = useUiStore.getState();
 
       // Priority 1: Escape ALWAYS exits fullscreen (DOM, preview fullscreen, OR native OS window fullscreen!)
@@ -441,9 +525,9 @@ export const App: React.FC = () => {
           ui.openModal('ai', true);
           break;
         case 'saveProject':
-          void state.saveProjectFile().then((ok) => {
-            if (ok) toast(t('toast.projectSaved'), 'ok');
-          });
+          void state.saveProjectFile()
+            .then((ok) => { if (ok) toast(t('toast.projectSaved'), 'ok'); })
+            .catch(() => toast(t('toast.projectSaveFailed'), 'error'));
           break;
         case 'setInPoint':
           state.setInPoint(state.playhead);
@@ -540,7 +624,7 @@ export const App: React.FC = () => {
       onDragLeave={handleShellDragLeave}
       onDrop={handleShellDrop}
     >
-      <Topbar />
+      <Topbar requestProjectAction={requestProjectAction} closeProject={closeProject} />
       <UpdateBanner />
 
       {isMobile ? (
@@ -606,7 +690,22 @@ export const App: React.FC = () => {
       <MediaPrepOverlay />
       <SettingsModal />
       <ExportModal />
-      <ProjectsModal />
+      <ProjectsModal requestProjectAction={requestProjectAction} />
+      {savePrompt && (
+        <dialog ref={saveDialog} className="modal-card project-save-dialog" aria-labelledby="project-save-title"
+          onCancel={(event) => { event.preventDefault(); void finishProjectAction('cancel'); }}>
+          <div id="project-save-title" className="modal-header"><strong>{t('projects.savePrompt')}</strong></div>
+          <div className="modal-content">
+            <p>{t('projects.savePromptDetail', { name: useEditorStore.getState().project.name })}</p>
+            {promptError && <p role="alert">{promptError}</p>}
+          </div>
+          <div className="modal-footer">
+            <button className="btn" disabled={savingFromPrompt} onClick={() => void finishProjectAction('cancel')}>{t('common.cancel')}</button>
+            <button className="btn danger" disabled={savingFromPrompt} onClick={() => void finishProjectAction('discard')}>{t('projects.discardChanges')}</button>
+            <button className="btn primary" autoFocus disabled={savingFromPrompt} onClick={() => void finishProjectAction('save')}>{t('common.save')}</button>
+          </div>
+        </dialog>
+      )}
       <AiStudioModal />
       <VoiceoverModal />
       <PermissionsModal />
