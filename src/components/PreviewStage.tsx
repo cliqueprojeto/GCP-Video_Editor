@@ -59,6 +59,7 @@ function PreviewTimecode({ fps, duration }: { fps: number; duration: number }) {
 export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { t } = useT();
   const project = useEditorStore((s) => s.project);
+  const previewQuality = useEditorStore((s) => s.settings.hardware.previewQuality);
   const editTime = useEditorStore((s) => s.playing ? null : s.playhead);
   const playing = useEditorStore((s) => s.playing);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
@@ -439,7 +440,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
             <select
               className="select"
               style={{ width: 'auto', padding: '3px 7px', fontSize: 11 }}
-              value={useEditorStore((s) => s.settings.hardware.previewQuality)}
+              value={previewQuality}
               onChange={(e) =>
                 useEditorStore.getState().updateHardwareSettings({
                   previewQuality: e.target.value as 'quarter' | 'half' | 'full',

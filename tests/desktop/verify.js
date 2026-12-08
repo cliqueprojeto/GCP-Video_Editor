@@ -39,6 +39,18 @@ try {
   const platform = await getPlatformInfo();
   const path = await (await fetch('/test-media-path')).json();
   await until(() => document.querySelector('.stage-canvas-wrap canvas'), 'Editor não abriu');
+  const originalCanvas = document.querySelector('.stage-canvas-wrap canvas');
+  document.querySelector('button[title="Tela cheia (Esc para sair)"]').click();
+  await until(() => document.querySelector('.preview-stage.preview-fullscreen .preview-fs-btn'), 'Entrada em tela cheia');
+  assert(document.querySelector('.stage-canvas-wrap canvas') === originalCanvas, 'Tela cheia recriou a prévia');
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+  await until(() => !document.querySelector('.preview-stage.preview-fullscreen'), 'Esc não encerrou a tela cheia');
+  document.querySelector('button[title="Tela cheia (Esc para sair)"]').click();
+  await until(() => document.querySelector('.preview-fs-btn'), 'Segunda entrada em tela cheia');
+  document.querySelector('.preview-fs-btn').click();
+  await until(() => !document.querySelector('.preview-stage.preview-fullscreen'), 'Botão não encerrou a tela cheia');
+  assert(document.querySelector('.stage-canvas-wrap canvas') === originalCanvas, 'Saída de tela cheia recriou a prévia');
+  await log('Tela cheia, Esc e botão de saída aprovados');
   state().newProject();
   state().setPlayhead(25);
   await state().importLocalPaths([path, path], true);

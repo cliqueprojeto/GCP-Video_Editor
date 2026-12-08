@@ -2637,20 +2637,33 @@ function drawShapeOverlay(
   if (shape.shape === 'blur-censor') {
     const bw = Math.max(8, Math.round(sw * sc));
     const bh = Math.max(8, Math.round(sh * sc));
-    const bx = Math.round(cx - bw / 2);
-    const by = Math.round(cy - bh / 2);
     const pixelFactor = Math.max(6, Math.round(Math.min(bw, bh) / 10));
     const tw = Math.max(4, Math.floor(bw / pixelFactor));
     const th = Math.max(4, Math.floor(bh / pixelFactor));
     const tiny = getScratchCanvas('censor-tiny', tw, th);
     if (tiny && ctx.canvas) {
-      tiny.ctx.drawImage(backdrop, bx, by, bw, bh, 0, 0, tw, th);
+      const angle = rotation * Math.PI / 180;
+      const signX = clip.transform.flipH ? -1 : 1;
+      const signY = clip.transform.flipV ? -1 : 1;
+      // Sample the background in the same rotated coordinates used for the censor.
+      tiny.ctx.save();
+      tiny.ctx.translate(tw / 2, th / 2);
+      tiny.ctx.scale(signX * tw / bw, signY * th / bh);
+      tiny.ctx.rotate(-angle);
+      tiny.ctx.translate(-cx, -cy);
+      tiny.ctx.drawImage(backdrop, 0, 0);
+      tiny.ctx.restore();
+
       ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(angle);
+      ctx.scale(signX, signY);
       ctx.globalAlpha = clamp((clip.transform.opacity ?? 1) * (shape.opacity ?? 1) * alpha, 0, 1);
-      traceRoundedRectPath(ctx, bx, by, bw, bh, 8 * scaleFactor);
+      ctx.globalCompositeOperation = clip.transform.blendMode || 'source-over';
+      traceRoundedRectPath(ctx, -bw / 2, -bh / 2, bw, bh, 8 * scaleFactor);
       ctx.clip();
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(tiny.canvas, 0, 0, tw, th, bx, by, bw, bh);
+      ctx.drawImage(tiny.canvas, -bw / 2, -bh / 2, bw, bh);
       ctx.restore();
     }
     return;
