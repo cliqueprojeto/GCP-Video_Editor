@@ -1,3 +1,5 @@
+import { TimelineWaveform } from './TimelineWaveform';
+import { formatShortcut } from '../lib/shortcuts';
 import { performanceStart, recordPreviewPerformance } from '../lib/previewPerformance';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FINE_SCRUB_FACTOR, MAX_ZOOM, MIN_ZOOM, formatRulerLabel, frameAt, rulerStep, snapToFrame } from '../lib/frameGrid';
@@ -175,6 +177,25 @@ export const Timeline: React.FC = () => {
     return groups;
   }, [project.clips]);
   const assetsById = useMemo(() => new Map(project.assets.map((asset) => [asset.id, asset])), [project.assets]);
+  const waveZoom = useUiStore((s) => s.waveformZoom);
+  const setWaveZoom = useUiStore((s) => s.setWaveformZoom);
+  const waveShortcutIn = useEditorStore((s) => s.settings.shortcuts.waveformZoomIn);
+  const waveShortcutOut = useEditorStore((s) => s.settings.shortcuts.waveformZoomOut);
+  const waveformControls = (
+    <label className="timeline-waveform-zoom" title={`${t('timeline.waveformZoom')} · ${formatShortcut(waveShortcutIn)} / ${formatShortcut(waveShortcutOut)}`}>
+      <AudioWaveform size={15} aria-hidden="true" />
+      <input type="range" min={-2} max={3} step={0.25} value={waveZoom}
+        aria-label={t('timeline.waveformZoom')} aria-valuetext={`${Math.round(2 ** waveZoom * 100)}%`}
+        onChange={(e) => setWaveZoom(Number(e.currentTarget.value))} />
+      <output>{Math.round(2 ** waveZoom * 100)}%</output>
+    </label>
+  );
+  const selectedAsset = selectedClipId ? project.clips.find((clip) => clip.id === selectedClipId)?.assetId : undefined;
+  const waveformFfmpeg = useEditorStore((s) => s.hardwareDetected.ffmpegAvailable);
+  const selectedSource = selectedAsset ? assetsById.get(selectedAsset)?.src : undefined;
+  useEffect(() => {
+    if (selectedAsset && selectedSource) void useEditorStore.getState().ensureWaveform(selectedAsset);
+  }, [selectedAsset, selectedSource, waveformFfmpeg]);
   const viewFrame = useRef<number | null>(null);
   const updateView = () => {
     if (viewFrame.current !== null) return;
@@ -299,7 +320,6 @@ export const Timeline: React.FC = () => {
     if (e.button !== 0 || !e.isPrimary) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const editor = useEditorStore.getState();
-    if (!isMobile && editor.playing) editor.setPlaying(false);
     scrubAnchor.current = null;
     scrubFine.current = e.shiftKey;
     setScrubbing(true);
@@ -699,19 +719,20 @@ export const Timeline: React.FC = () => {
                 >
                   <AudioWaveform size={13} /> {syncing ? t('sync.working') : t('sync.button')}
                 </button>
-
-                <button
-                  className="tl-tool-btn"
-                  onClick={() => {
-                    addMarker();
-                    toast(t('toast.markerAdded'), 'info');
-                  }}
-                  title={t('timeline.addMarker')}
-                >
-                  <Bookmark size={13} color="var(--gold)" />
-                </button>
               </>
             )}
+
+            <button
+              className="tl-tool-btn"
+              onClick={() => {
+                addMarker();
+                toast(t('toast.markerAdded'), 'info');
+              }}
+              title={t('timeline.addMarker')}
+              aria-label={t('timeline.addMarker')}
+            >
+              <Bookmark size={13} color="var(--gold)" />
+            </button>
 
             <button
               className="tl-tool-btn rec-btn"
@@ -742,6 +763,7 @@ export const Timeline: React.FC = () => {
               </>
             )}
 
+            {!isMobile && waveformControls}
             {!isMobile && zoomButtons}
             <button
               className="icon-btn hide-sm"
@@ -754,7 +776,7 @@ export const Timeline: React.FC = () => {
           </div>
         </div>
 
-        {isMobile && <div className="timeline-touch-zoom">{zoomButtons}</div>}
+        {isMobile && <div className="timeline-touch-zoom">{zoomButtons}{waveformControls}</div>}
       </div>
 
       <div className="timeline-body">
@@ -932,11 +954,21 @@ export const Timeline: React.FC = () => {
                 </div>
               ))}
               {project.markers.map((m) => (
-                <div
+                <button
                   key={m.id}
+                  type="button"
                   className="ruler-marker"
-                  style={{ left: m.time * zoom, background: m.color }}
-                  title={`${m.label} (${m.time.toFixed(1)}s) — clique duplo para remover`}
+                  data-timeline-marker-id={m.id}
+                  style={{ left: Math.max(5, m.time * zoom), background: m.color }}
+                  title={`${m.label} (${formatRulerLabel(m.time, fps, 0)})`}
+                  aria-label={`${m.label} (${formatRulerLabel(m.time, fps, 0)})`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setMenu(null);
+                    setTimelineMenu({ kind: 'marker', markerId: m.id, x: e.clientX, y: e.clientY });
+                  }}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
                     removeMarker(m.id);
@@ -979,7 +1011,7 @@ export const Timeline: React.FC = () => {
                     const width = Math.max(24, clip.duration * zoom);
                     if (left > visibleRight || left + width < visibleLeft) return null;
                     const asset = clip.assetId ? assetsById.get(clip.assetId) : undefined;
-                    const wave = asset?.waveform?.slice(0, 36);
+                    const wave = asset?.waveform;
                     const hasTransIn = clip.transitionIn.type !== 'none';
                     const hasTransOut = clip.transitionOut.type !== 'none';
                     const transInW = hasTransIn
@@ -1003,6 +1035,7 @@ export const Timeline: React.FC = () => {
                         style={{
                           left,
                           width,
+                          background: /^#[0-9a-f]{6}$/i.test(clip.colorTag ?? '') ? clip.colorTag : undefined,
                           ...(clip.groupId ? ({ '--group-color': groupColor(clip.groupId) } as React.CSSProperties) : {}),
                         }}
                         onPointerDown={(e) => startClipDrag(e, clip)}
@@ -1149,12 +1182,12 @@ export const Timeline: React.FC = () => {
                             </button>
                           )}
                         </div>
-                        {wave && wave.length > 0 && (
-                          <div className="tl-clip-wave">
-                            {wave.map((v, idx) => (
-                              <span key={idx} style={{ height: `${Math.max(15, Math.round(v * 100))}%` }} />
-                            ))}
-                          </div>
+                        {!!wave?.length && (
+                          <TimelineWaveform peaks={wave} gain={2 ** waveZoom}
+                            sourceDuration={asset?.duration || clip.sourceDuration || clip.duration}
+                            duration={clip.duration} trimStart={clip.trimStart} speed={clip.speed || 1}
+                            reversed={clip.reversed} frozen={clip.frozen} width={width}
+                            visibleLeft={visibleLeft - left} visibleRight={visibleRight - left} />
                         )}
                         {((clip.mask.shape !== 'none' && clip.mask.keyframes?.length) || clip.transformKeyframes?.length) ? (
                           <div
@@ -1215,6 +1248,11 @@ export const Timeline: React.FC = () => {
                 </div>
               );
             })}
+
+            {project.markers.map((marker) => (
+              <div key={marker.id} className="timeline-marker-guide" aria-hidden="true"
+                style={{ left: marker.time * zoom, borderColor: marker.color }} />
+            ))}
 
             {/* Agulha de corte (Playhead Needle) */}
             <div className={`playhead-needle ${scrubbing ? 'scrubbing' : ''}`} ref={needleRef}>

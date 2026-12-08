@@ -440,29 +440,23 @@ async function probeNative(path: string): Promise<NativeProbe | null> {
   }
 }
 
-const FALLBACK_WAVE = (): number[] =>
-  Array.from({ length: 48 }, (_, i) => 0.25 + Math.abs(Math.sin(i * 0.6)) * 0.55);
+const MAX_WAVE_PEAKS = 16_384;
+const waveformRequests = new Set<string>();
+let waveformQueue = Promise.resolve();
 
-/**
- * Waveform peaks without blowing the RAM: FFmpeg streams the audio natively on desktop;
- * in the WebView the whole file must be decoded in memory, so very large files get a placeholder.
- */
-async function buildWaveform(src: string, path: string | undefined, sizeBytes: number, ffmpegAvailable: boolean): Promise<number[]> {
-  if (path && ffmpegAvailable && isTauri() && !isAndroid()) {
+async function buildWaveform(asset: MediaAsset, ffmpegAvailable: boolean, samples: number): Promise<number[]> {
+  if (asset.localPath && ffmpegAvailable && isTauri() && !isAndroid()) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      return await invoke<number[]>('extract_waveform', { path, samples: 96 });
+      const peaks = await invoke<number[]>('extract_waveform', { path: asset.localPath, samples });
+      if (peaks.length) return peaks;
     } catch {
       /* fall through */
     }
   }
   const limit = (isAndroid() ? 180 : 450) * 1024 * 1024;
-  if (sizeBytes > limit) return FALLBACK_WAVE();
-  try {
-    return await extractAudioWaveform(src, 96);
-  } catch {
-    return FALLBACK_WAVE();
-  }
+  if ((asset.sizeBytes ?? 0) > limit || asset.duration > 300) return [];
+  return extractAudioWaveform(asset.src, samples);
 }
 
 /** Container/codec the current WebView decodes natively (WebKitGTK without gst-libav cannot play H.264). */
@@ -541,6 +535,7 @@ export interface EditorState {
   deleteLibraryProject: (id: string) => Promise<boolean>;
   duplicateLibraryProject: (id: string) => Promise<boolean>;
   updateAsset: (assetId: string, patch: Partial<MediaAsset>) => void;
+  ensureWaveform: (assetId: string) => Promise<void>;
   /** Converts media the WebView cannot decode (HEVC, ProRes, AVI, WMV, MTS...) or 4K into a smooth proxy. */
   ensurePlayable: (
     assetId: string,
@@ -1034,6 +1029,33 @@ export const useEditorStore = create<EditorState>((set, get) => {
       }
     },
 
+    ensureWaveform: (assetId) => {
+      const { project, hardwareDetected } = get();
+      const asset = project.assets.find((item) => item.id === assetId);
+      if (!asset?.hasAudio || !asset.src || asset.missing) return Promise.resolve();
+      const samples = Math.max(256, Math.min(MAX_WAVE_PEAKS, Math.ceil(asset.duration * 30) || 256));
+      if ((asset.waveform?.length ?? 0) >= samples) return Promise.resolve();
+      const key = JSON.stringify([project.id, asset.id, asset.localPath || asset.src, hardwareDetected.ffmpegAvailable]);
+      if (waveformRequests.has(key)) return Promise.resolve();
+      waveformRequests.add(key);
+      const request = waveformQueue.then(async () => {
+        const currentAsset = () => {
+          const { project: open } = get();
+          return open.id === project.id && open.assets.find((item) =>
+            item.id === asset.id && !item.missing && (asset.localPath ? item.localPath === asset.localPath : item.src === asset.src),
+          );
+        };
+        const current = currentAsset();
+        if (!current || (current.waveform?.length ?? 0) >= samples) return;
+        const waveform = await buildWaveform(current, get().hardwareDetected.ffmpegAvailable, samples);
+        if (waveform.length && currentAsset()) get().updateAsset(asset.id, {
+          waveform: waveform.map((peak) => Math.round(peak * 1000) / 1000),
+        });
+      }).catch(() => {}).finally(() => { waveformRequests.delete(key); });
+      waveformQueue = request;
+      return request;
+    },
+
     ensurePlayable: (assetId, reason = 'compat', opts) => queueMediaPreparation(async () => {
       const asset = get().project.assets.find((a) => a.id === assetId);
       if (!asset || asset.kind !== 'video') return false;
@@ -1245,9 +1267,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
       set((s) => {
         if (s.playing) return { playing: false };
         const end = s.project.clips.reduce((acc, c) => Math.max(acc, c.start + c.duration), 0);
-        // Pressing play at the end restarts from the beginning (or from the In point).
+        // In/Out points are reserved for exporting a range.
         const restart = end > 0 && s.playhead >= end - 0.05;
-        return { playing: end > 0, playhead: restart ? (s.project.inPoint ?? 0) : s.playhead };
+        return { playing: end > 0, playhead: restart ? 0 : s.playhead };
       }),
     setZoom: (pxPerSec) => set({ zoomPxPerSec: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, pxPerSec)) }),
     toggleSnap: () => set((s) => ({ snapEnabled: !s.snapEnabled })),
@@ -1525,20 +1547,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
           );
           if (reason) prepJobs.push({ assetId: asset.id, reason });
         }
-        const nativeWaveform = f.path && get().hardwareDetected.ffmpegAvailable && isTauri() && !isAndroid();
-        if (asset.hasAudio && (nativeWaveform || asset.duration <= 300)) {
-          const loadWaveform = async () => {
-            const isCurrent = () => get().project.assets.some((item) =>
-              item.id === asset.id && (item.src === src || (f.path && item.localPath === f.path)),
-            );
-            if (!isCurrent()) return;
-            const waveform = await buildWaveform(
-              src, f.path, asset.sizeBytes ?? 0, get().hardwareDetected.ffmpegAvailable,
-            );
-            if (isCurrent()) get().updateAsset(asset.id, { waveform });
-          };
-          void queueMediaPreparation(loadWaveform).catch(() => {});
-        }
+        if (asset.hasAudio) void get().ensureWaveform(asset.id);
         count++;
       }
       // Editing copies are built now, before the first cut, never in the middle of playback.
@@ -1570,6 +1579,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
                   src,
                   localPath: f.path,
                   proxyPath: undefined,
+                  waveform: undefined,
                   missing: false,
                   thumbnail: thumb || a.thumbnail,
                   sizeBytes: f.file?.size ?? a.sizeBytes,
@@ -1579,6 +1589,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
         }),
         false,
       );
+      void get().ensureWaveform(assetId);
       return true;
     },
 
@@ -2935,12 +2946,13 @@ export const useEditorStore = create<EditorState>((set, get) => {
     },
 
     addMarker: (label, time, color = '#f59e0b') => {
-      const t = time ?? get().playhead;
+      const { playhead, project } = get();
+      const t = snapToFrame(time ?? playhead, project.fps || 30);
       commitProject((p) => ({
         ...p,
         markers: [
           ...p.markers,
-          { id: uid('mk'), time: Number(t.toFixed(2)), label: label ?? `Marcador ${p.markers.length + 1}`, color },
+          { id: uid('mk'), time: t, label: label ?? `Marcador ${p.markers.length + 1}`, color },
         ],
       }));
     },

@@ -151,22 +151,21 @@ export function extractWaveformFromBuffer(
   buffer: AudioBuffer,
   samples = 80
 ): number[] {
-  const count = Math.max(8, Math.floor(samples));
+  const count = Math.min(Math.max(1, buffer.length), Math.max(8, Math.floor(samples)));
   const channels = buffer.numberOfChannels;
   if (channels === 0 || buffer.length === 0) {
-    return Array.from({ length: count }, () => 0.12);
+    return [];
   }
 
   const length = buffer.length;
-  const blockSize = Math.max(1, Math.floor(length / count));
   const rawPeaks = new Float32Array(count);
   let maxPeak = 0;
 
   for (let ch = 0; ch < channels; ch++) {
     const data = buffer.getChannelData(ch);
     for (let i = 0; i < count; i++) {
-      const start = i * blockSize;
-      const end = Math.min(length, start + blockSize);
+      const start = Math.floor(i * length / count);
+      const end = Math.floor((i + 1) * length / count);
       const step = Math.max(1, Math.floor((end - start) / 64));
       let peak = 0;
       for (let j = start; j < end; j += step) {
@@ -182,7 +181,7 @@ export function extractWaveformFromBuffer(
   const bars: number[] = [];
   for (let i = 0; i < count; i++) {
     const value = Math.pow(rawPeaks[i] * norm, 0.85);
-    bars.push(Number(clamp(value, 0.05, 1.0).toFixed(3)));
+    bars.push(Number(clamp(value, 0, 1.0).toFixed(3)));
   }
   return bars;
 }
@@ -222,7 +221,7 @@ export async function extractAudioWaveform(
 ): Promise<number[]> {
   const Ctor = getAudioContextCtor();
   if (!Ctor || !url) {
-    return Array.from({ length: samples }, () => 0.2);
+    return [];
   }
   const ctx = new Ctor();
   try {
@@ -234,9 +233,7 @@ export async function extractAudioWaveform(
     const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
     return extractWaveformFromBuffer(audioBuffer, samples);
   } catch {
-    return Array.from({ length: samples }, (_, i) =>
-      Number((0.12 + Math.abs(Math.sin(i * 0.37)) * 0.48).toFixed(3))
-    );
+    return [];
   } finally {
     await ctx.close().catch(() => {});
   }

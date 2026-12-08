@@ -162,6 +162,8 @@ interface UiState {
   /** File drag-and-drop overlay indicator ('none' | 'timeline' | 'media'). */
   externalDropZone: 'none' | 'timeline' | 'media';
   fpsEstimate: number;
+  waveformZoom: number;
+  setWaveformZoom: (value: number) => void;
   previewDetached: boolean;
   previewFullscreen: boolean;
   projectsOpen: boolean;
@@ -219,6 +221,8 @@ export const useUiStore = create<UiState>((set) => ({
   layout: loadLayout(),
   externalDropZone: 'none',
   fpsEstimate: 60,
+  waveformZoom: 0,
+  setWaveformZoom: (value) => set({ waveformZoom: Math.max(-2, Math.min(3, value)) }),
   previewDetached: false,
   previewFullscreen: false,
   projectsOpen: false,

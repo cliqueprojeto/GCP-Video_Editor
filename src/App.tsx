@@ -341,9 +341,12 @@ export const App: React.FC = () => {
           toast(ok ? t('toast.clipSplit') : t('toast.placePlayheadOverClip'), ok ? 'ok' : 'warn');
           break;
         }
-        case 'deleteClip':
-          state.deleteClip();
+        case 'deleteClip': {
+          const markerId = target?.closest('[data-timeline-marker-id]')?.getAttribute('data-timeline-marker-id');
+          if (markerId) state.removeMarker(markerId);
+          else state.deleteClip();
           break;
+        }
         case 'rippleDelete':
           state.rippleDeleteClip();
           break;
@@ -405,6 +408,12 @@ export const App: React.FC = () => {
           break;
         case 'zoomOut':
           state.setZoom(state.zoomPxPerSec * 0.8);
+          break;
+        case 'waveformZoomIn':
+          ui.setWaveformZoom(ui.waveformZoom + 0.25);
+          break;
+        case 'waveformZoomOut':
+          ui.setWaveformZoom(ui.waveformZoom - 0.25);
           break;
         case 'fitTimeline':
           state.setZoom(Math.max(24, Math.min(140, 760 / Math.max(8, state.getTotalDuration()))));

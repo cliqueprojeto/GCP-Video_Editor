@@ -35,7 +35,8 @@ import type { TrackKind } from '../types/editor';
 /** Right click on a track header or on the empty part of a lane (`time` set), or on the ruler. */
 export type TimelineMenuState =
   | { kind: 'track'; trackId: string; x: number; y: number; time?: number }
-  | { kind: 'ruler'; time: number; x: number; y: number };
+  | { kind: 'ruler'; time: number; x: number; y: number }
+  | { kind: 'marker'; markerId: string; x: number; y: number };
 
 type Item =
   | 'sep'
@@ -136,7 +137,17 @@ export const TimelineContextMenu: React.FC<{
     ];
   };
 
-  if (state.kind === 'ruler') {
+  if (state.kind === 'marker') {
+    const marker = project.markers.find((item) => item.id === state.markerId);
+    if (!marker) return null;
+    title = marker.label;
+    items = [
+      { icon: <MousePointer2 size={14} />, label: t('tctx.playheadHere', { time: formatRulerLabel(marker.time, fps, 0) }),
+        onClick: run(() => store.setPlayhead(marker.time)) },
+      { icon: <Trash2 size={14} />, label: t('tctx.removeMarker'), danger: true,
+        onClick: run(() => store.removeMarker(marker.id)) },
+    ];
+  } else if (state.kind === 'ruler') {
     title = t('tctx.rulerTitle', { time: formatRulerLabel(snapToFrame(state.time, fps), fps, 0) });
     items = [
       ...timeItems(state.time),

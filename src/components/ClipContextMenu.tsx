@@ -11,6 +11,7 @@ import {
   Gauge,
   Group,
   Pause,
+  Palette,
   Repeat,
   Scissors,
   SlidersHorizontal,
@@ -24,6 +25,11 @@ import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore } from '../store/uiStore';
 import { useT } from '../i18n';
 import { announceSyncResult } from '../lib/syncFeedback';
+
+const LABEL_COLORS = [
+  ['blue', '#174d86'], ['green', '#216246'], ['orange', '#884812'],
+  ['red', '#8e2c46'], ['purple', '#60418e'], ['pink', '#893d67'],
+] as const;
 
 export interface ClipMenuState {
   clipId: string;
@@ -71,6 +77,7 @@ export const ClipContextMenu: React.FC<{ state: ClipMenuState; onClose: () => vo
     onClose();
   };
   const isMedia = clip.kind === 'video' || clip.kind === 'image';
+  const locked = store.project.tracks.some((track) => track.id === clip.trackId && track.locked);
   const hasAudio = clip.kind === 'video';
   const inSelection = selectedIds.includes(clip.id);
   const canGroup = (selectedIds.length >= 2 && inSelection) || false;
@@ -81,6 +88,19 @@ export const ClipContextMenu: React.FC<{ state: ClipMenuState; onClose: () => vo
   const overPlayhead = playhead > clip.start + 0.06 && playhead < clip.start + clip.duration - 0.06;
 
   const items: Array<{ icon: React.ReactNode; label: string; onClick: () => void; danger?: boolean; disabled?: boolean } | 'sep'> = [
+    ...(isMedia ? [{
+      icon: <Palette size={14} />,
+      label: t('ctx.imageColor'),
+      onClick: run(() => {
+        store.selectClip(clip.id);
+        const ui = useUiStore.getState();
+        ui.setInspectorTab('color');
+        if (ui.isMobile) {
+          ui.setMobileDrawerMode('inspector');
+          ui.setMobileSheetOpen(true);
+        }
+      }),
+    }] : []),
     {
       icon: <Scissors size={14} color="var(--gold)" />,
       label: t('ctx.split'),
@@ -229,6 +249,26 @@ export const ClipContextMenu: React.FC<{ state: ClipMenuState; onClose: () => vo
         <div className="ctx-title" title={clip.name}>
           {clip.name}
         </div>
+        {isMedia && (
+          <div className="ctx-color-tags" role="group" aria-label={t('inspector.colorTag')}>
+            <span>{t('inspector.colorTag')}</span>
+            <div>
+              {LABEL_COLORS.map(([name, color]) => (
+                <button key={name} type="button" className="ctx-color-swatch"
+                  style={{ backgroundColor: color }}
+                  aria-label={t(`ctx.color.${name}`)} title={t(`ctx.color.${name}`)}
+                  aria-pressed={clip.colorTag === color} disabled={locked}
+                  onClick={run(() => store.updateClip(clip.id, { colorTag: color }))}
+                />
+              ))}
+              <button type="button" className="ctx-color-swatch"
+                aria-label={t('ctx.color.clear')} title={t('ctx.color.clear')}
+                disabled={locked || !clip.colorTag}
+                onClick={run(() => store.updateClip(clip.id, { colorTag: undefined }))}
+              >×</button>
+            </div>
+          </div>
+        )}
         {items.map((it, i) =>
           it === 'sep' ? (
             <div key={`s${i}`} className="ctx-sep" />

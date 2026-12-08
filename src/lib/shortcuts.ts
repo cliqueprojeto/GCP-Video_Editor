@@ -20,6 +20,8 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   stepForward: 'ArrowRight',
   zoomIn: 'Ctrl+=',
   zoomOut: 'Ctrl+-',
+  waveformZoomIn: 'Alt+ArrowUp',
+  waveformZoomOut: 'Alt+ArrowDown',
   fitTimeline: 'Shift+Z',
   toggleSnap: 'N',
   addMarker: 'M',
@@ -60,6 +62,8 @@ export const SHORTCUT_META: Record<ShortcutAction, ShortcutMetaEntry> = {
 
   zoomIn: { action: 'zoomIn', labelKey: 'shortcuts.action.zoomIn', category: 'timeline' },
   zoomOut: { action: 'zoomOut', labelKey: 'shortcuts.action.zoomOut', category: 'timeline' },
+  waveformZoomIn: { action: 'waveformZoomIn', labelKey: 'shortcuts.action.waveformZoomIn', category: 'timeline' },
+  waveformZoomOut: { action: 'waveformZoomOut', labelKey: 'shortcuts.action.waveformZoomOut', category: 'timeline' },
   fitTimeline: { action: 'fitTimeline', labelKey: 'shortcuts.action.fitTimeline', category: 'timeline' },
   toggleSnap: { action: 'toggleSnap', labelKey: 'shortcuts.action.toggleSnap', category: 'timeline' },
   addMarker: { action: 'addMarker', labelKey: 'shortcuts.action.addMarker', category: 'timeline' },

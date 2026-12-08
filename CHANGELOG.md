@@ -5,6 +5,13 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.10.0]
+
+- A prévia avança pelos cortes enquanto prepara o próximo arquivo. O transporte percorre o projeto inteiro e usa os pontos de entrada e saída para delimitar exportações.
+- O botão direito oferece etiquetas de cor para distinguir clipes e abre os ajustes de cor da imagem.
+- A régua tem marcadores com guias verticais. Adicione com **M** ou pelo menu e remova com **Delete** no marcador em foco ou pelo botão direito.
+- As ondas de áudio mostram o trecho correspondente a cada corte. Ajuste o zoom vertical pelo controle da timeline ou com **Alt + ↑/↓**.
+
 ## [1.9.0]
 
 - A timeline renderiza a região visível e consolida os eventos de arraste e trim por quadro. A prévia consulta apenas os clipes ativos ou próximos.

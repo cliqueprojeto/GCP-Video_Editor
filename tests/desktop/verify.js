@@ -182,6 +182,8 @@ try {
   const [firstClip, secondClip] = state().project.clips;
   assert(secondClip && secondClip.assetId !== firstClip.assetId &&
     Math.abs(secondClip.start - firstClip.start - firstClip.duration) < 0.05, 'Sequência de arquivos distintos');
+  // An export Out point left at the old end must not pause previews of appended edits.
+  state().setOutPoint(secondClip.start);
   state().setPlayhead(Math.max(0, secondClip.start - 0.8));
   await until(() => video()?.readyState >= 2 && !video().seeking, 'Primeiro clipe da sequência');
   const playStart = performance.now();
@@ -189,11 +191,13 @@ try {
   state().setPlaying(true);
   await until(() => state().playhead > secondClip.start + 0.8,
     () => 'Reprodução parou no corte entre arquivos em ' + state().playhead.toFixed(3));
+  assert(state().playing && state().project.outPoint === secondClip.start, 'A reprodução parou no ponto de saída');
+  state().setOutPoint(null);
   const crossMs = Math.round(performance.now() - playStart);
   crossTrace.stop();
-  const nextReader = [...document.querySelectorAll('video[data-src]')]
-    .find(element => element.dataset.src === state().project.assets.find(item => item.id === secondClip.assetId)?.src);
-  assert(nextReader && !nextReader.paused && nextReader.currentTime > (secondClip.trimStart || 0) + 0.3,
+  const nextSrc = state().project.assets.find(item => item.id === secondClip.assetId)?.src;
+  await until(() => [...document.querySelectorAll('video[data-src]')].some(element =>
+    element.dataset.src === nextSrc && !element.paused && element.currentTime > (secondClip.trimStart || 0) + 0.3),
     'O segundo vídeo não está tocando após o corte');
   assert(crossMs < 4500, 'Corte entre arquivos demorou ' + crossMs + ' ms; corte em ' + secondClip.start.toFixed(2) + '; ' + crossTrace.text());
   state().setPlaying(false);
