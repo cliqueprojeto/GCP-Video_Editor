@@ -30,6 +30,29 @@ const CACHE_BYTES: usize = 64 << 20;
 /// Uma fonte sem pedidos por este tempo encerra o FFmpeg e o fio.
 const IDLE_EXIT: Duration = Duration::from_secs(40);
 
+/// Diagnóstico: `GCP_DEBUG=1 gcp-video-editor` mostra no terminal o que a prévia faz.
+pub fn debug_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("GCP_DEBUG").is_some_and(|v| !v.is_empty() && v != "0"))
+}
+
+macro_rules! dbg_log {
+    ($($arg:tt)*) => {
+        if debug_enabled() {
+            eprintln!("[gcp-preview] {}", format!($($arg)*));
+        }
+    };
+}
+
+/// Linha de diagnóstico vinda da interface. Devolve se o diagnóstico está ligado.
+#[tauri::command]
+pub fn debug_log(line: Option<String>) -> bool {
+    if let Some(line) = line {
+        dbg_log!("{line}");
+    }
+    debug_enabled()
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -158,7 +181,7 @@ impl Decoder {
             .to_string();
         let mut cmd = ffmpeg_cmd()?;
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-threads", &threads]);
-        if let Some(seek) = seek {
+        if let Some(seek) = &seek {
             cmd.args(["-ss", &seek]);
         }
         cmd.arg("-i")
@@ -167,8 +190,21 @@ impl Decoder {
             .args(["-strict", "unofficial", "-c:v", "mjpeg", "-q:v", "6", "-f", "image2pipe", "pipe:1"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = cmd.spawn().map_err(|e| format!("Não foi possível iniciar o FFmpeg: {e}"))?;
+            .stderr(if debug_enabled() { Stdio::piped() } else { Stdio::null() });
+        dbg_log!("decoder start lane={} index={} seek={:?} file={}", src.lane, start, seek, src.path);
+        let mut child = cmd.spawn().map_err(|e| {
+            dbg_log!("ffmpeg spawn error: {e}");
+            format!("Não foi possível iniciar o FFmpeg: {e}")
+        })?;
+        if let Some(err) = child.stderr.take() {
+            let tag = std::path::Path::new(&src.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+                    eprintln!("[gcp-preview] ffmpeg {tag}: {line}");
+                }
+            });
+        }
         let out = child.stdout.take().ok_or("saída do FFmpeg indisponível")?;
         Ok(Decoder { child, out, buf: Vec::with_capacity(1 << 20), scan: 0, chunk: vec![0; 1 << 16] })
     }
@@ -250,6 +286,7 @@ fn worker(src: Arc<Source>) {
                         s.running = true;
                     }
                     Err(e) => {
+                        dbg_log!("decoder failed lane={} file={}: {e}", src.lane, src.path);
                         let mut s = lock(&src.state);
                         s.failed = Some(e);
                         s.running = false;
@@ -267,6 +304,7 @@ fn worker(src: Arc<Source>) {
                         s.insert(index, Arc::new(bytes));
                     }
                     _ => {
+                        dbg_log!("decoder ended lane={} start={} next={} file={}", src.lane, s.start, s.next, src.path);
                         if s.next == s.start {
                             if s.start == 0 {
                                 s.failed = Some("O FFmpeg não decodificou nenhum quadro deste arquivo.".into());
@@ -425,7 +463,9 @@ pub async fn preview_frame(
     // Cada janela (editor e prévia destacada no outro monitor) tem os próprios decodificadores:
     // tamanhos diferentes não se substituem e a liberação de uma não encerra os da outra.
     let lane = window_lane(webview.label(), &lane);
-    let src = state.source(&lane, &path, max_width, max_height, rate)?;
+    let src = state.source(&lane, &path, max_width, max_height, rate).inspect_err(|e| {
+        dbg_log!("preview_frame source error lane={lane} file={path}: {e}");
+    })?;
     let wait = Duration::from_millis(wait_ms.unwrap_or(4000).min(15000));
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         request(&src, index, anchor, ahead.unwrap_or(6), wait)

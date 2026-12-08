@@ -143,6 +143,7 @@ pub fn run() {
             media::probe_keyframes,
             preview::preview_frame,
             preview::preview_release,
+            preview::debug_log,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao construir o GCP-Video Editor")

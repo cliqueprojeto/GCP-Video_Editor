@@ -28,7 +28,7 @@ import { setChromaKeyQuality } from './chromaKey';
 import { isAndroid, isTauri } from './platform';
 import { FRAME_SEEK_EPSILON } from './frameGrid';
 import { diskPathToUrl } from './mediaResolver';
-import { NativeFrameClient, frameIndex, specKey, type NativeSpec } from './nativeFrames';
+import { NativeFrameClient, frameIndex, isPreviewDebug, previewDebug, specKey, type NativeSpec } from './nativeFrames';
 
 type MediaEl = HTMLVideoElement | HTMLImageElement | HTMLAudioElement;
 
@@ -835,7 +835,7 @@ ${target.toFixed(6)}`;
           const followsOutput = masterLocked && el === masterReader;
           const lastSeek = lastSeekAtRef.current.get(clipId) ?? 0;
           const drift = Math.abs(el.currentTime - target);
-          const tolerance = reanchorAudio ? 0.5 / fps : 0.045;
+          const tolerance = reanchorAudio ? 0.5 / fps : 0.09;
           if ((!followsOutput || reanchorAudio) && !el.seeking && el.readyState >= 1 &&
               (reanchorAudio || now - lastSeek > 650) && drift > tolerance) {
             try {
@@ -1421,6 +1421,35 @@ ${target.toFixed(6)}`;
       return t + elapsed;
     };
 
+    let lastDiagAt = 0;
+    previewDebug('preview engine started');
+    /** One line per second on the terminal with GCP_DEBUG=1: what the preview shows and why. */
+    const diagnose = (now: number, t: number, isPlaying: boolean) => {
+      if (!isPreviewDebug() || now - lastDiagAt < 1000) return;
+      lastDiagAt = now;
+      const parts: string[] = [];
+      for (const clip of queryClips(t)) {
+        const asset = clip.assetId ? assets.get(clip.assetId) : undefined;
+        if (!asset || (clip.kind !== 'video' && clip.kind !== 'image')) continue;
+        const spec = nativeNow.get(clip.id);
+        const name = asset.name;
+        if (spec) {
+          const index = frameIndex(mediaTimeFor(clip, t), spec.rate);
+          const near = native.nearest(spec, index, 1000);
+          parts.push(`${name}[native idx=${index} exact=${Boolean(native.get(spec, index))} nearest=${near?.[0] ?? '-'} failed=${native.hasFailed(spec.path)} ${spec.width}px@${spec.rate}]`);
+        } else {
+          const el = mediaRef.current.get(clip.id);
+          const v = el instanceof HTMLVideoElement ? el : undefined;
+          parts.push(`${name}[webview ready=${v?.readyState ?? '-'} size=${v?.videoWidth ?? 0} time=${v?.currentTime.toFixed(3) ?? '-'} seeking=${v?.seeking ?? '-'} err=${v?.error?.code ?? 0}]`);
+        }
+      }
+      const m = masterReader;
+      const audio = m
+        ? `master=${m.localName} time=${m.currentTime.toFixed(3)} paused=${m.paused} ready=${m.readyState} locked=${masterLocked} muted=${m.muted}`
+        : 'master=none';
+      previewDebug(`t=${t.toFixed(3)} playing=${isPlaying} mode=${debug.mode} presented=${debug.presented} waiting=${debug.waiting} ${audio} | ${parts.join(' ') || 'no visual clip'}`);
+    };
+
     const tick = (now: number) => {
       const st = useEditorStore.getState();
       if (st.project !== indexedProject) {
@@ -1626,6 +1655,7 @@ ${target.toFixed(6)}`;
           dirtyRef.current = true;
         }
         if (t !== st.playhead) st.setPlayhead(t);
+        diagnose(now, t, isPlaying);
         lastAdvanceAt = now;
         lastPlayhead = t;
         wasPlaying = isPlaying;

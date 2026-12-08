@@ -9,7 +9,9 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 - **Áudio e imagem alinhados na prévia nativa:** a cópia de áudio parte do mesmo instante do primeiro quadro de vídeo (corrige 20–150 ms de atraso em arquivos com início de áudio e vídeo diferentes).
 - **Latência de áudio ajustável** em Configurações › GPU & Memória.
-- Trilhas secundárias com tolerância de 45 ms. Auditoria em `docs/AUDITORIA-SINCRONIA-AV.md`.
+- **Timeline acompanha a agulha:** durante a reprodução a timeline rola sozinha, mantendo uma margem de contexto; saltos para fora da área visível também reposicionam a vista.
+- **Modo diagnóstico da prévia:** ao abrir pelo terminal com `GCP_DEBUG=1 gcp-video-editor`, o app registra o estado da prévia e as mensagens do FFmpeg.
+- Auditoria em `docs/AUDITORIA-SINCRONIA-AV.md`.
 
 ## [1.13.2]
 

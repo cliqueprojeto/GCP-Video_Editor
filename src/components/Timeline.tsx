@@ -422,6 +422,33 @@ export const Timeline: React.FC = () => {
   useEffect(() => updateView(), [zoom]);
 
   /**
+   * The visible stretch follows the needle. While playing it turns the page when the needle gets
+   * near the right edge (keeping a margin of context behind it); a jump outside the view (keys,
+   * buttons, markers) brings it back with the same margin. Never while the needle is dragged.
+   */
+  const followRef = useRef({ zoom, scrubbing });
+  followRef.current = { zoom, scrubbing };
+  useEffect(() => {
+    const follow = (time: number, playing: boolean) => {
+      const el = scrollRef.current;
+      const { zoom: pxPerSec, scrubbing: dragging } = followRef.current;
+      if (!el || dragging || !(el.clientWidth > 0)) return;
+      const width = el.clientWidth;
+      const margin = Math.max(48, Math.min(width * 0.15, 240));
+      const x = time * pxPerSec;
+      const left = el.scrollLeft;
+      const right = left + width;
+      if (playing ? x > right - margin || x < left : x > right - margin / 2 || x < left + margin / 2) {
+        el.scrollLeft = Math.max(0, x - margin);
+      }
+    };
+    return useEditorStore.subscribe((state, prev) => {
+      if (state.playhead === prev.playhead && state.playing === prev.playing) return;
+      follow(state.playhead, state.playing);
+    });
+  }, []);
+
+  /**
    * Moves the needle to the frame under the pointer. With `fine` (Shift held) the pointer
    * travel is divided by FINE_SCRUB_FACTOR from where the precision drag started.
    */

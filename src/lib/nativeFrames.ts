@@ -47,6 +47,27 @@ async function getInvoke(): Promise<Invoke> {
   return invokeFn;
 }
 
+let debugOn: boolean | undefined;
+/** Sends a line to the terminal when the app runs with GCP_DEBUG=1 (no-op otherwise). */
+export function previewDebug(line: string): void {
+  if (debugOn === false) return;
+  void getInvoke()
+    .then((invoke) => invoke<boolean>('debug_log', { line: debugOn ? line : null }))
+    .then((on) => {
+      if (debugOn === undefined) {
+        debugOn = on;
+        if (on) previewDebug(line);
+      }
+    })
+    .catch(() => {
+      debugOn = false;
+    });
+}
+
+export function isPreviewDebug(): boolean {
+  return debugOn === true;
+}
+
 export function specKey(spec: NativeSpec): string {
   return `${spec.lane}\u001f${spec.path}\u001f${spec.width}x${spec.height}@${spec.rate}`;
 }
@@ -193,11 +214,13 @@ export class NativeFrameClient {
         s.missAt.delete(index);
         this.onFrame();
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        previewDebug(`native frame error #${s.errors + 1} index=${index} file=${spec.path}: ${String(err)}`);
         s.errors += 1;
         s.missAt.set(index, performance.now());
         if (s.errors >= 3) {
           s.failed = true;
+          previewDebug(`native source FAILED, falling back to WebView: ${spec.path}`);
           this.failedPaths.add(spec.path);
           this.onFrame();
         }

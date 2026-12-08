@@ -38,10 +38,18 @@ Regra: **o tempo 0 de qualquer mídia é o primeiro quadro de vídeo** (e o prim
 - Imagem: já seguia a regra.
 - Cópia de áudio (1.13.3): `prepare_audio` aplica `audio_align_filter(audio_start − video_start)` — `adelay` (silêncio) se o áudio começa depois, `atrim` se começa antes, sempre terminando em `asetpts=PTS-STARTPTS`. A cópia passa a ter a mesma origem do vídeo e o cache é invalidado (`audio-v3`).
 - Latência de saída: ajuste `Configurações › GPU & Memória › Latência do áudio` (0–400 ms) somado ao do grafo DSP.
-- Deriva das trilhas secundárias: 45 ms.
+- Deriva das trilhas secundárias: mantida em 90 ms (a redução para 45 ms foi desfeita por não ter sido comprovada e poder gerar buscas repetidas de áudio).
 
 Próximos passos sugeridos (não incluídos): guardar os tempos em ticks inteiros (`i64` em 1/90000 s) no modelo do projeto e no IPC, para eliminar o `f64` nas comparações de `landedOn`/`frameIndex`; medir a latência de saída automaticamente.
 
 ## 5. Como medir (reproduzível)
 
 Gere um arquivo com flash e bipe no mesmo instante, passe a cópia de áudio e compare a posição do bipe com a do flash (script no histórico da correção 1.13.3: erro 0 ms nos três casos acima).
+
+## 6. Testes no app real (Xvfb + WebDriver, áudio como relógio mestre)
+
+Timeline com MKV 30 fps, MP4 25 fps, MP4 60 fps VFR e MKV 29,97 fps, otimização "Sempre":
+cortes entre arquivos diferentes, saltos da agulha com play, pausa/retomada, clipe subindo para
+outra track e voltando — imagem do clipe correto em ambos os motores; após um salto, a imagem
+anterior permanece por ~1 quadro de desenho (até ~100 ms) antes da nova. A tela preta relatada
+no BigLinux (AMD/VA-API, PipeWire) não se reproduziu aqui: use `GCP_DEBUG=1` para coletar o registro.
