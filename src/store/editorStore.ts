@@ -22,14 +22,12 @@ import type {
   ThemeId,
   TimelineClip,
   TimelineTrack,
-  TimelineMarker,
   TrackKind,
   TransformConfig,
   TransitionConfig,
   VfxConfig,
   WorkspaceMode,
 } from '../types/editor';
-import { applySilencePlansToClips } from '../lib/silenceCutter';
 import {
   ASPECT_RATIOS,
   createDefaultProject,
@@ -80,8 +78,6 @@ import { autoTransformKeyframes, canEditVisualAt, clipTime, evaluateTransform, f
 import { DEFAULT_MOTION } from '../lib/motion';
 import { DEFAULT_KEY } from '../lib/chromaKey';
 import { MAX_ZOOM, MIN_ZOOM, frameAt, snapToFrame } from '../lib/frameGrid';
-import { isFullFrame, measureSubject, reframeClips } from '../lib/reframe';
-import type { ReframeMode } from '../lib/reframe';
 
 const SETTINGS_KEY = 'gcp_video_editor_settings_v1';
 const PROJECT_KEY = 'gcp_video_editor_autosave_v1';
@@ -575,8 +571,7 @@ export interface EditorState {
   // Project Management
   newProject: (aspect?: AspectRatioId, name?: string) => void;
   setProjectName: (name: string) => void;
-  /** Changes the canvas and reframes full-frame clips (`mode` defaults to the project's choice). */
-  setAspectRatio: (aspect: AspectRatioId, mode?: ReframeMode) => void;
+  setAspectRatio: (aspect: AspectRatioId) => void;
   projectDirty: boolean;
   projectFilePath: string | null;
   recoveryAvailable: boolean;
@@ -674,8 +669,7 @@ export interface EditorState {
   deleteClip: (clipId?: string) => void;
   rippleDeleteClip: (clipId?: string) => void;
   duplicateClip: (clipId?: string) => void;
-  /** `aligned`: the start was already snapped by the timeline (edges, guides, frame grid). */
-  moveClip: (clipId: string, newStart: number, newTrackId?: string, aligned?: boolean) => void;
+  moveClip: (clipId: string, newStart: number, newTrackId?: string) => void;
   trimClipLeft: (clipId: string, newStart: number) => void;
   trimClipRight: (clipId: string, newEnd: number) => void;
   detachAudio: (clipId?: string) => void;
@@ -732,18 +726,11 @@ export interface EditorState {
   removeTracks: (trackIds: string[]) => number;
   addMarker: (label?: string, time?: number, color?: string) => void;
   removeMarker: (id: string) => void;
-  updateMarker: (id: string, patch: Partial<Pick<TimelineMarker, 'label' | 'color' | 'time'>>) => void;
-  /** Moves the needle to the previous (-1) or next (1) marker; false when there is none. */
-  goToMarker: (direction: -1 | 1) => boolean;
   setInPoint: (time: number | null) => void;
   setOutPoint: (time: number | null) => void;
 
   // AI Director Integration
   applyAiActions: (actions: AiTimelineAction[]) => number;
-  applySilenceCut: (
-    plans: import('../lib/silenceCutter').ClipSilencePlan[],
-    closeGaps?: boolean,
-  ) => { segmentsRemoved: number; clipsAffected: number };
 }
 
 export const useEditorStore = create<EditorState>((set, get) => {
@@ -944,46 +931,14 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
     setProjectName: (name) => commitProject((p) => ({ ...p, name }), false),
 
-    setAspectRatio: (aspectRatio, mode) => {
+    setAspectRatio: (aspectRatio) => {
       const preset = ASPECT_RATIOS.find((a) => a.id === aspectRatio) ?? ASPECT_RATIOS[0];
-      const before = get().project;
-      const reframe = mode ?? before.reframe ?? 'smart';
-      const { width, height } = preset;
       commitProject((p) => ({
         ...p,
         aspectRatio: preset.id,
-        reframe,
-        width,
-        height,
-        clips: reframeClips(p, width, height, reframe),
+        width: preset.width,
+        height: preset.height,
       }));
-      if (reframe !== 'smart' || !isTauri() || isAndroid() || !get().hardwareDetected.ffmpegAvailable) return;
-      // Smart: the crop follows the subject of each clip once a few of its frames are measured.
-      const assets = new Map(before.assets.map((asset) => [asset.id, asset]));
-      const targets = before.clips.filter((clip) => {
-        const asset = clip.assetId ? assets.get(clip.assetId) : undefined;
-        return asset?.kind === 'video' && isFullFrame(clip, asset, before);
-      });
-      if (!targets.length) return;
-      void (async () => {
-        const subjects = new Map<string, { cx: number; cy: number }>();
-        for (const clip of targets) {
-          const subject = await measureSubject(clip, assets.get(clip.assetId!)!, width, height).catch(() => undefined);
-          if (subject) subjects.set(clip.id, subject);
-        }
-        const now = get().project;
-        if (!subjects.size || now.width !== width || now.height !== height || now.reframe !== 'smart') return;
-        const measured = reframeClips(before, width, height, 'smart', subjects);
-        const byId = new Map(measured.map((clip) => [clip.id, clip]));
-        commitProject((p) => ({
-          ...p,
-          clips: p.clips.map((clip) => {
-            const next = subjects.has(clip.id) ? byId.get(clip.id) : undefined;
-            // Only clips the user has not touched since the change are moved to the subject.
-            return next && clip.transform.x === 0 && clip.transform.y === 0 ? { ...clip, transform: next.transform, transformKeyframes: next.transformKeyframes } : clip;
-          }),
-        }), false);
-      })();
     },
 
     saveProjectFile: () => {
@@ -1182,10 +1137,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
         } catch {
           return;
         }
-        // Above 1080p or 30 fps a software decoder spends most of the frame budget on pixels the
-        // preview never shows: a light 12-frame-GOP copy keeps play and scrub real-time.
-        const heavyPicture = (asset.width || 0) * (asset.height || 0) > 1920 * 1088 || (asset.fps || 0) > 31;
-        if (!heavyCodec && !heavyPicture && !(gop > 2.5)) return;
+        if (!heavyCodec && !(gop > 2.5)) return;
         const current = get().project.assets.find((item) => item.id === assetId);
         if (!current || current.proxyPath || current.localPath !== input) return;
         await get().ensurePlayable(assetId, 'proxy');
@@ -2391,9 +2343,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
       set({ selectedClipId: copy.id });
     },
 
-    moveClip: (clipId, newStart, newTrackId, aligned) => {
-      const { project, playhead } = get();
-      const snapEnabled = get().snapEnabled && !aligned;
+    moveClip: (clipId, newStart, newTrackId) => {
+      const { snapEnabled, project, playhead } = get();
       const linked = new Set(get().linkedClipIds(clipId));
       const self = project.clips.find((clip) => clip.id === clipId);
       if (!self) return;
@@ -2479,7 +2430,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
     detachAudio: (clipId) => {
       const id = clipId ?? get().selectedClipId;
       const clip = get().project.clips.find((c) => c.id === id);
-      if (!clip || clip.kind !== 'video' || clip.audioDetached) return;
+      if (!clip || clip.kind !== 'video') return;
       const audioTrackId = findTrackByKind(get().project, 'audio');
       const detached = createBaseClip({
         trackId: audioTrackId,
@@ -2496,15 +2447,11 @@ export const useEditorStore = create<EditorState>((set, get) => {
       commitProject((p) => ({
         ...p,
         clips: [
-          ...p.clips.map((c) =>
-            c.id === id
-              ? { ...c, audioDetached: true, audio: { ...c.audio, muted: true } }
-              : c,
-          ),
+          ...p.clips.map((c) => (c.id === id ? { ...c, audio: { ...c.audio, muted: true } } : c)),
           detached,
         ],
       }));
-      set({ selectedClipId: detached.id, selectedClipIds: [detached.id] });
+      set({ selectedClipId: detached.id });
     },
 
     freezeFrameAtPlayhead: (clipId) => {
@@ -2953,86 +2900,35 @@ export const useEditorStore = create<EditorState>((set, get) => {
     },
 
     syncClipsByAudio: async (clipId) => {
-      const { findSyncOffset, loadSyncEnvelope, sliceEnvelopeForClip } = await import('../lib/audioSync');
+      const { findSyncOffset, loadSyncEnvelope } = await import('../lib/audioSync');
       const state = get();
-      const assetOf = (c: TimelineClip) => state.project.assets.find((a) => a.id === c.assetId);
-      const isAudioTrackClip = (c: TimelineClip) => c.kind === 'audio' || c.kind === 'voiceover';
-      const usable = (c: TimelineClip) =>
-        (c.kind === 'video' || isAudioTrackClip(c)) &&
-        !c.reversed &&
-        !c.frozen &&
-        (c.speed || 1) === 1 &&
-        Boolean(assetOf(c)?.hasAudio);
-
-      const allUsable = state.project.clips.filter(usable);
-      if (allUsable.length < 2) return { synced: 0, failed: 0, reason: 'none' as const };
-
       const anchorId = clipId ?? state.selectedClipId ?? state.selectedClipIds[0];
-      let anchor = allUsable.find((c) => c.id === anchorId);
-      if (!anchor) {
-        // Fallback when triggered from timeline toolbar with no clip selected: pick first video or first audio
-        anchor = allUsable.find((c) => c.kind === 'video') ?? allUsable[0];
-      }
-      if (!anchor) return { synced: 0, failed: 0, reason: 'none' as const };
+      const assetOf = (c: TimelineClip) => state.project.assets.find((a) => a.id === c.assetId);
+      const usable = (c: TimelineClip) =>
+        (c.kind === 'video' || c.kind === 'audio') && !c.reversed && !c.frozen && (c.speed || 1) === 1 &&
+        Boolean(assetOf(c)?.hasAudio);
+      const anchor = state.project.clips.find((c) => c.id === anchorId);
+      if (!anchor || !usable(anchor)) return { synced: 0, failed: 0, reason: 'none' as const };
 
-      const others = allUsable.filter((c) => c.id !== anchor!.id);
-      const selectedUsable = allUsable.filter(
-        (c) => state.selectedClipIds.includes(c.id) || c.id === anchor!.id,
-      );
-
-      // pairs: [reference (stays fixed), target (moves to align)]
-      let pairs: Array<[TimelineClip, TimelineClip]> = [];
+      const others = state.project.clips.filter((c) => c.id !== anchor.id && usable(c) && c.assetId !== anchor.assetId);
+      const selected = others.filter((c) => state.selectedClipIds.includes(c.id));
+      // pairs: [reference, target]
+      let pairs: Array<[TimelineClip, TimelineClip]>;
       let pickBest = false;
-
-      if (state.selectedClipIds.length >= 2 && state.selectedClipIds.includes(anchor.id) && selectedUsable.length >= 2) {
-        // Always keep video fixed as reference when both video and audio clips are selected
-        const refClip =
-          (anchor.kind === 'video' ? anchor : selectedUsable.find((c) => c.kind === 'video')) ?? anchor;
-        pairs = selectedUsable.filter((c) => c.id !== refClip.id).map((c) => [refClip, c]);
-      } else if (isAudioTrackClip(anchor)) {
-        const videoCandidates = others.filter((c) => c.kind === 'video');
-        if (videoCandidates.length > 0) {
-          // Prioritize same-asset detached video first, then closest in timeline
-          videoCandidates.sort((a, b) => {
-            const sameA = a.assetId === anchor!.assetId ? 0 : 1;
-            const sameB = b.assetId === anchor!.assetId ? 0 : 1;
-            if (sameA !== sameB) return sameA - sameB;
-            return Math.abs(a.start - anchor!.start) - Math.abs(b.start - anchor!.start);
-          });
-          pairs = videoCandidates.slice(0, 8).map((v) => [v, anchor!]);
-          pickBest = true;
-        }
+      if (selected.length && state.selectedClipIds.includes(anchor.id)) {
+        pairs = selected.map((c) => [anchor, c]);
+      } else if (anchor.kind === 'audio') {
+        pairs = others.filter((c) => c.kind === 'video').slice(0, 8).map((c) => [c, anchor]);
+        pickBest = true;
       } else {
-        // Anchor is video: align audio/voiceover clips to this video (prioritizing same-asset or nearby)
-        const audioCandidates = others.filter(isAudioTrackClip);
-        if (audioCandidates.length > 0) {
-          audioCandidates.sort((a, b) => {
-            const sameA = a.assetId === anchor!.assetId ? 0 : 1;
-            const sameB = b.assetId === anchor!.assetId ? 0 : 1;
-            if (sameA !== sameB) return sameA - sameB;
-            return Math.abs(a.start - anchor!.start) - Math.abs(b.start - anchor!.start);
-          });
-          pairs = audioCandidates.slice(0, 8).map((a) => [anchor!, a]);
-        } else {
-          // Multi-cam: align other video clips to this anchor video
-          pairs = others.filter((c) => c.kind === 'video').slice(0, 8).map((v) => [anchor!, v]);
-        }
+        pairs = others.filter((c) => c.kind === 'audio').slice(0, 8).map((c) => [anchor, c]);
       }
-
       if (!pairs.length) return { synced: 0, failed: 0, reason: 'none' as const };
 
       const results: Array<{ target: TimelineClip; start: number; confidence: number }> = [];
       let failed = 0;
       let unreadable = 0;
-
       for (const [reference, target] of pairs) {
-        // Fast exact alignment when both clips come from the same media asset (e.g., detached audio)
-        if (reference.assetId && reference.assetId === target.assetId) {
-          const exactStart = reference.start - (reference.trimStart || 0) + (target.trimStart || 0);
-          results.push({ target, start: exactStart, confidence: 1 });
-          continue;
-        }
-
         const [refEnv, tgtEnv] = await Promise.all([
           loadSyncEnvelope(assetOf(reference)!),
           loadSyncEnvelope(assetOf(target)!),
@@ -3042,35 +2938,15 @@ export const useEditorStore = create<EditorState>((set, get) => {
           failed++;
           continue;
         }
-
-        // First try correlating the visible trimmed slices; fall back to full asset envelopes if needed
-        const refSlice = sliceEnvelopeForClip(refEnv, reference.trimStart || 0, reference.duration);
-        const tgtSlice = sliceEnvelopeForClip(tgtEnv, target.trimStart || 0, target.duration);
-        let bestMatch =
-          refSlice.length >= 50 && tgtSlice.length >= 50
-            ? findSyncOffset(refSlice, tgtSlice)
-            : null;
-        let usedSlices = true;
-
-        if (!bestMatch || bestMatch.confidence < 0.25) {
-          const fullMatch = findSyncOffset(refEnv, tgtEnv);
-          if (fullMatch && (!bestMatch || fullMatch.confidence > bestMatch.confidence)) {
-            bestMatch = fullMatch;
-            usedSlices = false;
-          }
-        }
-
-        if (!bestMatch || bestMatch.confidence < 0.25) {
+        const match = findSyncOffset(refEnv, tgtEnv);
+        if (!match || match.confidence < 0.3) {
           failed++;
           continue;
         }
-
-        const start = usedSlices
-          ? reference.start + bestMatch.offsetSec
-          : reference.start - (reference.trimStart || 0) + bestMatch.offsetSec + (target.trimStart || 0);
-        results.push({ target, start, confidence: bestMatch.confidence });
+        // Same instant in both files must sit at the same timeline position.
+        const start = reference.start - (reference.trimStart || 0) + match.offsetSec + (target.trimStart || 0);
+        results.push({ target, start, confidence: match.confidence });
       }
-
       const chosen = pickBest
         ? results.sort((a, b) => b.confidence - a.confidence).slice(0, 1)
         : results;
@@ -3078,7 +2954,6 @@ export const useEditorStore = create<EditorState>((set, get) => {
       if (!chosen.length) {
         return { synced: 0, failed, reason: unreadable === pairs.length ? ('unreadable' as const) : undefined };
       }
-
       const moves = new Map(chosen.map((r) => [r.target.id, r.start]));
       get().pushHistory();
       commitProject(
@@ -3088,7 +2963,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
             const start = moves.get(c.id);
             if (start === undefined) return c;
             if (start >= 0) return { ...c, start: Number(start.toFixed(3)) };
-            // The clip would begin before 00:00: trim the part that falls off the timeline.
+            // The clip would begin before 00:00: hide the part that falls off the timeline.
             const cut = -start;
             if (c.duration - cut < 0.1) return c;
             return {
@@ -3244,28 +3119,6 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
     removeMarker: (id) =>
       commitProject((p) => ({ ...p, markers: p.markers.filter((m) => m.id !== id) })),
-
-    updateMarker: (id, patch) => {
-      const marker = get().project.markers.find((m) => m.id === id);
-      if (!marker) return;
-      const next = { ...marker, ...patch };
-      if (patch.label !== undefined) next.label = patch.label.trim() || marker.label;
-      if (patch.time !== undefined) next.time = snapToFrame(Math.max(0, patch.time), get().project.fps || 30);
-      if (next.label === marker.label && next.color === marker.color && next.time === marker.time) return;
-      commitProject((p) => ({ ...p, markers: p.markers.map((m) => (m.id === id ? next : m)) }));
-    },
-
-    goToMarker: (direction) => {
-      const { playhead, project } = get();
-      const eps = 0.5 / (project.fps || 30);
-      const times = project.markers.map((m) => m.time).sort((a, b) => a - b);
-      const target = direction > 0
-        ? times.find((time) => time > playhead + eps)
-        : [...times].reverse().find((time) => time < playhead - eps);
-      if (target === undefined) return false;
-      set({ playhead: target, playing: false });
-      return true;
-    },
 
     setInPoint: (inPoint) => commitProject((p) => ({ ...p, inPoint }), false),
     setOutPoint: (outPoint) => commitProject((p) => ({ ...p, outPoint }), false),
@@ -3562,20 +3415,6 @@ export const useEditorStore = create<EditorState>((set, get) => {
         return p;
       });
       return applied;
-    },
-
-    applySilenceCut: (plans, closeGaps = true) => {
-      if (!plans.length) return { segmentsRemoved: 0, clipsAffected: 0 };
-      let result = { segmentsRemoved: 0, clipsAffected: 0 };
-      commitProject((p) => {
-        const applied = applySilencePlansToClips(p.clips, plans, closeGaps, () => uid('clip'));
-        result = {
-          segmentsRemoved: applied.segmentsRemoved,
-          clipsAffected: applied.clipsAffected,
-        };
-        return { ...p, clips: applied.clips };
-      });
-      return result;
     },
   };
 });

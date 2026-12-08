@@ -12,10 +12,6 @@ on:
         description: Publicar a release ao final (desmarcado = fica como rascunho)
         type: boolean
         default: true
-      local_arch:
-        description: Usar o pacote Arch local da branch release-assets/vX.Y.Z
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -38,7 +34,6 @@ jobs:
         id: r
         env:
           GH_TOKEN: ${{ github.token }}
-          LOCAL_ARCH: ${{ inputs.local_arch || false }}
         run: |
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
             TAG="${GITHUB_REF_NAME}"
@@ -65,16 +60,6 @@ jobs:
           else
             gh release create "$TAG" --draft --target "$GITHUB_SHA" \
               --title "GCP-Video Editor ${VERSION}" --notes-file "$NOTES"
-          fi
-
-          if [ "$LOCAL_ARCH" = "true" ]; then
-            PKG="gcp-video-editor-bin-${VERSION}-1-x86_64.pkg.tar.zst"
-            mkdir -p arch-check
-            git fetch --no-tags origin "refs/heads/release-assets/$TAG"
-            git archive FETCH_HEAD -- "$PKG" "$PKG.sha256" | tar -x -C arch-check
-            test -s "arch-check/$PKG"
-            (cd arch-check && sha256sum -c "$PKG.sha256")
-            gh release upload "$TAG" --clobber "arch-check/$PKG" "arch-check/$PKG.sha256"
           fi
 
   build:
@@ -226,7 +211,7 @@ jobs:
           done
 
       - uses: actions/upload-artifact@v4
-        if: matrix.id == 'linux' && !inputs.local_arch
+        if: matrix.id == 'linux'
         with:
           name: linux-deb
           path: out/*.deb
@@ -235,7 +220,7 @@ jobs:
   arch:
     name: 3. Pacote BigLinux / Arch Linux (.pkg.tar.zst)
     needs: [draft, build]
-    if: needs.draft.outputs.skip != 'true' && !inputs.local_arch
+    if: needs.draft.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -552,11 +537,7 @@ jobs:
   publish:
     name: 5. Verificar Checksums e Publicar Release
     needs: [draft, build, arch, android]
-    if: >-
-      ${{ !cancelled() && needs.draft.result == 'success' &&
-          needs.draft.outputs.skip != 'true' && needs.build.result == 'success' &&
-          needs.android.result == 'success' &&
-          (needs.arch.result == 'success' || (inputs.local_arch && needs.arch.result == 'skipped')) }}
+    if: needs.draft.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

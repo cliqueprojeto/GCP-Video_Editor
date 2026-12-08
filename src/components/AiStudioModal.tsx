@@ -23,7 +23,6 @@ import {
   Send,
   Settings2,
   Subtitles,
-  VolumeX,
   Wand2,
   X,
   Zap,
@@ -49,7 +48,6 @@ import {
   type ObjectTrackResult,
   type TrackingMode,
 } from '../ai/objectTracker';
-import { analyzeSilencesForProject, type SilenceCutTarget } from '../lib/silenceCutter';
 import { copyText, openUrl } from '../lib/platform';
 import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore } from '../store/uiStore';
@@ -166,29 +164,6 @@ function describeAction(action: AiTimelineAction): { badge: string; detail: stri
         detail: `${action.time.toFixed(1)}s — ${action.label}`,
         color: '#f5b942',
       };
-    case 'cut_silences':
-      return {
-        badge: 'SILÊNCIO',
-        detail:
-          action.target === 'audio-only'
-            ? `Cortar silêncios somente na trilha de Áudio (${action.thresholdDb ?? -36} dB, ≥${action.minSilenceSec ?? 0.45}s)`
-            : action.target === 'selected'
-              ? `Cortar silêncios no clipe selecionado (${action.thresholdDb ?? -36} dB)`
-              : `Cortar silêncios em Vídeo + Áudio (${action.thresholdDb ?? -36} dB)`,
-        color: '#f43f5e',
-      };
-    case 'sync_audio':
-      return {
-        badge: 'SINCRONIA',
-        detail: 'Alinhar automaticamente áudio e vídeo por espectro sonoro',
-        color: '#38bdf8',
-      };
-    case 'detach_audio':
-      return {
-        badge: 'SEPARAR',
-        detail: 'Separar áudio do vídeo para trilha de áudio',
-        color: '#14b8a6',
-      };
     case 'set_metadata':
       return {
         badge: 'METADADOS',
@@ -230,13 +205,6 @@ export const AiStudioModal: React.FC = () => {
     keyframeCount: number;
     clipName: string;
   } | null>(null);
-
-  const [silenceTarget, setSilenceTarget] = useState<SilenceCutTarget>('audio-only');
-  const [silenceDb, setSilenceDb] = useState(-36);
-  const [minSilenceSec, setMinSilenceSec] = useState(0.45);
-  const [silenceCloseGaps, setSilenceCloseGaps] = useState(true);
-  const [silenceBusy, setSilenceBusy] = useState(false);
-  const [silenceReport, setSilenceReport] = useState<string | null>(null);
 
   const meta = PROVIDERS[aiConfig.kind];
   const hasCredentials = !meta.needsKey || Boolean(aiConfig.apiKey.trim());
@@ -296,60 +264,6 @@ export const AiStudioModal: React.FC = () => {
     toast(`${preset.name} selecionado (${preset.defaultModel})`, 'ok');
   };
 
-  const handleCutSilencesNow = async (opts?: {
-    target?: SilenceCutTarget;
-    thresholdDb?: number;
-    minSilenceSec?: number;
-    closeGaps?: boolean;
-  }) => {
-    setSilenceBusy(true);
-    setSilenceReport(null);
-    try {
-      const state = useEditorStore.getState();
-      const tMode = opts?.target ?? silenceTarget;
-      const tDb = opts?.thresholdDb ?? silenceDb;
-      const tMin = opts?.minSilenceSec ?? minSilenceSec;
-      const tRipple = opts?.closeGaps ?? silenceCloseGaps;
-      const { plans, totalSavedSec, skippedVideoWithoutAudio } = await analyzeSilencesForProject(
-        state.project,
-        {
-          target: tMode,
-          selectedClipId: state.selectedClipId,
-          thresholdDb: tDb,
-          minSilenceSec: tMin,
-          paddingSec: 0.08,
-        },
-      );
-      if (plans.length === 0) {
-        const msg =
-          skippedVideoWithoutAudio > 0
-            ? 'Os vídeos têm áudio separado/mudo e foram preservados. Selecione "Somente Trilha de Áudio / Narração" para cortar silêncios do áudio.'
-            : `Nenhum trecho de silêncio abaixo de ${tDb} dB (≥${tMin.toFixed(2)}s) encontrado nos clipes elegíveis.`;
-        setSilenceReport(msg);
-        toast(msg, skippedVideoWithoutAudio > 0 ? 'warn' : 'info');
-        return 0;
-      }
-      const res = state.applySilenceCut(plans, tRipple);
-      const targetLabel =
-        tMode === 'audio-only'
-          ? 'somente na trilha de Áudio/Narração (vídeo preservado intacto)'
-          : tMode === 'selected'
-            ? 'no clipe selecionado'
-            : 'em Vídeo + Áudio';
-      const msg = `${res.segmentsRemoved} trecho(s) de silêncio removido(s) (${totalSavedSec.toFixed(1)}s economizados) ${targetLabel}!`;
-      setSilenceReport(msg);
-      toast(msg, 'ok');
-      return res.segmentsRemoved;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setSilenceReport(`Erro: ${msg}`);
-      toast(t('toast.errorGeneric', { error: msg }), 'error');
-      return 0;
-    } finally {
-      setSilenceBusy(false);
-    }
-  };
-
   const handleRunObjectTracking = async () => {
     if (!targetVisualClip) {
       toast('Adicione ou selecione um clipe de vídeo ou imagem na linha do tempo.', 'error');
@@ -371,15 +285,6 @@ export const AiStudioModal: React.FC = () => {
         trackingMode,
         lang,
       );
-      if (result.found === false || result.points.length === 0) {
-        setTrackOutcome({
-          result,
-          keyframeCount: 0,
-          clipName: targetVisualClip.name,
-        });
-        toast(result.summary, 'warn');
-        return;
-      }
       const applied = applyObjectTrackToStore(targetVisualClip.id, result);
       setTrackOutcome({
         result,
@@ -516,52 +421,11 @@ export const AiStudioModal: React.FC = () => {
     }
   };
 
-  const handleApplyToTimeline = async () => {
+  const handleApplyToTimeline = () => {
     if (!directorResult || directorResult.actions.length === 0) return;
-    const syncActions: AiTimelineAction[] = [];
-    const asyncActions: AiTimelineAction[] = [];
-    for (const act of directorResult.actions) {
-      if (act.type === 'cut_silences' || act.type === 'sync_audio' || act.type === 'detach_audio') {
-        asyncActions.push(act);
-      } else {
-        syncActions.push(act);
-      }
-    }
-    let totalApplied = syncActions.length > 0 ? applyAiActions(syncActions) : 0;
-
-    for (const act of asyncActions) {
-      const store = useEditorStore.getState();
-      if (act.type === 'cut_silences') {
-        const cutCount = await handleCutSilencesNow({
-          target: act.target,
-          thresholdDb: act.thresholdDb,
-          minSilenceSec: act.minSilenceSec,
-          closeGaps: act.closeGaps,
-        });
-        totalApplied += cutCount > 0 ? 1 : 0;
-      } else if (act.type === 'sync_audio') {
-        const res = await store.syncClipsByAudio();
-        if (res.synced > 0) {
-          toast(t('sync.done', { count: res.synced }), 'ok');
-          totalApplied += res.synced;
-        } else {
-          toast(t('sync.none'), 'warn');
-        }
-      } else if (act.type === 'detach_audio') {
-        const targetVideo =
-          (act.clipId ? store.project.clips.find((c) => c.id === act.clipId) : undefined) ??
-          store.project.clips.find((c) => c.kind === 'video' && !c.audioDetached);
-        if (targetVideo) {
-          store.detachAudio(targetVideo.id);
-          totalApplied += 1;
-        }
-      }
-    }
-
-    setAppliedCount(totalApplied);
-    if (syncActions.length > 0 && asyncActions.length === 0) {
-      toast(t('toast.aiApplied'), 'ok');
-    }
+    const count = applyAiActions(directorResult.actions);
+    setAppliedCount(count);
+    toast(t('toast.aiApplied'), 'ok');
   };
 
   const activeDescriptionText = directorResult?.descriptionPack
@@ -788,120 +652,6 @@ export const AiStudioModal: React.FC = () => {
                       </button>
                     );
                   })}
-                </div>
-              </div>
-
-              {/* Dedicated Audio / Video Silence Cutter Card (preserves silent/detached video!) */}
-              <div
-                className="prop-group"
-                style={{
-                  borderColor: 'color-mix(in srgb, #f43f5e 38%, var(--border))',
-                  gap: 10,
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <div
-                    className="prop-group-title"
-                    style={{
-                      margin: 0,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 7,
-                      color: 'var(--text)',
-                    }}
-                  >
-                    <VolumeX size={15} color="#f43f5e" />
-                    <span>Cortar Trechos de Silêncio (Trilha de Áudio Separada ou Vídeo)</span>
-                  </div>
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    Preserva vídeos sem áudio ou com áudio separado
-                  </span>
-                </div>
-
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {(
-                    [
-                      ['audio-only', 'Somente Trilha de Áudio / Narração'],
-                      ['video-audio', 'Vídeo + Áudio (com som ativo)'],
-                      ['selected', 'Somente Clipe Selecionado'],
-                    ] as Array<[SilenceCutTarget, string]>
-                  ).map(([id, lbl]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      className={`btn sm ${silenceTarget === id ? 'primary' : ''}`}
-                      onClick={() => setSilenceTarget(id)}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 10, alignItems: 'center' }}>
-                  <div className="slider-row" style={{ margin: 0 }}>
-                    <div className="slider-head">
-                      <span>Limiar de silêncio</span>
-                      <span>{silenceDb} dB</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-55}
-                      max={-15}
-                      value={silenceDb}
-                      onChange={(e) => setSilenceDb(Number(e.target.value))}
-                    />
-                  </div>
-                  <div className="slider-row" style={{ margin: 0 }}>
-                    <div className="slider-head">
-                      <span>Duração mínima</span>
-                      <span>{minSilenceSec.toFixed(2)}s</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.2}
-                      max={2.0}
-                      step={0.05}
-                      value={minSilenceSec}
-                      onChange={(e) => setMinSilenceSec(Number(e.target.value))}
-                    />
-                  </div>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={silenceCloseGaps}
-                      onChange={(e) => setSilenceCloseGaps(e.target.checked)}
-                    />
-                    <span>Fechar espaços (Ripple)</span>
-                  </label>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    className="btn sm primary"
-                    disabled={silenceBusy}
-                    onClick={() => void handleCutSilencesNow()}
-                  >
-                    {silenceBusy ? (
-                      <Loader2 size={13} style={{ animation: 'vfxSpinSlow 1s linear infinite' }} />
-                    ) : (
-                      <Scissors size={13} />
-                    )}
-                    {silenceBusy ? 'Analisando espectro de áudio…' : 'Analisar & Cortar Silêncios'}
-                  </button>
-                  {silenceReport && (
-                    <span style={{ fontSize: 11.5, color: 'var(--ok)', fontWeight: 600 }}>
-                      {silenceReport}
-                    </span>
-                  )}
                 </div>
               </div>
 

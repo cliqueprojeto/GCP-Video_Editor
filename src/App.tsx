@@ -509,10 +509,6 @@ export const App: React.FC = () => {
           state.addMarker();
           toast(t('toast.markerAdded'), 'info');
           break;
-        case 'prevMarker':
-        case 'nextMarker':
-          if (!state.goToMarker(action === 'nextMarker' ? 1 : -1)) toast(t('toast.noMarker'), 'info');
-          break;
         case 'toggleMute':
           if (state.selectedTrackId) state.toggleTrackMute(state.selectedTrackId);
           break;

@@ -197,14 +197,10 @@ pub(crate) fn video_start_offset(path: &str) -> f64 {
 /// Argumentos de busca e de filtro que fazem o quadro `j` da saída ser o quadro do tempo
 /// `origin + j / rate` do fluxo de vídeo, sem quadro repetido no começo.
 pub(crate) fn exact_frame_args(path: &str, origin: f64, rate: f64) -> (Option<String>, String) {
-    let timing = format!("setpts=PTS-STARTPTS,fps={rate:.6}");
-    if origin <= 0.0005 {
-        return (None, timing);
-    }
     let offset = video_start_offset(path);
     let seek = origin + offset - 0.25 / rate.max(1.0);
-    let seek = (seek > 0.0).then(|| format!("{seek:.6}"));
-    (seek, timing)
+    let seek = (origin > 0.0005 && seek > 0.0).then(|| format!("{seek:.6}"));
+    (seek, format!("setpts=PTS-STARTPTS,fps={rate:.6}"))
 }
 
 pub fn has_ffprobe() -> bool {
@@ -1101,12 +1097,6 @@ fn run_with_progress(
 // --------------------------------------------------- renderização final
 
 #[derive(Deserialize, Clone)]
-pub struct DuckInterval {
-    pub start: f64,
-    pub end: f64,
-}
-
-#[derive(Deserialize, Clone)]
 pub struct AudioClipSpec {
     pub path: String,
     /// Início na linha do tempo, relativo ao início da exportação (s)
@@ -1126,26 +1116,6 @@ pub struct AudioClipSpec {
     pub eq_mid: f64,
     pub eq_high: f64,
     pub reversed: bool,
-    #[serde(default)]
-    pub normalize_lufs: bool,
-    #[serde(default = "default_one")]
-    pub lufs_gain: f64,
-    #[serde(default)]
-    pub compressor: bool,
-    #[serde(default)]
-    pub voice_isolation: bool,
-    #[serde(default = "default_duck_gain")]
-    pub duck_gain: f64,
-    #[serde(default)]
-    pub duck_intervals: Vec<DuckInterval>,
-}
-
-fn default_one() -> f64 {
-    1.0
-}
-
-fn default_duck_gain() -> f64 {
-    0.25
 }
 
 #[derive(Deserialize)]
@@ -1202,11 +1172,6 @@ fn build_audio_graph(clips: &[AudioClipSpec], first_input: usize, total: f64) ->
         if c.noise_reduction > 0.05 {
             f.push(format!("afftdn=nr={:.1}", (c.noise_reduction * 40.0).clamp(5.0, 45.0)));
         }
-        if c.voice_isolation {
-            f.push("highpass=f=135".into());
-            f.push("lowpass=f=6800".into());
-            f.push("equalizer=f=2800:t=q:w=1.1:g=3.5".into());
-        }
         if c.eq_low.abs() > 0.5 {
             f.push(format!("equalizer=f=120:t=o:w=1.5:g={:.1}", c.eq_low));
         }
@@ -1216,18 +1181,8 @@ fn build_audio_graph(clips: &[AudioClipSpec], first_input: usize, total: f64) ->
         if c.eq_high.abs() > 0.5 {
             f.push(format!("equalizer=f=6000:t=o:w=1.5:g={:.1}", c.eq_high));
         }
-        if c.compressor {
-            f.push("acompressor=threshold=-18dB:ratio=4:attack=5:release=150".into());
-        }
         if c.reverb > 0.05 {
             f.push(format!("aecho=0.8:0.88:60:{:.2}", (0.2 + c.reverb * 0.55).min(0.8)));
-        }
-        if c.normalize_lufs {
-            if c.duration >= 3.0 {
-                f.push("loudnorm=I=-14:TP=-1.5:LRA=11".into());
-            } else {
-                f.push(format!("volume={:.3}", c.lufs_gain.clamp(0.25, 3.8)));
-            }
         }
         if c.pan.abs() > 0.01 {
             let p = c.pan.clamp(-1.0, 1.0);
@@ -1236,18 +1191,6 @@ fn build_audio_graph(clips: &[AudioClipSpec], first_input: usize, total: f64) ->
             f.push(format!("pan=stereo|c0={l:.3}*c0|c1={r:.3}*c1"));
         }
         f.push(format!("volume={:.3}", c.volume.clamp(0.0, 4.0)));
-        if !c.duck_intervals.is_empty() {
-            let dg = c.duck_gain.clamp(0.1, 0.95);
-            let conds: Vec<String> = c
-                .duck_intervals
-                .iter()
-                .take(64)
-                .map(|iv| format!("between(t,{:.3},{:.3})", iv.start.max(0.0), iv.end.max(iv.start)))
-                .collect();
-            if !conds.is_empty() {
-                f.push(format!("volume='if({}, {dg:.3}, 1)':eval=frame", conds.join("+")));
-            }
-        }
         if c.fade_in > 0.02 {
             f.push(format!("afade=t=in:st=0:d={:.3}", c.fade_in.min(c.duration)));
         }

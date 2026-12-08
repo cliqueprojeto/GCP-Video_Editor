@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 type R<T> = Result<T, String>;
 
 /// Fontes abertas ao mesmo tempo (cada uma é um fio e, quando ativa, um FFmpeg).
-const MAX_SOURCES: usize = 12;
+const MAX_SOURCES: usize = 8;
 /// Limite do cache de JPEGs por fonte.
 const CACHE_BYTES: usize = 64 << 20;
 /// Uma fonte sem pedidos por este tempo encerra o FFmpeg e o fio.
@@ -164,7 +164,7 @@ impl Decoder {
         cmd.arg("-i")
             .arg(&src.path)
             .args(["-an", "-sn", "-dn", "-vf", &filter])
-            .args(["-strict", "unofficial", "-c:v", "mjpeg", "-q:v", "6", "-f", "image2pipe", "pipe:1"])
+            .args(["-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -347,39 +347,18 @@ fn close(src: &Source) {
 }
 
 /// Pede o quadro `index` (tempo do arquivo × `rate`) e espera por ele até `wait_ms`.
-/// Quando `anchor` é informado (reprodução/pré-aquecimento), `s.want` acompanha a agulha em vez
-/// de saltar adiante em pedidos paralelos, evitando pular quadros ou reiniciar o FFmpeg à toa.
 /// Resposta vazia: o pedido foi superado por outro mais recente ou o tempo acabou.
-fn request(src: &Source, index: i64, anchor: Option<i64>, ahead: i64, wait: Duration) -> R<Vec<u8>> {
+fn request(src: &Source, index: i64, ahead: i64, wait: Duration) -> R<Vec<u8>> {
     let deadline = Instant::now() + wait;
     let mut s = lock(&src.state);
     if let Some(err) = &s.failed {
         return Err(err.clone());
     }
     s.touched = Instant::now();
-    let max_ahead = (src.rate * 4.0) as i64;
-    let base = anchor.unwrap_or(index).max(0);
-    let needed_ahead = ((index - base).max(0) + ahead.max(0)).clamp(0, max_ahead);
-    let mine = if anchor.is_some() {
-        // Reprodução/pré-aquecimento: pedidos paralelos dentro da janela atual não derrubam uns aos outros.
-        let in_same_window = base >= s.want && base <= s.want + s.ahead;
-        if base != s.want {
-            if !in_same_window || base > s.want {
-                s.seq += 1;
-                s.want = base;
-            }
-            s.ahead = needed_ahead.max(ahead.clamp(0, max_ahead));
-        } else {
-            s.ahead = s.ahead.max(needed_ahead);
-        }
-        s.seq
-    } else {
-        // Scrubbing pausado: o último ponto pedido sempre vence imediatamente.
-        s.seq += 1;
-        s.want = base;
-        s.ahead = needed_ahead;
-        s.seq
-    };
+    s.seq += 1;
+    let mine = s.seq;
+    s.want = index.max(0);
+    s.ahead = ahead.clamp(0, (src.rate * 4.0) as i64);
     src.cv.notify_all();
     loop {
         if let Some(frame) = s.frame_for(index) {
@@ -388,8 +367,7 @@ fn request(src: &Source, index: i64, anchor: Option<i64>, ahead: i64, wait: Dura
         if let Some(err) = &s.failed {
             return Err(err.clone());
         }
-        let floor = if s.running { s.start.min(s.want) } else { s.want };
-        let reachable = index >= floor && index <= s.want + s.ahead;
+        let reachable = index >= s.start.min(s.want) && index <= s.want + s.ahead;
         if s.closed || (s.seq != mine && !reachable) {
             return Ok(Vec::new());
         }
@@ -409,7 +387,6 @@ fn request(src: &Source, index: i64, anchor: Option<i64>, ahead: i64, wait: Dura
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn preview_frame(
-    webview: tauri::Webview,
     state: tauri::State<'_, PreviewFrames>,
     lane: String,
     path: String,
@@ -417,36 +394,24 @@ pub async fn preview_frame(
     max_height: u32,
     rate: f64,
     index: i64,
-    anchor: Option<i64>,
     ahead: Option<i64>,
     wait_ms: Option<u64>,
 ) -> R<tauri::ipc::Response> {
     let rate = if rate.is_finite() { rate.clamp(1.0, 120.0) } else { 30.0 };
-    // Cada janela (editor e prévia destacada no outro monitor) tem os próprios decodificadores:
-    // tamanhos diferentes não se substituem e a liberação de uma não encerra os da outra.
-    let lane = window_lane(webview.label(), &lane);
     let src = state.source(&lane, &path, max_width, max_height, rate)?;
     let wait = Duration::from_millis(wait_ms.unwrap_or(4000).min(15000));
-    let bytes = tauri::async_runtime::spawn_blocking(move || {
-        request(&src, index, anchor, ahead.unwrap_or(6), wait)
-    })
+    let bytes = tauri::async_runtime::spawn_blocking(move || request(&src, index, ahead.unwrap_or(6), wait))
         .await
         .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-fn window_lane(window: &str, lane: &str) -> String {
-    format!("{window}\u{1e}{lane}")
-}
-
 /// Encerra as fontes cujas pistas não estão mais na timeline visível.
 #[tauri::command]
-pub fn preview_release(webview: tauri::Webview, state: tauri::State<'_, PreviewFrames>, keep: Vec<String>) {
-    let prefix = window_lane(webview.label(), "");
-    let keep: Vec<String> = keep.iter().map(|k| window_lane(webview.label(), k)).collect();
+pub fn preview_release(state: tauri::State<'_, PreviewFrames>, keep: Vec<String>) {
     let mut sources = lock(&state.sources);
     sources.retain(|_, s| {
-        let alive = !s.lane.starts_with(&prefix) || keep.iter().any(|k| *k == s.lane);
+        let alive = keep.iter().any(|k| *k == s.lane);
         if !alive {
             close(s);
         }
@@ -495,7 +460,7 @@ mod tests {
         let wait = Duration::from_secs(10);
         let mut frames = Vec::new();
         for i in [0, 1, 2, 30, 31, 45, 44, 43, 10, 59] {
-            let f = request(&src, i, None, 4, wait).unwrap();
+            let f = request(&src, i, 4, wait).unwrap();
             assert!(f.len() > 128 && f[..2] == [0xFF, 0xD8] && f[f.len() - 2..] == [0xFF, 0xD9], "quadro {i}");
             frames.push((i, f));
         }
@@ -505,28 +470,17 @@ mod tests {
                 assert_eq!(i == j, f == g, "quadros {i} e {j}");
             }
         }
-        let again = request(&src, 44, None, 0, wait).unwrap();
+        let again = request(&src, 44, 0, wait).unwrap();
         assert_eq!(again, frames.iter().find(|(i, _)| *i == 44).unwrap().1);
         // Depois do fim fica o último quadro do arquivo.
-        let tail = request(&src, 200, None, 0, wait).unwrap();
-        assert_eq!(tail, request(&src, 59, None, 0, wait).unwrap());
+        let tail = request(&src, 200, 0, wait).unwrap();
+        assert_eq!(tail, request(&src, 59, 0, wait).unwrap());
         // Um pedido superado por outro distante volta vazio em vez de segurar a fila.
         let s2 = src.clone();
-        let old = std::thread::spawn(move || request(&s2, 5, None, 0, Duration::from_secs(10)));
+        let old = std::thread::spawn(move || request(&s2, 5, 0, Duration::from_secs(10)));
         std::thread::sleep(Duration::from_millis(2));
-        let _ = request(&src, 50, None, 0, wait);
+        let _ = request(&src, 50, 0, wait);
         let _ = old.join().unwrap().unwrap();
-        // Pedidos paralelos de reprodução com o mesmo anchor entregam TODOS os quadros (incluindo o primeiro!).
-        let handles: Vec<_> = (20..26)
-            .map(|idx| {
-                let s = src.clone();
-                std::thread::spawn(move || (idx, request(&s, idx, Some(20), 15, wait).unwrap()))
-            })
-            .collect();
-        for handle in handles {
-            let (idx, bytes) = handle.join().unwrap();
-            assert!(bytes.len() > 128 && bytes[..2] == [0xFF, 0xD8], "pedido paralelo pulou quadro {idx}");
-        }
         close(&src);
     }
 }

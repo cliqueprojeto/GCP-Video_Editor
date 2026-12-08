@@ -36,102 +36,28 @@ function tracePlayback() {
   return { stop: () => clearInterval(timer), text: () => samples.join(' | ') };
 }
 
-async function verifyNativePreview(path) {
-  const scrubPath = await (await fetch('/test-scrub-path')).json();
-  const { previewEngine, optimizeOnImport } = state().settings.hardware;
-  state().newProject();
-  state().updateHardwareSettings({ previewEngine: 'native', optimizeOnImport: 'off' });
-  await state().importLocalPaths([scrubPath, path], true);
-  const [scrubClip, otherClip] = state().project.clips;
-  const preview = () => window.__gcpPreview;
-  const stage = () => document.querySelector('.stage-canvas-wrap canvas');
-  const center = () => { const i = (9 * 32 + 16) * 3; return pixels(stage()).slice(i, i + 3); };
-  const shows = (color) => {
-    const rgb = center();
-    if (color === 'black') return Math.max(...rgb) < 25;
-    if (color === 'white') return Math.min(...rgb) > 215;
-    const channel = ['red', 'green', 'blue'].indexOf(color);
-    return rgb[channel] > 80 && rgb.every((value, i) => i === channel || rgb[channel] - value > 65);
-  };
-  state().setPlayhead(0.2);
-  await until(() => preview()?.mode === 'native' && shows('red'), () => 'Motor nativo: quadro vermelho ' + center() + ' modo ' + preview()?.mode);
-  state().setPlayhead(0.73342);
-  assert(state().splitAtPlayhead(scrubClip.id), 'Corte no motor nativo');
-  const nativeSeeks = [];
-  for (const [time, color] of [[0.75, 'green'], [1.65, 'blue'], [0.42, 'red'], [2.5, 'white'], [1.12, 'black'], [0.55, 'green']]) {
-    const started = performance.now();
-    state().setPlayhead(time);
-    await until(() => shows(color), () => 'Motor nativo: quadro incorreto em ' + time + ': ' + center());
-    nativeSeeks.push(Math.round(performance.now() - started));
-  }
-  for (const time of [2.7, 1.8, 0.26, 1.35, 0.62]) {
-    state().setPlayhead(time);
-    await wait(18);
-  }
-  await until(() => shows('green'), 'Motor nativo: o último ponto do arraste não foi exibido');
-  assert(Object.keys(state().transcodingAssets).length === 0, 'Motor nativo disparou conversão durante o arraste');
-  const detachedWindow = new BroadcastChannel('gcp-test-preview');
-  let detachedSample;
-  detachedWindow.onmessage = ({ data }) => { detachedSample = data; };
-  const showsDetached = (channel) => {
-    detachedWindow.postMessage('sample');
-    const rgb = detachedSample?.rgb;
-    return rgb && rgb[channel] > 80 && rgb.every((value, i) => i === channel || rgb[channel] - value > 65);
-  };
-  try {
-    const originalStage = stage();
-    document.querySelector('[title^="Destacar preview"]').click();
-    await until(() => showsDetached(1), 'Preview externo não apresentou o quadro verde');
-    assert(!detachedSample.hasPlaybackEngine && detachedSample.mediaReaders === 0,
-      'Preview externo abriu seu próprio motor ou leitor');
-    assert(!stage().getClientRects().length, 'Preview encaixado ainda visível');
-    state().setPlayhead(1.65);
-    await until(() => showsDetached(2), 'Preview externo não acompanhou a busca do quadro azul');
-    state().setPlayhead(0.1);
-    await until(() => showsDetached(0), 'Preview externo não voltou ao quadro vermelho');
-    state().setPlaying(true);
-    await until(() => showsDetached(1), 'Preview externo não atualizou o quadro durante a reprodução');
-    state().setPlaying(false);
-    document.querySelector('.preview-detached-placeholder button').click();
-    await until(() => stage()?.getClientRects().length, 'O preview não voltou à janela principal');
-    assert(stage() === originalStage, 'Recolher a prévia recriou o compositor');
-    await log('Preview externo apresentou quadros da janela principal sem criar leitores ou relógio próprios');
-  } finally {
-    detachedWindow.close();
-  }
-  const secondStart = state().project.clips.find(c => c.assetId === otherClip.assetId).start;
-  state().setPlayhead(Math.max(0, secondStart - 0.6));
-  await wait(300);
-  const presentedBefore = preview().presented;
-  const crossStart = performance.now();
-  state().setPlaying(true);
-  await until(() => state().playhead > secondStart + 0.8, () => 'Motor nativo parou no corte em ' + state().playhead.toFixed(3));
-  const crossMs = Math.round(performance.now() - crossStart);
-  const presented = preview().presented - presentedBefore;
-  state().setPlaying(false);
-  assert(!shows('red') && Math.max(...center()) > 30, 'Motor nativo não mostrou o segundo arquivo: ' + center());
-  assert(presented > 15, 'Motor nativo apresentou poucos quadros: ' + presented);
-  assert(crossMs < 3500, 'Motor nativo demorou ' + crossMs + ' ms para atravessar o corte');
-  const firstAudioTime = secondStart + 1.4;
-  state().setPlayhead(firstAudioTime);
-  await wait(300);
-  state().setPlaying(true);
-  const sound = () => [...document.querySelectorAll('audio[data-active="true"], video[data-active="true"]')]
-    .find(reader => !reader.paused && !reader.muted && !reader.seeking);
-  await until(() => sound() && state().playhead > firstAudioTime + 0.25,
-    'Motor nativo não retomou áudio e vídeo após a busca');
-  for (let i = 0; i < 6; i++) {
-    const reader = sound();
-    assert(reader && Math.abs(reader.currentTime - (state().playhead - secondStart)) < 0.16,
-      'Motor nativo perdeu sincronia com o leitor de áudio');
-    await wait(80);
-  }
-  state().setPlaying(false);
-  await log('Motor nativo: quadros exatos em ' + nativeSeeks.join(', ') + ' ms; corte entre arquivos em ' + crossMs + ' ms com ' + presented + ' quadros');
-  state().updateHardwareSettings({ previewEngine, optimizeOnImport });
-}
-
-async function verifyEditor(path, platform) {
+try {
+  state().setLang('pt', true);
+  // The checks below read the WebView <video> readers: they cover the compatibility engine.
+  // The native frame server (FFmpeg per source) is checked in its own section further down.
+  state().updateHardwareSettings({ previewEngine: 'webview' });
+  const platform = await getPlatformInfo();
+  const path = await (await fetch('/test-media-path')).json();
+  await until(() => document.querySelector('.stage-canvas-wrap canvas'), 'Editor não abriu');
+  await until(() => document.querySelector('[aria-label="Projetos recentes"]'), 'Seletor de projetos ao iniciar');
+  document.querySelector('[aria-label="Projetos recentes"] button[aria-label="Fechar"]').click();
+  const originalCanvas = document.querySelector('.stage-canvas-wrap canvas');
+  document.querySelector('button[title="Tela cheia (Esc para sair)"]').click();
+  await until(() => document.querySelector('.preview-stage.preview-fullscreen .preview-fs-btn'), 'Entrada em tela cheia');
+  assert(document.querySelector('.stage-canvas-wrap canvas') === originalCanvas, 'Tela cheia recriou a prévia');
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+  await until(() => !document.querySelector('.preview-stage.preview-fullscreen'), 'Esc não encerrou a tela cheia');
+  document.querySelector('button[title="Tela cheia (Esc para sair)"]').click();
+  await until(() => document.querySelector('.preview-fs-btn'), 'Segunda entrada em tela cheia');
+  document.querySelector('.preview-fs-btn').click();
+  await until(() => !document.querySelector('.preview-stage.preview-fullscreen'), 'Botão não encerrou a tela cheia');
+  assert(document.querySelector('.stage-canvas-wrap canvas') === originalCanvas, 'Saída de tela cheia recriou a prévia');
+  await log('Tela cheia, Esc e botão de saída aprovados');
   state().newProject();
   state().setPlayhead(25);
   await state().importLocalPaths([path, path], true);
@@ -342,6 +268,56 @@ async function verifyEditor(path, platform) {
     frameSources.dispose();
   }
   await log('Máscara, efeito e transição sobre vários vídeos: corte em ' + layeredMs + ' ms; exportação com um leitor por camada');
+  // Native preview engine: one FFmpeg decoder per source in its own thread serves exact frames.
+  // Known colors across a cut between two files, while paused, while dragging and while playing.
+  if (state().hardwareDetected.ffmpegAvailable && platform.os !== 'android') {
+    state().newProject();
+    state().updateHardwareSettings({ previewEngine: 'native', optimizeOnImport: 'off' });
+    await state().importLocalPaths([scrubPath, path], true);
+    const [scrubClip, otherClip] = state().project.clips;
+    const preview = () => window.__gcpPreview;
+    const stage = () => document.querySelector('.stage-canvas-wrap canvas');
+    const center = () => { const i = (9 * 32 + 16) * 3; return pixels(stage()).slice(i, i + 3); };
+    const shows = (color) => {
+      const rgb = center();
+      if (color === 'black') return Math.max(...rgb) < 25;
+      if (color === 'white') return Math.min(...rgb) > 215;
+      const channel = ['red', 'green', 'blue'].indexOf(color);
+      return rgb[channel] > 80 && rgb.every((value, i) => i === channel || rgb[channel] - value > 65);
+    };
+    state().setPlayhead(0.2);
+    await until(() => preview()?.mode === 'native' && shows('red'), () => 'Motor nativo: quadro vermelho ' + center() + ' modo ' + preview()?.mode);
+    state().setPlayhead(0.73342);
+    assert(state().splitAtPlayhead(scrubClip.id), 'Corte no motor nativo');
+    const nativeSeeks = [];
+    for (const [time, color] of [[0.75, 'green'], [1.65, 'blue'], [0.42, 'red'], [2.5, 'white'], [1.12, 'black'], [0.55, 'green']]) {
+      const started = performance.now();
+      state().setPlayhead(time);
+      await until(() => shows(color), () => 'Motor nativo: quadro incorreto em ' + time + ': ' + center());
+      nativeSeeks.push(Math.round(performance.now() - started));
+    }
+    for (const time of [2.7, 1.8, 0.26, 1.35, 0.62]) {
+      state().setPlayhead(time);
+      await wait(18);
+    }
+    await until(() => shows('green'), 'Motor nativo: o último ponto do arraste não foi exibido');
+    assert(Object.keys(state().transcodingAssets).length === 0, 'Motor nativo disparou conversão durante o arraste');
+    const secondStart = state().project.clips.find(c => c.assetId === otherClip.assetId).start;
+    state().setPlayhead(Math.max(0, secondStart - 0.6));
+    await wait(300);
+    const presentedBefore = preview().presented;
+    const crossStart = performance.now();
+    state().setPlaying(true);
+    await until(() => state().playhead > secondStart + 0.8, () => 'Motor nativo parou no corte em ' + state().playhead.toFixed(3));
+    const crossMs = Math.round(performance.now() - crossStart);
+    const presented = preview().presented - presentedBefore;
+    state().setPlaying(false);
+    assert(!shows('red') && Math.max(...center()) > 30, 'Motor nativo não mostrou o segundo arquivo: ' + center());
+    assert(presented > 15, 'Motor nativo apresentou poucos quadros: ' + presented);
+    assert(crossMs < 3500, 'Motor nativo demorou ' + crossMs + ' ms para atravessar o corte');
+    await log('Motor nativo: quadros exatos em ' + nativeSeeks.join(', ') + ' ms; corte entre arquivos em ' + crossMs + ' ms com ' + presented + ' quadros');
+    state().updateHardwareSettings({ previewEngine: 'webview' });
+  }
   const { renderFrame } = await import('../../src/lib/compositor');
   const { DEFAULT_MOTION } = await import('../../src/lib/motion');
   const frame = document.createElement('canvas');
@@ -414,49 +390,6 @@ async function verifyEditor(path, platform) {
     assert(JSON.parse(await readTextFileNative(projectPath)).name === 'Alterações para salvar', 'Descartar preserva o arquivo');
     await log('Projetos recentes, X da janela, cancelar, salvar e descartar confirmados');
   }
-}
-
-if (location.hash.startsWith('#preview')) {
-  const monitor = new BroadcastChannel('gcp-test-preview');
-  monitor.onmessage = () => {
-    const canvas = document.querySelector('.detached-preview canvas');
-    if (!canvas) return;
-    const i = (9 * 32 + 16) * 3;
-    monitor.postMessage({
-      rgb: pixels(canvas).slice(i, i + 3),
-      mediaReaders: document.querySelectorAll('video[data-src], audio[data-src]').length,
-      hasPlaybackEngine: Boolean(window.__gcpPreview),
-    });
-  };
-} else try {
-  state().setLang('pt', true);
-  // The checks below read the WebView <video> readers: they cover the compatibility engine.
-  // The native frame server (FFmpeg per source) is checked in its own section further down.
-  state().updateHardwareSettings({ previewEngine: 'webview' });
-  const platform = await getPlatformInfo();
-  const path = await (await fetch('/test-media-path')).json();
-  await until(() => document.querySelector('.stage-canvas-wrap canvas'), 'Editor não abriu');
-  await until(() => document.querySelector('[aria-label="Projetos recentes"]'), 'Seletor de projetos ao iniciar');
-  document.querySelector('[aria-label="Projetos recentes"] button[aria-label="Fechar"]').click();
-  const originalCanvas = document.querySelector('.stage-canvas-wrap canvas');
-  document.querySelector('button[title="Tela cheia (Esc para sair)"]').click();
-  await until(() => document.querySelector('.preview-stage.preview-fullscreen .preview-fs-btn'), 'Entrada em tela cheia');
-  assert(document.querySelector('.stage-canvas-wrap canvas') === originalCanvas, 'Tela cheia recriou a prévia');
-  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
-  await until(() => !document.querySelector('.preview-stage.preview-fullscreen'), 'Esc não encerrou a tela cheia');
-  document.querySelector('button[title="Tela cheia (Esc para sair)"]').click();
-  await until(() => document.querySelector('.preview-fs-btn'), 'Segunda entrada em tela cheia');
-  document.querySelector('.preview-fs-btn').click();
-  await until(() => !document.querySelector('.preview-stage.preview-fullscreen'), 'Botão não encerrou a tela cheia');
-  assert(document.querySelector('.stage-canvas-wrap canvas') === originalCanvas, 'Saída de tela cheia recriou a prévia');
-  await log('Tela cheia, Esc e botão de saída aprovados');
-  const previewOnly = await (await fetch('/test-preview-only')).json();
-  if (platform.os !== 'android') {
-    await until(() => state().hardwareDetected.ffmpegChecked, 'Detecção do FFmpeg não terminou');
-    if (previewOnly) assert(state().hardwareDetected.ffmpegAvailable, 'FFmpeg indisponível para o motor nativo');
-    if (state().hardwareDetected.ffmpegAvailable) await verifyNativePreview(path);
-  }
-  if (!previewOnly) await verifyEditor(path, platform);
   await log('PASS');
 } catch (error) {
   await log('FAIL ' + error + '; ' + (error.stack || '') + '; mídia ' + JSON.stringify({

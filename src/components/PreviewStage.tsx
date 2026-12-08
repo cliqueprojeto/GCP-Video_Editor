@@ -33,7 +33,6 @@ import { usePlaybackEngine } from '../lib/usePlaybackEngine';
 import {
   canDetachPreview,
   closeDetachedPreview,
-  mirrorPreviewFrames,
   openDetachedPreview,
   openPreviewChannel,
   setElementFullscreen,
@@ -88,8 +87,6 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
   const stageRef = useRef<HTMLElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const mirrorRef = useRef<ReturnType<typeof mirrorPreviewFrames> | null>(null);
-  const changingDetached = useRef(false);
   const activeStrokeRef = useRef<DrawingStroke | null>(null);
   const draggingOverlayRef = useRef<{
     clipId: string;
@@ -112,8 +109,9 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
   const engine = usePlaybackEngine({
     canvasRef,
     viewportRef,
-    onFrame: (canvas) => mirrorRef.current?.offer(canvas),
-    keepRendering: detached,
+    isClockMaster: true,
+    withAudio: true,
+    renderEnabled: !detached,
     selectedClipId,
     activeStrokeRef,
     onUndecodable: (assetId) => void ensurePlayable(assetId, 'compat'),
@@ -127,67 +125,66 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
     const channel = openPreviewChannel((msg) => {
       const st = useEditorStore.getState();
       if (msg.type === 'hello') {
-        sendClock(st);
-        if (canvasRef.current) frames.offer(canvasRef.current);
-        frames.connect();
-      } else if (msg.type === 'framePresented') {
-        frames.acknowledge();
+        channel.post({ type: 'project', project: st.project });
+        channel.post({ type: 'clock', playhead: st.playhead, playing: st.playing });
       } else if (msg.type === 'command') {
         if (msg.cmd === 'togglePlay') st.togglePlay();
         else if (msg.cmd === 'step') st.stepFrames(msg.value ?? 1);
         else if (msg.cmd === 'seek' && typeof msg.value === 'number') st.setPlayhead(msg.value);
         else if (msg.cmd === 'dock') {
-          void handleDock();
+          useUiStore.getState().setPreviewDetached(false);
         }
       } else if (msg.type === 'closed') {
         useUiStore.getState().setPreviewDetached(false);
       }
     });
-    const frames = mirrorPreviewFrames(channel.post);
-    mirrorRef.current = frames;
-    const sendClock = (s: ReturnType<typeof useEditorStore.getState>) =>
-      channel.post({ type: 'clock', playhead: s.playhead, playing: s.playing, fps: s.project.fps });
-    const unsub = useEditorStore.subscribe((s, previous) => {
-      if (s.playhead !== previous.playhead || s.playing !== previous.playing || s.project.fps !== previous.project.fps) {
-        sendClock(s);
+    let projectTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastProject = useEditorStore.getState().project;
+    const unsub = useEditorStore.subscribe((s) => {
+      channel.post({ type: 'clock', playhead: s.playhead, playing: s.playing });
+      if (s.project !== lastProject) {
+        lastProject = s.project;
+        if (projectTimer) clearTimeout(projectTimer);
+        projectTimer = setTimeout(() => channel.post({ type: 'project', project: lastProject }), 120);
       }
     });
-    channel.post({ type: 'requestHello' });
     return () => {
       unsub();
-      mirrorRef.current = null;
-      frames.close();
+      if (projectTimer) clearTimeout(projectTimer);
       channel.close();
     };
   }, [detached]);
 
-  const handleDetach = async () => {
-    if (changingDetached.current) return;
-    changingDetached.current = true;
-    try {
-      if (fullscreen) await toggleFullscreen(false);
-      setDetached(true);
-      const ok = await openDetachedPreview(`${project.name} — Preview`, () => setDetached(false));
-      if (!ok) {
-        setDetached(false);
-        toast('Não foi possível abrir a janela de preview externa.', 'error');
-        return;
+  // Tauri: the user may close the external window with the OS button.
+  useEffect(() => {
+    if (!detached) return;
+    let unlisten: (() => void) | null = null;
+    void import('../lib/platform').then(async ({ isTauri }) => {
+      if (!isTauri()) return;
+      const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+      const win = await WebviewWindow.getByLabel('preview');
+      if (win) {
+        unlisten = await win.once('tauri://destroyed', () => setDetached(false));
       }
-      toast('Preview destacado: arraste a janela para o outro monitor (tela cheia automática com 2 monitores).', 'ok');
-    } finally {
-      changingDetached.current = false;
+    });
+    return () => unlisten?.();
+  }, [detached, setDetached]);
+
+  const handleDetach = async () => {
+    if (fullscreen) await toggleFullscreen(false);
+    setDetached(true);
+    const ok = await openDetachedPreview(`${project.name} — Preview`);
+    if (!ok) {
+      setDetached(false);
+      toast('Não foi possível abrir a janela de preview externa.', 'error');
+      return;
     }
+    toast('Preview destacado: arraste a janela para o outro monitor (tela cheia automática com 2 monitores).', 'ok');
   };
 
   const handleDock = async () => {
-    if (changingDetached.current) return;
-    changingDetached.current = true;
-    try {
-      await closeDetachedPreview();
-      setDetached(false);
-    } finally {
-      changingDetached.current = false;
-    }
+    setDetached(false);
+    await closeDetachedPreview();
   };
 
   // ------------------------------------------------------------ fullscreen
@@ -442,24 +439,6 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
                 </option>
               ))}
             </select>
-            <select
-              className="select"
-              style={{ width: 'auto', padding: '3px 8px', fontSize: 11.5 }}
-              value={project.reframe ?? 'smart'}
-              onChange={(e) => {
-                const mode = e.target.value as NonNullable<typeof project.reframe>;
-                setAspectRatio(project.aspectRatio, mode);
-                toast(t(`reframe.toast.${mode}`), 'ok');
-              }}
-              aria-label={t('reframe.title')}
-              title={t('reframe.hint')}
-            >
-              <option value="smart">{t('reframe.smart')}</option>
-              <option value="fill">{t('reframe.fill')}</option>
-              <option value="fit">{t('reframe.fit')}</option>
-              <option value="blur">{t('reframe.blur')}</option>
-              <option value="keep">{t('reframe.keep')}</option>
-            </select>
             <span className="pv-fps" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{project.fps} FPS</span>
             <select
               className="select"
@@ -482,9 +461,9 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <button
               className={`tl-tool-btn ${drawBrush.active ? 'active' : ''}`}
-              disabled={detached}
               onClick={() => setDrawBrush({ active: !drawBrush.active })}
               title={t('draw.toggle')}
+              disabled={detached}
             >
               <Pencil size={13} /> <span className="pv-label">{t('draw.title')}</span>
             </button>
@@ -493,6 +472,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
               style={{ width: 28, height: 28 }}
               onClick={handleSnapshot}
               title={t('utilities.snapshot')}
+              disabled={detached}
             >
               <Camera size={14} />
             </button>
@@ -520,18 +500,18 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
       )}
 
       <div className="canvas-viewport" ref={viewportRef}>
-        {detached && (
+        {detached ? (
           <div className="preview-detached-placeholder">
             <MonitorUp size={34} color="var(--accent)" />
             <strong>Preview em janela externa</strong>
+            <span>O vídeo está sendo exibido na janela destacada (ideal no segundo monitor).</span>
             <button className="btn primary sm" onClick={() => void handleDock()}>
               <PanelTopClose size={13} /> Recolher para o editor
             </button>
           </div>
-        )}
-        {(
+        ) : (
           <>
-            {!detached && drawBrush.active && (
+            {drawBrush.active && (
               <div className="draw-floating-bar">
                 {(['pen', 'highlighter', 'neon', 'eraser'] as const).map((tool) => (
                   <button
@@ -593,7 +573,6 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
 
             <div
               className={`stage-canvas-wrap ${drawBrush.active ? 'drawing-active' : ''}`}
-              style={detached ? { display: 'none' } : undefined}
               onDoubleClick={(event) => {
                 if (event.target === canvasRef.current && !drawBrush.active && !eyedropperOn) void toggleFullscreen();
               }}

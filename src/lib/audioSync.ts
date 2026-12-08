@@ -21,135 +21,83 @@ export interface SyncMatch {
   confidence: number;
 }
 
-/** Turns loudness into a combined feature (log-loudness + positive onsets) that survives different microphones and gains. */
-function buildFeature(envelope: ArrayLike<number>, step: number): Float32Array {
+/** Turns loudness into "how much louder than a moment ago", which survives different microphones. */
+function onsets(envelope: ArrayLike<number>, step: number): Float32Array {
   const length = Math.floor(envelope.length / step);
-  if (length === 0) return new Float32Array(0);
   const level = new Float32Array(length);
-  let meanLvl = 0;
   for (let i = 0; i < length; i++) {
     let sum = 0;
-    for (let j = 0; j < step; j++) sum += Math.abs(envelope[i * step + j]);
-    const v = Math.log(1e-4 + sum / step);
-    level[i] = v;
-    meanLvl += v;
+    for (let j = 0; j < step; j++) sum += envelope[i * step + j];
+    level[i] = Math.log(1e-4 + sum / step);
   }
-  meanLvl /= length;
-
-  // Combine zero-mean log-envelope (captures speech cadence & pauses) with onset spikes (captures transients)
   const out = new Float32Array(length);
   let mean = 0;
-  for (let i = 0; i < length; i++) {
-    const envPart = level[i] - meanLvl;
-    const onsetPart = i > 0 ? Math.max(0, level[i] - level[i - 1]) * 1.8 : 0;
-    out[i] = envPart * 0.45 + onsetPart * 0.55;
+  for (let i = 1; i < length; i++) {
+    out[i] = Math.max(0, level[i] - level[i - 1]);
     mean += out[i];
   }
-  mean /= length;
+  mean /= Math.max(1, length);
+  let energy = 0;
   for (let i = 0; i < length; i++) {
     out[i] -= mean;
+    energy += out[i] * out[i];
   }
+  const norm = Math.sqrt(energy) || 1;
+  for (let i = 0; i < length; i++) out[i] /= norm;
   return out;
 }
 
-/** Normalized cross-correlation over overlapping stretches (invariant to clip length and gain differences). */
-function correlateNormalized(a: Float32Array, b: Float32Array, lagFrom: number, lagTo: number) {
+function correlate(a: Float32Array, b: Float32Array, lagFrom: number, lagTo: number) {
   let best = -Infinity;
   let bestLag = 0;
   let sum = 0;
   let sumSq = 0;
   let count = 0;
-  // Require a meaningful shared stretch so edge overlaps cannot win by coincidence.
-  const minOverlap = Math.max(6, Math.floor(Math.min(a.length, b.length) * 0.25));
+  // Very short overlaps correlate by chance: require a meaningful shared stretch.
+  const minOverlap = Math.max(8, Math.min(a.length, b.length) * 0.2);
   for (let lag = lagFrom; lag <= lagTo; lag++) {
     const from = Math.max(0, -lag);
     const to = Math.min(b.length, a.length - lag);
-    const overlap = to - from;
-    if (overlap < minOverlap) continue;
+    if (to - from < minOverlap) continue;
     let dot = 0;
-    let energyA = 0;
-    let energyB = 0;
-    for (let i = from; i < to; i++) {
-      const va = a[i + lag];
-      const vb = b[i];
-      dot += va * vb;
-      energyA += va * va;
-      energyB += vb * vb;
-    }
-    const denom = Math.sqrt(energyA * energyB);
-    if (denom < 1e-8) continue;
-    // Slight preference for wider overlaps when correlation ties
-    const ncc = dot / denom;
-    sum += ncc;
-    sumSq += ncc * ncc;
+    for (let i = from; i < to; i++) dot += a[i + lag] * b[i];
+    sum += dot;
+    sumSq += dot * dot;
     count++;
-    if (ncc > best) {
-      best = ncc;
+    if (dot > best) {
+      best = dot;
       bestLag = lag;
     }
   }
   const mean = count ? sum / count : 0;
   const deviation = count ? Math.sqrt(Math.max(1e-12, sumSq / count - mean * mean)) : 1;
-  return {
-    lag: bestLag,
-    peak: best,
-    sharpness: count > 4 ? (best - mean) / deviation : 0,
-  };
-}
-
-/**
- * Slices a loudness envelope to match a clip's trimmed range (`trimStart .. trimStart + duration`).
- */
-export function sliceEnvelopeForClip(
-  envelope: ArrayLike<number>,
-  trimStart: number,
-  duration: number,
-  rate = SYNC_RATE,
-): Float32Array {
-  const from = Math.max(0, Math.floor(Math.max(0, trimStart) * rate));
-  const to = Math.min(envelope.length, Math.ceil(Math.max(0, trimStart + duration) * rate));
-  if (to <= from) return new Float32Array(0);
-  const out = new Float32Array(to - from);
-  for (let i = from; i < to; i++) out[i - from] = envelope[i];
-  return out;
+  return { lag: bestLag, peak: best, sharpness: count > 4 ? (best - mean) / deviation : 0 };
 }
 
 /**
  * Finds where `target` sits inside `reference`. Coarse search over every possible position at
- * 10 values/s, then a fine search at 100 values/s around the best candidates.
+ * 10 values/s, then a fine search at 100 values/s around the best candidate.
  */
 export function findSyncOffset(
   reference: ArrayLike<number>,
   target: ArrayLike<number>,
   rate = SYNC_RATE,
 ): SyncMatch | null {
-  const minSamples = Math.max(20, Math.round(rate * 0.5));
-  if (reference.length < minSamples || target.length < minSamples) return null;
-
   const coarseStep = Math.max(1, Math.round(rate / 10));
-  const refCoarse = buildFeature(reference, coarseStep);
-  const tgtCoarse = buildFeature(target, coarseStep);
-  const coarse = correlateNormalized(refCoarse, tgtCoarse, -tgtCoarse.length, refCoarse.length);
+  if (reference.length < rate || target.length < rate) return null;
+  const refCoarse = onsets(reference, coarseStep);
+  const tgtCoarse = onsets(target, coarseStep);
+  const coarse = correlate(refCoarse, tgtCoarse, -tgtCoarse.length, refCoarse.length);
   if (!Number.isFinite(coarse.peak)) return null;
 
-  const refFine = buildFeature(reference, 1);
-  const tgtFine = buildFeature(target, 1);
+  const refFine = onsets(reference, 1);
+  const tgtFine = onsets(target, 1);
   const centre = coarse.lag * coarseStep;
-  const fineRadius = Math.max(coarseStep * 3, 25);
-  const fine = correlateNormalized(refFine, tgtFine, centre - fineRadius, centre + fineRadius);
+  const fine = correlate(refFine, tgtFine, centre - coarseStep * 2, centre + coarseStep * 2);
   const lag = Number.isFinite(fine.peak) ? fine.lag : centre;
-  const peakNcc = Math.max(coarse.peak, Number.isFinite(fine.peak) ? fine.peak : -1);
-
-  // Combine sharpness (z-score) from coarse & fine with absolute NCC peak so short clips
-  // (where theoretical max z-score is bounded by sqrt(N)) still score high on genuine matches,
-  // while unrelated signals (low NCC & low sharpness) are cleanly rejected.
-  const bestSharpness = Math.max(coarse.sharpness, Number.isFinite(fine.sharpness) ? fine.sharpness : 0);
-  const sharpScore = Math.max(0, Math.min(1, (bestSharpness - 3.0) / 4.5));
-  const nccScore = Math.max(0, Math.min(1, (peakNcc - 0.24) / 0.46));
-  const confidence =
-    peakNcc >= 0.62
-      ? Math.max(nccScore, sharpScore)
-      : Math.min(1, sharpScore * 0.6 + nccScore * 0.4);
+  // A true match towers over every other position: unrelated recordings peak around 3.5–5.5
+  // standard deviations above the average alignment, real matches well beyond 8.
+  const confidence = Math.max(0, Math.min(1, (coarse.sharpness - 5) / 5));
   return { offsetSec: lag / rate, confidence };
 }
 

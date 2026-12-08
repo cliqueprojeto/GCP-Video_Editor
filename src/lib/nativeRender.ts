@@ -11,13 +11,6 @@ import { setChromaKeyQuality } from './chromaKey';
 import type { MediaAsset, ProjectData, TimelineClip } from '../types/editor';
 import { renderFrame, type MediaSource } from './compositor';
 import { getHiddenMediaHost, needsCrossOrigin } from './usePlaybackEngine';
-import {
-  computeDuckIntervalsForClip,
-  DUCK_GAIN,
-  estimateClipNormalizeGain,
-  loadAllDynamicsEnvelopes,
-  type DuckInterval,
-} from './audioDynamics';
 
 /** A stretch of the timeline to export; several are joined one after the other. */
 export interface ExportSegment {
@@ -64,12 +57,6 @@ interface AudioClipSpec {
   eq_mid: number;
   eq_high: number;
   reversed: boolean;
-  normalize_lufs: boolean;
-  lufs_gain: number;
-  compressor: boolean;
-  voice_isolation: boolean;
-  duck_gain: number;
-  duck_intervals: DuckInterval[];
 }
 
 function host(): HTMLDivElement {
@@ -436,7 +423,6 @@ async function buildAudioPlan(
   const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
   const assetMap = new Map(project.assets.map((a) => [a.id, a]));
   const hasSolo = project.tracks.some((t) => t.solo);
-  const envelopes = await loadAllDynamicsEnvelopes(project);
   const specs: AudioClipSpec[] = [];
 
   for (const clip of project.clips) {
@@ -445,7 +431,7 @@ async function buildAudioPlan(
     if (!asset || asset.missing) continue;
     const isAudioKind = clip.kind === 'audio' || clip.kind === 'voiceover' || clip.kind === 'sfx';
     if (!isAudioKind && !(clip.kind === 'video' && asset.hasAudio)) continue;
-    if (clip.audio.muted || clip.audioDetached || (clip.audio.volume ?? 1) <= 0.001) continue;
+    if (clip.audio.muted || (clip.audio.volume ?? 1) <= 0.001) continue;
     const track = trackMap.get(clip.trackId);
     if (!track || track.muted || (hasSolo && !track.solo)) continue;
     const clipEnd = clip.start + clip.duration;
@@ -464,13 +450,6 @@ async function buildAudioPlan(
       ? (clip.trimStart || 0) + cutTail * speed
       : (clip.trimStart || 0) + cutHead * speed;
 
-    const lufsGain = clip.audio.normalizeLufs
-      ? estimateClipNormalizeGain(clip, asset, envelopes.get(asset.id))
-      : 1;
-    const duckIntervals = clip.audio.autoDucking
-      ? computeDuckIntervalsForClip(project, clip, visStart, visEnd, envelopes)
-      : [];
-
     specs.push({
       path,
       start: visStart - start + offset,
@@ -487,12 +466,6 @@ async function buildAudioPlan(
       eq_mid: clip.audio.eqBands?.[2] ?? 0,
       eq_high: clip.audio.eqBands?.[4] ?? 0,
       reversed: Boolean(clip.reversed),
-      normalize_lufs: Boolean(clip.audio.normalizeLufs),
-      lufs_gain: lufsGain,
-      compressor: Boolean(clip.audio.compressor),
-      voice_isolation: Boolean(clip.audio.voiceIsolation),
-      duck_gain: DUCK_GAIN,
-      duck_intervals: duckIntervals,
     });
   }
   return specs;

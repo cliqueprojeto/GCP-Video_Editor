@@ -21,17 +21,10 @@ export const SFX_IDS = [
   'bass-drop',
   'laser',
   'sparkle',
-  // UI & Mouse & Social
+  // UI & Mouse
   'mouse-click',
   'double-click',
   'keyboard-type',
-  'like-pop',
-  'dislike-thud',
-  'bell-ring',
-  'subscribe-chime',
-  'chalk-write',
-  'pen-write',
-  'news-alert',
   // Cartoon & Comedy
   'cartoon-boing',
   'slide-whistle-up',
@@ -480,18 +473,6 @@ export class AudioEngine {
     }
   }
 
-  /** Seconds rendered by the graph but still queued before the output device. */
-  getOutputDelay(now: number): number | undefined {
-    const ctx = this.ctx;
-    if (ctx?.state !== 'running') return undefined;
-    const stamp = ctx.getOutputTimestamp?.();
-    if (stamp?.contextTime !== undefined && stamp.performanceTime && now - stamp.performanceTime < 500) {
-      return Math.max(0, ctx.currentTime - stamp.contextTime - (now - stamp.performanceTime) / 1000);
-    }
-    if (ctx.outputLatency > 0) return (ctx.baseLatency || 0) + ctx.outputLatency;
-    return undefined;
-  }
-
   setMasterVolume(volume: number): void {
     const ctx = this.getContext();
     if (!ctx || !this.masterGain) return;
@@ -758,10 +739,6 @@ export class AudioEngine {
     this.updateClipDsp(clipId, dsp, trackVolume, isMuted);
   }
 
-  hasClip(clipId: string): boolean {
-    return this.chains.has(clipId);
-  }
-
   /**
    * Updates all real-time DSP parameters for an attached clip without audio clicks.
    */
@@ -771,8 +748,7 @@ export class AudioEngine {
     trackVolume = 1,
     isMuted = false,
     envelopeMultiplier = 1,
-    duckMultiplier = 1,
-    lufsGain?: number
+    duckMultiplier = 1
   ): void {
     const ctx = this.ctx;
     const chain = this.chains.get(clipId);
@@ -817,7 +793,7 @@ export class AudioEngine {
       chain.eqFilters[i].gain.setTargetAtTime(gainDb, now, tc);
     }
 
-    // Dynamics Compressor (also gently engages when normalizeLufs boosts loud transients)
+    // Dynamics Compressor
     if (dsp.compressor) {
       chain.compressor.threshold.setTargetAtTime(
         clamp(dsp.compressorThreshold ?? -18, -40, 0),
@@ -829,9 +805,6 @@ export class AudioEngine {
         now,
         tc
       );
-    } else if (dsp.normalizeLufs) {
-      chain.compressor.threshold.setTargetAtTime(-12, now, tc);
-      chain.compressor.ratio.setTargetAtTime(2.5, now, tc);
     } else {
       chain.compressor.threshold.setTargetAtTime(0, now, tc);
       chain.compressor.ratio.setTargetAtTime(1, now, tc);
@@ -867,21 +840,18 @@ export class AudioEngine {
     // Stereo Pan
     chain.panner.pan.setTargetAtTime(clamp(dsp.pan || 0, -1, 1), now, tc);
 
-    // Volume + measured -14 LUFS normalization gain + Auto-ducking + Fade envelope
-    const lufsLift = dsp.normalizeLufs
-      ? clamp(lufsGain ?? 1.25, 0.25, 3.8)
-      : 1.0;
+    // Volume + LUFS normalization lift + Auto-ducking + Fade envelope
+    const lufsLift = dsp.normalizeLufs ? 1.18 : 1.0;
     const effectiveMuted = isMuted || dsp.muted;
     const finalGain = effectiveMuted
       ? 0
       : clamp(dsp.volume ?? 1, 0, 2) *
         clamp(trackVolume, 0, 2) *
         clamp(envelopeMultiplier, 0, 1) *
-        clamp(duckMultiplier, 0.1, 1) *
+        clamp(duckMultiplier, 0.15, 1) *
         lufsLift;
 
-    const gainTc = duckMultiplier < 0.99 ? 0.055 : 0.025;
-    chain.outputGain.gain.setTargetAtTime(finalGain, now, gainTc);
+    chain.outputGain.gain.setTargetAtTime(finalGain, now, 0.012);
   }
 
   detachClip(clipId: string): void {
@@ -929,17 +899,10 @@ const SFX_DURATIONS: Record<EffectId, number> = {
   'bass-drop': 1.55,
   laser: 0.45,
   sparkle: 1.15,
-  // UI & Mouse & Social
+  // UI & Mouse
   'mouse-click': 0.12,
   'double-click': 0.28,
   'keyboard-type': 0.55,
-  'like-pop': 0.42,
-  'dislike-thud': 0.38,
-  'bell-ring': 1.15,
-  'subscribe-chime': 0.95,
-  'chalk-write': 1.65,
-  'pen-write': 1.55,
-  'news-alert': 1.25,
   // Cartoon & Comedy
   'cartoon-boing': 0.75,
   'slide-whistle-up': 0.65,
@@ -1713,253 +1676,6 @@ export async function renderSfxBuffer(sfxId: string): Promise<AudioBuffer> {
         n.start(t);
         thock.start(t);
         thock.stop(t + 0.035);
-      });
-      break;
-    }
-
-    case 'like-pop': {
-      // Crisp upbeat social "like" pop + bright harmonic sparkle
-      const pop = ctx.createOscillator();
-      pop.type = 'sine';
-      pop.frequency.setValueAtTime(340, 0);
-      pop.frequency.exponentialRampToValueAtTime(880, 0.065);
-      pop.frequency.exponentialRampToValueAtTime(620, 0.14);
-      const pg = ctx.createGain();
-      pg.gain.setValueAtTime(0.001, 0);
-      pg.gain.linearRampToValueAtTime(0.85, 0.01);
-      pg.gain.exponentialRampToValueAtTime(0.001, 0.16);
-      pop.connect(pg);
-      pg.connect(master);
-      pop.start(0);
-      pop.stop(0.17);
-
-      // Two sparkling chimes
-      [1318.5, 1760].forEach((freq, i) => {
-        const t0 = 0.055 + i * 0.06;
-        const ch = ctx.createOscillator();
-        ch.type = 'triangle';
-        ch.frequency.setValueAtTime(freq, t0);
-        const cg = ctx.createGain();
-        cg.gain.setValueAtTime(0.001, t0);
-        cg.gain.linearRampToValueAtTime(0.35, t0 + 0.012);
-        cg.gain.exponentialRampToValueAtTime(0.001, t0 + 0.24);
-        ch.connect(cg);
-        cg.connect(master);
-        ch.start(t0);
-        ch.stop(t0 + 0.26);
-      });
-      break;
-    }
-
-    case 'dislike-thud': {
-      // Tactile click followed by soft downward tone
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(360, 0);
-      osc.frequency.exponentialRampToValueAtTime(145, 0.22);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.001, 0);
-      g.gain.linearRampToValueAtTime(0.75, 0.012);
-      g.gain.exponentialRampToValueAtTime(0.001, 0.34);
-      osc.connect(g);
-      g.connect(master);
-      osc.start(0);
-      osc.stop(0.36);
-
-      const n = ctx.createBufferSource();
-      n.buffer = createNoiseBuffer(ctx, 0.04, 412);
-      const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.value = 1400;
-      const ng = ctx.createGain();
-      ng.gain.setValueAtTime(0.45, 0);
-      ng.gain.exponentialRampToValueAtTime(0.001, 0.035);
-      n.connect(lp);
-      lp.connect(ng);
-      ng.connect(master);
-      n.start(0);
-      break;
-    }
-
-    case 'bell-ring': {
-      // Double metallic notification bell ring with shimmering inharmonic overtones
-      [0.0, 0.22].forEach((hitStart, hitIdx) => {
-        const partials = [
-          { freq: 1180, amp: 0.55, decay: 0.72 },
-          { freq: 2375, amp: 0.32, decay: 0.52 },
-          { freq: 3560, amp: 0.18, decay: 0.36 },
-          { freq: 4820, amp: 0.1, decay: 0.22 },
-        ];
-        partials.forEach((p) => {
-          const osc = ctx.createOscillator();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(p.freq * (hitIdx === 1 ? 1.015 : 1), hitStart);
-          const g = ctx.createGain();
-          g.gain.setValueAtTime(0.001, hitStart);
-          g.gain.linearRampToValueAtTime(p.amp * (hitIdx === 1 ? 0.85 : 1), hitStart + 0.006);
-          g.gain.exponentialRampToValueAtTime(0.0008, hitStart + p.decay);
-          osc.connect(g);
-          g.connect(master);
-          osc.start(hitStart);
-          osc.stop(hitStart + p.decay + 0.02);
-        });
-      });
-      break;
-    }
-
-    case 'subscribe-chime': {
-      // Crisp button click followed by uplifting creator chime + subtle bell ring
-      const clickN = ctx.createBufferSource();
-      clickN.buffer = createNoiseBuffer(ctx, 0.03, 505);
-      const hp = ctx.createBiquadFilter();
-      hp.type = 'bandpass';
-      hp.frequency.value = 2800;
-      const cg = ctx.createGain();
-      cg.gain.setValueAtTime(0.6, 0);
-      cg.gain.exponentialRampToValueAtTime(0.001, 0.025);
-      clickN.connect(hp);
-      hp.connect(cg);
-      cg.connect(master);
-      clickN.start(0);
-
-      const notes = [
-        { t: 0.07, f: 523.25, d: 0.32 },
-        { t: 0.16, f: 659.25, d: 0.36 },
-        { t: 0.26, f: 783.99, d: 0.45 },
-        { t: 0.38, f: 1046.5, d: 0.52 },
-      ];
-      notes.forEach((n) => {
-        const osc = ctx.createOscillator();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(n.f, n.t);
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.001, n.t);
-        g.gain.linearRampToValueAtTime(0.42, n.t + 0.015);
-        g.gain.exponentialRampToValueAtTime(0.001, n.t + n.d);
-        osc.connect(g);
-        g.connect(master);
-        osc.start(n.t);
-        osc.stop(n.t + n.d + 0.02);
-      });
-      break;
-    }
-
-    case 'chalk-write': {
-      // Realistic chalkboard scraping strokes with organic hand rhythm & slate friction
-      const rand = mulberry32(811);
-      const strokeCount = 9;
-      for (let i = 0; i < strokeCount; i++) {
-        const t0 = i * 0.17 + rand() * 0.025;
-        const len = 0.095 + rand() * 0.06;
-        if (t0 + len > duration) break;
-
-        const n = ctx.createBufferSource();
-        n.buffer = createNoiseBuffer(ctx, len + 0.02, 820 + i * 29);
-
-        // Chalk-on-slate resonant friction band (1.9 - 3.8 kHz)
-        const bp = ctx.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.frequency.setValueAtTime(2100 + rand() * 1500, t0);
-        bp.frequency.linearRampToValueAtTime(1750 + rand() * 1400, t0 + len);
-        bp.Q.value = 3.2;
-
-        // Secondary gritty slate texture
-        const hp = ctx.createBiquadFilter();
-        hp.type = 'highpass';
-        hp.frequency.value = 1100;
-
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.001, t0);
-        g.gain.linearRampToValueAtTime(0.42 + rand() * 0.18, t0 + 0.016);
-        g.gain.linearRampToValueAtTime(0.28 + rand() * 0.16, t0 + len * 0.65);
-        g.gain.exponentialRampToValueAtTime(0.001, t0 + len);
-
-        const pan = ctx.createStereoPanner();
-        pan.pan.value = -0.35 + (i / strokeCount) * 0.7;
-
-        n.connect(bp);
-        bp.connect(hp);
-        hp.connect(g);
-        g.connect(pan);
-        pan.connect(master);
-        n.start(t0);
-
-        // Tiny initial chalk tap on the board
-        const tap = ctx.createOscillator();
-        tap.type = 'sine';
-        tap.frequency.setValueAtTime(860 + rand() * 340, t0);
-        tap.frequency.exponentialRampToValueAtTime(340, t0 + 0.018);
-        const tg = ctx.createGain();
-        tg.gain.setValueAtTime(0.14, t0);
-        tg.gain.exponentialRampToValueAtTime(0.001, t0 + 0.02);
-        tap.connect(tg);
-        tg.connect(pan);
-        tap.start(t0);
-        tap.stop(t0 + 0.025);
-      }
-      break;
-    }
-
-    case 'pen-write': {
-      // Smooth fountain pen / marker / brush strokes gliding across paper/whiteboard
-      const rand = mulberry32(913);
-      const strokes = 10;
-      for (let i = 0; i < strokes; i++) {
-        const t0 = i * 0.145 + rand() * 0.02;
-        const len = 0.085 + rand() * 0.05;
-        if (t0 + len > duration) break;
-
-        const n = ctx.createBufferSource();
-        n.buffer = createNoiseBuffer(ctx, len + 0.02, 920 + i * 23);
-
-        const bp = ctx.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.frequency.setValueAtTime(3200 + rand() * 2000, t0);
-        bp.frequency.linearRampToValueAtTime(2600 + rand() * 1800, t0 + len);
-        bp.Q.value = 1.9;
-
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.001, t0);
-        g.gain.linearRampToValueAtTime(0.32 + rand() * 0.14, t0 + 0.014);
-        g.gain.exponentialRampToValueAtTime(0.001, t0 + len);
-
-        const pan = ctx.createStereoPanner();
-        pan.pan.value = -0.3 + (i / strokes) * 0.6;
-
-        n.connect(bp);
-        bp.connect(g);
-        g.connect(pan);
-        pan.connect(master);
-        n.start(t0);
-      }
-      break;
-    }
-
-    case 'news-alert': {
-      // Broadcast breaking news 4-pulse stinger
-      const pulses = [
-        { t: 0.0, f: 587.33, d: 0.14 },
-        { t: 0.16, f: 587.33, d: 0.14 },
-        { t: 0.32, f: 880.0, d: 0.24 },
-        { t: 0.58, f: 1174.66, d: 0.58 },
-      ];
-      pulses.forEach((p) => {
-        const osc = ctx.createOscillator();
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(p.f, p.t);
-        const lp = ctx.createBiquadFilter();
-        lp.type = 'lowpass';
-        lp.frequency.setValueAtTime(3400, p.t);
-        lp.frequency.exponentialRampToValueAtTime(1200, p.t + p.d);
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.001, p.t);
-        g.gain.linearRampToValueAtTime(0.45, p.t + 0.012);
-        g.gain.exponentialRampToValueAtTime(0.001, p.t + p.d);
-        osc.connect(lp);
-        lp.connect(g);
-        g.connect(master);
-        osc.start(p.t);
-        osc.stop(p.t + p.d + 0.02);
       });
       break;
     }
@@ -3407,11 +3123,8 @@ export class VoiceoverRecorder {
   private chunks: Blob[] = [];
   private rafId: number | null = null;
   private startedAt = 0;
-  private pausedAt = 0;
-  private pausedAccumMs = 0;
   private mimeType = 'audio/webm';
   private recording = false;
-  private paused = false;
   private smoothedLevel = 0;
 
   /**
@@ -3454,55 +3167,6 @@ export class VoiceoverRecorder {
 
   isRecording(): boolean {
     return this.recording;
-  }
-
-  isPaused(): boolean {
-    return this.paused;
-  }
-
-  getElapsedSeconds(): number {
-    if (!this.recording || this.startedAt <= 0) return 0;
-    const refNow = this.paused && this.pausedAt > 0 ? this.pausedAt : performance.now();
-    return Math.max(0, (refNow - this.startedAt - this.pausedAccumMs) / 1000);
-  }
-
-  pause(): boolean {
-    if (!this.recording || this.paused || !this.recorder) return false;
-    try {
-      if (this.recorder.state === 'recording' && typeof this.recorder.pause === 'function') {
-        this.recorder.pause();
-      } else if (this.stream) {
-        this.stream.getAudioTracks().forEach((tr) => {
-          tr.enabled = false;
-        });
-      }
-      this.paused = true;
-      this.pausedAt = performance.now();
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  resume(): boolean {
-    if (!this.recording || !this.paused || !this.recorder) return false;
-    try {
-      if (this.recorder.state === 'paused' && typeof this.recorder.resume === 'function') {
-        this.recorder.resume();
-      } else if (this.stream) {
-        this.stream.getAudioTracks().forEach((tr) => {
-          tr.enabled = true;
-        });
-      }
-      if (this.pausedAt > 0) {
-        this.pausedAccumMs += performance.now() - this.pausedAt;
-      }
-      this.paused = false;
-      this.pausedAt = 0;
-      return true;
-    } catch {
-      return false;
-    }
   }
 
   /**
@@ -3560,12 +3224,6 @@ export class VoiceoverRecorder {
 
       const tickMeter = () => {
         if (!this.recording || !this.analyser) return;
-        if (this.paused) {
-          this.smoothedLevel *= 0.8;
-          onLevel?.(Number(this.smoothedLevel.toFixed(3)), -60);
-          this.rafId = requestAnimationFrame(tickMeter);
-          return;
-        }
         this.analyser.getFloatTimeDomainData(timeData);
         let sumSq = 0;
         let peak = 0;
@@ -3584,15 +3242,9 @@ export class VoiceoverRecorder {
         this.rafId = requestAnimationFrame(tickMeter);
       };
       this.recording = true;
-      this.paused = false;
-      this.pausedAt = 0;
-      this.pausedAccumMs = 0;
       this.rafId = requestAnimationFrame(tickMeter);
     } else {
       this.recording = true;
-      this.paused = false;
-      this.pausedAt = 0;
-      this.pausedAccumMs = 0;
     }
 
     this.mimeType = pickBestRecordingMimeType();
@@ -3624,7 +3276,7 @@ export class VoiceoverRecorder {
     }
 
     const recorder = this.recorder;
-    const elapsedSec = Math.max(0.1, this.getElapsedSeconds());
+    const elapsedSec = Math.max(0.1, (performance.now() - this.startedAt) / 1000);
 
     const blob = await new Promise<Blob>((resolve, reject) => {
       recorder.onstop = () => {
@@ -3689,9 +3341,6 @@ export class VoiceoverRecorder {
 
   private async cleanup(): Promise<void> {
     this.recording = false;
-    this.paused = false;
-    this.pausedAt = 0;
-    this.pausedAccumMs = 0;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;

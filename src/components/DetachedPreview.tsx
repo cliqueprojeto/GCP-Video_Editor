@@ -1,60 +1,50 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Maximize2, Minimize2, PanelTopClose, Pause, Play } from 'lucide-react';
+import { useEditorStore } from '../store/editorStore';
+import { usePlaybackEngine } from '../lib/usePlaybackEngine';
 import { openPreviewChannel, setElementFullscreen } from '../lib/previewSync';
+import { resolveProjectMedia } from '../lib/mediaResolver';
 import { formatTimecode } from './PreviewStage';
 
 /**
- * External display of the editor's composed frames. Transport commands go back to the editor.
+ * Content of the external preview window (second monitor). It mirrors the editor's project and
+ * playhead through a BroadcastChannel and draws with the same compositor; audio stays in the editor.
  */
 export const DetachedPreview: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const [{ playhead, playing, fps }, setClock] = useState({ playhead: 0, playing: false, fps: 30 });
+  const project = useEditorStore((s) => s.project);
+  const playhead = useEditorStore((s) => s.playhead);
+  const playing = useEditorStore((s) => s.playing);
   const [ready, setReady] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const fullscreenRef = useRef(false);
   const channelRef = useRef<ReturnType<typeof openPreviewChannel> | null>(null);
 
+  usePlaybackEngine({
+    canvasRef,
+    viewportRef: rootRef,
+    isClockMaster: false,
+    withAudio: false,
+    renderEnabled: true,
+    maxCanvasEdge: 3840,
+  });
+
   useEffect(() => {
+    useEditorStore.getState().initApp();
     document.title = 'GCP-Video Editor — Preview';
-    const present = (picture: CanvasImageSource, width: number, height: number) => {
-      const canvas = canvasRef.current;
-      if (!canvas || channelRef.current !== channel) return;
-      if (canvas.width !== width) canvas.width = width;
-      if (canvas.height !== height) canvas.height = height;
-      const ctx = canvas.getContext('2d', { alpha: false });
-      if (!ctx) return;
-      ctx.drawImage(picture, 0, 0);
-      setReady(true);
-    };
+    let resolveSeq = 0;
     const channel = openPreviewChannel((msg) => {
-      if (msg.type === 'requestHello') {
-        channel.post({ type: 'hello' });
-      } else if (msg.type === 'clock') {
-        setClock(msg);
-      } else if (msg.type === 'frame') {
-        const picture = msg.picture;
-        if (picture instanceof Blob) {
-          const url = URL.createObjectURL(picture);
-          const image = new Image();
-          void (async () => {
-            try {
-              image.src = url;
-              await image.decode();
-              present(image, image.naturalWidth, image.naturalHeight);
-            } finally {
-              URL.revokeObjectURL(url);
-              channel.post({ type: 'framePresented' });
-            }
-          })().catch(() => {});
-        } else {
-          try {
-            present(picture, picture.width, picture.height);
-          } finally {
-            picture.close();
-            channel.post({ type: 'framePresented' });
-          }
-        }
+      if (msg.type === 'clock') {
+        useEditorStore.setState({ playhead: msg.playhead, playing: msg.playing });
+      } else if (msg.type === 'project') {
+        const seq = ++resolveSeq;
+        // Media URLs are rebuilt for this window (disk path or IndexedDB vault).
+        void resolveProjectMedia(msg.project).then(({ project: resolved }) => {
+          if (seq !== resolveSeq) return;
+          useEditorStore.setState({ project: resolved });
+          setReady(true);
+        });
       }
     });
     channelRef.current = channel;
@@ -67,9 +57,7 @@ export const DetachedPreview: React.FC = () => {
         setFullscreen(true);
       }
     }).catch(() => {});
-    queueMicrotask(() => {
-      if (channelRef.current === channel) channel.post({ type: 'hello' });
-    });
+    channel.post({ type: 'hello' });
     const onUnload = () => channel.post({ type: 'closed' });
     window.addEventListener('beforeunload', onUnload);
 
@@ -114,11 +102,18 @@ export const DetachedPreview: React.FC = () => {
 
   const dock = () => {
     channelRef.current?.post({ type: 'command', cmd: 'dock' });
+    channelRef.current?.post({ type: 'closed' });
+    window.close();
+    void import('../lib/platform').then(async ({ isTauri }) => {
+      if (!isTauri()) return;
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      await getCurrentWindow().close();
+    });
   };
 
   return (
     <div ref={rootRef} className="detached-preview" onDoubleClick={() => void toggleFullscreen()}>
-      <canvas ref={canvasRef} />
+      <canvas ref={canvasRef} style={{ aspectRatio: `${project.width} / ${project.height}` }} />
       {!ready && (
         <div style={{ position: 'absolute', color: '#9ca3af', fontSize: 13 }}>Conectando ao editor...</div>
       )}
@@ -130,7 +125,7 @@ export const DetachedPreview: React.FC = () => {
         >
           {playing ? <Pause size={15} /> : <Play size={15} />}
         </button>
-        <span>{formatTimecode(playhead, fps)}</span>
+        <span>{formatTimecode(playhead, project.fps)}</span>
         <button className="icon-btn" onClick={() => void toggleFullscreen()} title="Tela cheia (F)">
           {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
         </button>

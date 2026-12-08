@@ -5,8 +5,6 @@
  * window and the exported video render exactly the same frames.
  */
 
-import { applyPixelTintTransform } from './canvasColor';
-
 export type PremiumVfxType =
   | 'fire'
   | 'embers'
@@ -622,23 +620,19 @@ function drawEnergyAura(
   k: number,
   t: number,
 ) {
-  // 1/4-scale blur + hue shift via cross-platform pixel buffer (works on WebKitGTK/Cairo!)
+  // 1/4-scale blur is 50x faster on WebKitGTK/Cairo CPU and visually identical for a soft aura!
   const sw = Math.max(32, Math.round(w * 0.25));
   const sh = Math.max(18, Math.round(h * 0.25));
   const copy = getScratch('pvfx-aura', sw, sh);
   if (!copy) return;
   const pulse = 0.6 + 0.4 * Math.sin(t * 5);
-  const blurR = Math.max(2, Math.round((6 + 14 * k * pulse) * 0.25));
+  const blurPx = Math.max(1.5, Math.round((8 + 20 * k * pulse) * 0.25));
+  copy.ctx.filter = `blur(${blurPx}px) saturate(3) hue-rotate(${Math.round(t * 40) % 360}deg)`;
   copy.ctx.drawImage(layer, 0, 0, sw, sh);
-  applyPixelTintTransform(copy.ctx, sw, sh, {
-    saturate: 2.8,
-    brightness: 1.25,
-    hueDeg: Math.round(t * 48) % 360,
-    blurRadius: blurR,
-  });
+  copy.ctx.filter = 'none';
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
-  ctx.globalAlpha = 0.42 + 0.48 * k * pulse;
+  ctx.globalAlpha = 0.35 + 0.45 * k * pulse;
   ctx.imageSmoothingEnabled = true;
   ctx.drawImage(copy.canvas, 0, 0, w, h);
   ctx.restore();
@@ -767,30 +761,27 @@ function drawHologram(
 ) {
   const copy = copyLayer(layer);
   if (!copy) return;
-  applyPixelTintTransform(copy.ctx, w, h, {
-    grayscale: true,
-    brightness: 1.25,
-    contrast: 1.15,
-  });
   ctx.save();
   ctx.clearRect(0, 0, w, h);
-  ctx.globalAlpha = 0.72 + 0.25 * Math.sin(t * 9) * k;
+  ctx.globalAlpha = 0.7 + 0.25 * Math.sin(t * 9) * k;
+  ctx.filter = 'grayscale(1) brightness(1.25) contrast(1.1)';
   ctx.drawImage(copy.canvas, 0, 0);
+  ctx.filter = 'none';
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-atop';
-  ctx.fillStyle = `rgba(30,210,255,${(0.48 + 0.32 * k).toFixed(3)})`;
+  ctx.fillStyle = `rgba(40,200,255,${(0.45 + 0.3 * k).toFixed(3)})`;
   ctx.fillRect(0, 0, w, h);
   // Glitch slices
   const frame = Math.floor(t * 14);
-  if (rnd(frame, 3) > 0.65) {
+  if (rnd(frame, 3) > 0.7) {
     const sy = rnd(frame, 4) * h;
-    const sh = h * 0.055;
+    const sh = h * 0.05;
     ctx.globalCompositeOperation = 'source-over';
-    ctx.drawImage(copy.canvas, 0, sy, w, sh, (rnd(frame, 5) - 0.5) * w * 0.065 * k, sy, w, sh);
+    ctx.drawImage(copy.canvas, 0, sy, w, sh, (rnd(frame, 5) - 0.5) * w * 0.06 * k, sy, w, sh);
   }
   // Scanlines
   ctx.globalCompositeOperation = 'source-atop';
-  ctx.fillStyle = 'rgba(0,30,60,0.38)';
+  ctx.fillStyle = 'rgba(0,30,60,0.35)';
   const off = (t * 40) % 4;
   for (let y = off; y < h; y += 4) ctx.fillRect(0, y, w, 1.5);
   ctx.restore();
@@ -841,21 +832,18 @@ function drawNightVision(
 ) {
   const copy = copyLayer(layer);
   if (!copy) return;
-  applyPixelTintTransform(copy.ctx, w, h, {
-    grayscale: true,
-    brightness: 1.3 + 0.5 * k,
-    contrast: 1.28,
-  });
   ctx.save();
   ctx.clearRect(0, 0, w, h);
+  ctx.filter = `grayscale(1) brightness(${(1.3 + 0.5 * k).toFixed(2)}) contrast(1.25)`;
   ctx.drawImage(copy.canvas, 0, 0);
+  ctx.filter = 'none';
   ctx.globalCompositeOperation = 'multiply';
   ctx.fillStyle = 'rgb(70,255,90)';
   ctx.fillRect(0, 0, w, h);
   ctx.globalCompositeOperation = 'source-over';
   // Noise
   const frame = Math.floor(t * 24);
-  ctx.fillStyle = 'rgba(200,255,200,0.16)';
+  ctx.fillStyle = 'rgba(200,255,200,0.12)';
   for (let i = 0; i < 400 * k; i++) {
     ctx.fillRect(rnd(i, frame) * w, rnd(frame, i) * h, 1.5, 1.5);
   }
@@ -1118,19 +1106,16 @@ function drawOldFilm(
   if (!copy) return;
   const frame = Math.floor(t * 18);
   const jitter = (rnd(frame, 1) - 0.5) * h * 0.012 * k;
-  applyPixelTintTransform(copy.ctx, w, h, {
-    sepia: 0.55 + 0.42 * k,
-    contrast: 1.18,
-    brightness: 0.94 + rnd(frame, 2) * 0.14,
-  });
   ctx.save();
   ctx.clearRect(0, 0, w, h);
+  ctx.filter = `sepia(${(0.5 + 0.5 * k).toFixed(2)}) contrast(1.15) brightness(${(0.95 + rnd(frame, 2) * 0.12).toFixed(2)})`;
   ctx.drawImage(copy.canvas, 0, jitter);
+  ctx.filter = 'none';
   // Scratches
-  ctx.strokeStyle = 'rgba(255,250,235,0.42)';
+  ctx.strokeStyle = 'rgba(255,250,235,0.35)';
   ctx.lineWidth = 1;
   for (let i = 0; i < 3; i++) {
-    if (rnd(frame, i + 3) < 0.5) continue;
+    if (rnd(frame, i + 3) < 0.55) continue;
     const x = rnd(frame, i + 4) * w;
     ctx.beginPath();
     ctx.moveTo(x, 0);
@@ -1138,9 +1123,9 @@ function drawOldFilm(
     ctx.stroke();
   }
   // Dust (batched into 1 draw call)
-  ctx.fillStyle = 'rgba(20,15,10,0.65)';
+  ctx.fillStyle = 'rgba(20,15,10,0.6)';
   ctx.beginPath();
-  for (let i = 0; i < 28 * k; i++) {
+  for (let i = 0; i < 25 * k; i++) {
     const r = 0.6 + rnd(i, frame) * 2.4;
     const dx = rnd(frame, i * 3) * w;
     const dy = rnd(i * 3, frame) * h;
@@ -1151,7 +1136,7 @@ function drawOldFilm(
   // Vignette
   const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.3, w / 2, h / 2, Math.hypot(w, h) / 2);
   g.addColorStop(0, 'rgba(0,0,0,0)');
-  g.addColorStop(1, `rgba(20,10,0,${(0.68 * k).toFixed(3)})`);
+  g.addColorStop(1, `rgba(20,10,0,${(0.65 * k).toFixed(3)})`);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, w, h);
   ctx.restore();

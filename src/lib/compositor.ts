@@ -1,5 +1,4 @@
 import type {
-  AnimatedButtonStyle,
   ColorGrade,
   DrawingStroke,
   IconStyleConfig,
@@ -19,17 +18,10 @@ import type {
 import { computeClipGainEnvelope } from './audioEngine';
 import { drawPremiumVfx } from './vfxPremium';
 import { drawTextWithEffect } from './textEffects';
-import { drawVideoFrameOverlay } from './videoFrames';
 import { renderKeyedSource } from './chromaKey';
 import { easeKeyframe, evaluateTransform } from './keyframes';
 import { applyMotionToTransform, evaluateMotion, hasMotion } from './motion';
 import { previewVfxDensity } from './hardwareTuning';
-import {
-  applyColorGradeToCanvas,
-  applyPixelTintTransform,
-  hasActiveColorGrade,
-  supportsCanvasFilter,
-} from './canvasColor';
 
 export type MediaSource =
   | HTMLVideoElement
@@ -219,31 +211,28 @@ function drawColorOverlays(
   w: number,
   h: number,
   color: ColorGrade,
-  time: number,
-  skipTempTint = false
+  time: number
 ): void {
-  if (!skipTempTint) {
-    // Warm / Cool temperature tint overlay (fallback when canvas is tainted)
-    const temp = clamp(color.temperature || 0, -100, 100);
-    if (Math.abs(temp) > 1) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'soft-light';
-      ctx.globalAlpha = Math.abs(temp) / 180;
-      ctx.fillStyle = temp > 0 ? '#ff9d3b' : '#3ba8ff';
-      ctx.fillRect(0, 0, w, h);
-      ctx.restore();
-    }
+  // Warm / Cool temperature tint overlay
+  const temp = clamp(color.temperature || 0, -100, 100);
+  if (Math.abs(temp) > 1) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.globalAlpha = Math.abs(temp) / 210;
+    ctx.fillStyle = temp > 0 ? '#ff9d3b' : '#3ba8ff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  }
 
-    // Green / Magenta tint overlay
-    const tint = clamp(color.tint || 0, -100, 100);
-    if (Math.abs(tint) > 1) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'soft-light';
-      ctx.globalAlpha = Math.abs(tint) / 210;
-      ctx.fillStyle = tint > 0 ? '#ff4fd8' : '#39e58c';
-      ctx.fillRect(0, 0, w, h);
-      ctx.restore();
-    }
+  // Green / Magenta tint overlay
+  const tint = clamp(color.tint || 0, -100, 100);
+  if (Math.abs(tint) > 1) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.globalAlpha = Math.abs(tint) / 240;
+    ctx.fillStyle = tint > 0 ? '#ff4fd8' : '#39e58c';
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
   }
 
   // Vignette radial gradient
@@ -1140,100 +1129,54 @@ function applyPostVfxToLayer(
     }
 
     case 'chromatic': {
-      const shiftPx = Math.max(2, Math.round(w * 0.016 * inten * (0.85 + 0.15 * Math.sin(t * 6))));
-      let didPixelShift = false;
-      try {
-        const srcImg = ctx.getImageData(0, 0, w, h);
-        const src = srcImg.data;
-        const outImg = ctx.createImageData(w, h);
-        const dst = outImg.data;
-        for (let y = 0; y < h; y++) {
-          const row = y * w;
-          for (let x = 0; x < w; x++) {
-            const i = (row + x) * 4;
-            const rx = Math.min(w - 1, x + shiftPx);
-            const bx = Math.max(0, x - shiftPx);
-            dst[i] = src[(row + rx) * 4];           // Red shifted right
-            dst[i + 1] = src[i + 1];                // Green stays centered
-            dst[i + 2] = src[(row + bx) * 4 + 2];   // Blue shifted left
-            dst[i + 3] = src[i + 3];
-          }
-        }
-        ctx.putImageData(outImg, 0, 0);
-        didPixelShift = true;
-      } catch {
-        didPixelShift = false;
-      }
-      if (!didPixelShift) {
-        const copy = getScratchCanvas('vfx-copy', w, h);
-        if (copy) {
-          copy.ctx.drawImage(layerCanvas, 0, 0);
-          ctx.save();
-          ctx.globalCompositeOperation = 'screen';
-          ctx.globalAlpha = 0.35 * inten;
-          ctx.drawImage(copy.canvas, shiftPx, 0);
-          ctx.drawImage(copy.canvas, -shiftPx, 0);
-          ctx.restore();
-        }
-      }
+      const copy = getScratchCanvas('vfx-copy', w, h);
+      if (!copy) break;
+      copy.ctx.drawImage(layerCanvas, 0, 0);
+      const shift = Math.max(2, w * 0.012 * inten) * (0.85 + 0.15 * Math.sin(t * 6));
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.22 * inten;
+      ctx.drawImage(copy.canvas, shift, 0);
+      ctx.drawImage(copy.canvas, -shift, 0);
+      ctx.restore();
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'color';
+      const grad = ctx.createLinearGradient(0, 0, w, 0);
+      grad.addColorStop(0, `rgba(255,40,90,${(0.18 * inten).toFixed(3)})`);
+      grad.addColorStop(0.5, 'rgba(0,0,0,0)');
+      grad.addColorStop(1, `rgba(0,220,255,${(0.18 * inten).toFixed(3)})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
       break;
     }
 
     case 'vhs-retro': {
-      // Authentic VHS: subtle horizontal wobble + chroma bleed + scanlines + rolling tracking bar + grain
-      const copy = getScratchCanvas('vfx-copy', w, h);
-      if (copy) {
-        copy.ctx.drawImage(layerCanvas, 0, 0);
-        const wobbleBands = 6;
-        const frame = Math.floor(t * 15);
-        for (let b = 0; b < wobbleBands; b++) {
-          const by = Math.floor((b / wobbleBands) * h);
-          const bh = Math.ceil(h / wobbleBands);
-          const dx = (hash2d(b * 4.7, frame) - 0.5) * w * 0.012 * inten;
-          ctx.drawImage(copy.canvas, 0, by, w, bh, dx, by, w, bh);
-        }
-      }
+      // Scanlines + warm tape tint + tracking bar
       ctx.save();
-      // Subtle magenta/cyan tape tint
-      ctx.globalCompositeOperation = 'screen';
-      ctx.fillStyle = `rgba(110, 45, 160, ${(0.12 * inten).toFixed(3)})`;
-      ctx.fillRect(0, 0, w, h);
-      ctx.globalCompositeOperation = 'source-over';
-      // Crisp scanlines
-      ctx.fillStyle = `rgba(0, 0, 0, ${(0.3 * inten).toFixed(3)})`;
-      const step = Math.max(2, Math.round(h / 170));
+      ctx.fillStyle = `rgba(0, 0, 0, ${(0.22 * inten).toFixed(3)})`;
+      const step = Math.max(3, Math.round(h / 180));
       for (let y = 0; y < h; y += step * 2) {
         ctx.fillRect(0, y, w, step);
       }
-      // Rolling VHS tracking distortion bar
-      const barY = ((t * 0.24) % 1) * h;
-      const barH = Math.max(10, h * 0.065);
+      // Rolling VHS tracking line
+      const barY = ((t * 0.22) % 1) * h;
+      const barH = Math.max(6, h * 0.045);
       const grad = ctx.createLinearGradient(0, barY, 0, barY + barH);
       grad.addColorStop(0, 'rgba(255,255,255,0)');
-      grad.addColorStop(0.5, `rgba(255,255,255,${(0.36 * inten).toFixed(3)})`);
+      grad.addColorStop(0.5, `rgba(255,255,255,${(0.24 * inten).toFixed(3)})`);
       grad.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = grad;
       ctx.fillRect(0, barY, w, barH);
-      // Retro REC / PLAY indicator stamp
-      const fs = Math.max(12, Math.round(Math.min(w, h) * 0.032));
-      ctx.font = `700 ${fs}px "JetBrains Mono", monospace`;
-      ctx.fillStyle = `rgba(255, 255, 255, ${(0.65 * inten).toFixed(2)})`;
-      ctx.fillText('▶ PLAY  SP', w * 0.04, h * 0.08);
       ctx.restore();
-      drawFilmGrain(ctx, w, h, Math.min(1, inten * 0.95), t);
+      drawFilmGrain(ctx, w, h, inten * 0.65, t);
       break;
     }
 
     case 'film-grain': {
-      drawFilmGrain(ctx, w, h, Math.min(1, inten * 1.45), t);
-      // Warm organic cinema micro-vignette so the grain feels tactile
-      ctx.save();
-      const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.hypot(w, h) * 0.56);
-      g.addColorStop(0, 'rgba(0,0,0,0)');
-      g.addColorStop(1, `rgba(18,12,6,${(0.28 * inten).toFixed(3)})`);
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-      ctx.restore();
+      drawFilmGrain(ctx, w, h, inten, t);
       break;
     }
 
@@ -1245,7 +1188,7 @@ function applyPostVfxToLayer(
       const inner = outer * (0.42 - pulse * 0.14 * inten);
       const grad = ctx.createRadialGradient(cx, cy, Math.max(1, inner), cx, cy, outer);
       grad.addColorStop(0, 'rgba(0,0,0,0)');
-      grad.addColorStop(1, `rgba(0,0,0,${(inten * (0.5 + pulse * 0.45)).toFixed(3)})`);
+      grad.addColorStop(1, `rgba(0,0,0,${(inten * (0.45 + pulse * 0.45)).toFixed(3)})`);
       ctx.save();
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
@@ -1254,31 +1197,22 @@ function applyPostVfxToLayer(
     }
 
     case 'cinema-flicker': {
-      const frame = Math.floor(t * 24);
-      const flick = hash2d(frame, 17.3);
-      const darkAlpha = flick * 0.36 * inten;
+      const flick = hash2d(Math.floor(t * 24), 17.3);
+      const darkAlpha = flick * 0.24 * inten;
       ctx.save();
-      if (flick > 0.55) {
-        ctx.fillStyle = `rgba(0,0,0,${darkAlpha.toFixed(3)})`;
-        ctx.fillRect(0, 0, w, h);
-      } else {
-        ctx.globalCompositeOperation = 'screen';
-        ctx.fillStyle = `rgba(255,244,218,${((0.55 - flick) * 0.22 * inten).toFixed(3)})`;
-        ctx.fillRect(0, 0, w, h);
-        ctx.globalCompositeOperation = 'source-over';
-      }
-      // Vertical hairline film scratches
-      if (flick > 0.45) {
+      ctx.fillStyle = `rgba(0,0,0,${darkAlpha.toFixed(3)})`;
+      ctx.fillRect(0, 0, w, h);
+      // Vertical hairline film scratch
+      if (flick > 0.72) {
         const sx = hash2d(Math.floor(t * 12), 91.1) * w;
-        ctx.strokeStyle = `rgba(255,252,235,${(0.36 * inten).toFixed(3)})`;
-        ctx.lineWidth = Math.max(1, w / 960);
+        ctx.strokeStyle = `rgba(255,255,255,${(0.22 * inten).toFixed(3)})`;
+        ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(sx, 0);
-        ctx.lineTo(sx + (flick - 0.5) * 6, h);
+        ctx.lineTo(sx + (flick - 0.5) * 4, h);
         ctx.stroke();
       }
       ctx.restore();
-      drawFilmGrain(ctx, w, h, inten * 0.65, t);
       break;
     }
 
@@ -1345,9 +1279,9 @@ function applyPostVfxToLayer(
       const cy = h * (0.5 + Math.cos(t * 0.7) * 0.16);
       const r = Math.min(w, h) * (0.48 - inten * 0.22);
       const grad = ctx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r * 1.45);
-      grad.addColorStop(0, 'rgba(255,255,230,0.12)');
-      grad.addColorStop(0.55, 'rgba(0,0,0,0.18)');
-      grad.addColorStop(1, `rgba(0,0,0,${(0.5 + inten * 0.45).toFixed(3)})`);
+      grad.addColorStop(0, 'rgba(255,255,230,0.08)');
+      grad.addColorStop(0.55, 'rgba(0,0,0,0.12)');
+      grad.addColorStop(1, `rgba(0,0,0,${(0.45 + inten * 0.45).toFixed(3)})`);
       ctx.save();
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
@@ -1356,38 +1290,27 @@ function applyPostVfxToLayer(
     }
 
     case 'neon-glow': {
-      // Cross-platform bloom + saturated neon highlights (works on WebKitGTK Linux!)
+      // 1/4-scale downscale blur: 60x faster on WebKitGTK/Cairo CPU and visually identical!
       const sw = Math.max(32, Math.round(w * 0.25));
       const sh = Math.max(18, Math.round(h * 0.25));
       const copy = getScratchCanvas('vfx-neon', sw, sh);
       if (!copy) break;
-      const r = Math.max(2, Math.round((6 + inten * 16) * 0.25));
+      const r = Math.max(1.5, (6 + inten * 18) * 0.25);
+      copy.ctx.filter = `blur(${r.toFixed(1)}px) saturate(2.1) brightness(1.15)`;
       copy.ctx.drawImage(layerCanvas, 0, 0, sw, sh);
-      applyPixelTintTransform(copy.ctx, sw, sh, {
-        saturate: 2.6,
-        contrast: 1.35,
-        brightness: 1.18,
-        blurRadius: r,
-      });
+      copy.ctx.filter = 'none';
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
-      ctx.globalAlpha = clamp(0.35 + inten * 0.6, 0, 0.92);
+      ctx.globalAlpha = clamp(0.25 + inten * 0.55, 0, 0.85);
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(copy.canvas, 0, 0, w, h);
-      // Subtle cyan-magenta neon rim aura
-      const neonGrad = ctx.createLinearGradient(0, 0, w, h);
-      neonGrad.addColorStop(0, `rgba(34,211,238,${(0.2 * inten).toFixed(3)})`);
-      neonGrad.addColorStop(0.5, 'rgba(0,0,0,0)');
-      neonGrad.addColorStop(1, `rgba(236,72,153,${(0.22 * inten).toFixed(3)})`);
-      ctx.fillStyle = neonGrad;
-      ctx.fillRect(0, 0, w, h);
       ctx.restore();
       break;
     }
 
     case 'snow': {
-      const count = Math.max(24, Math.floor((45 + inten * 155) * density));
-      const buckets = ['rgba(255,255,255,0.58)', 'rgba(255,255,255,0.78)', 'rgba(255,255,255,0.96)'];
+      const count = Math.max(18, Math.floor((35 + inten * 130) * density));
+      const buckets = ['rgba(255,255,255,0.45)', 'rgba(255,255,255,0.68)', 'rgba(255,255,255,0.88)'];
       ctx.save();
       for (let b = 0; b < 3; b++) {
         ctx.fillStyle = buckets[b];
@@ -1395,7 +1318,7 @@ function applyPostVfxToLayer(
         for (let i = b; i < count; i += 3) {
           const seedX = hash2d(i, 1.7);
           const seedY = hash2d(i, 3.9);
-          const radius = Math.max(1.5, (1.8 + hash2d(i, 8.1) * 4.4) * (w / 1280));
+          const radius = Math.max(1, (1.2 + hash2d(i, 8.1) * 3.6) * (w / 1280));
           const fallSpeed = 0.08 + hash2d(i, 5.2) * 0.16;
           const px = (((seedX + Math.sin(t * 1.3 + i) * 0.03) % 1) + 1) % 1 * w;
           const py = ((seedY + t * fallSpeed) % 1) * h;
@@ -1409,20 +1332,20 @@ function applyPostVfxToLayer(
     }
 
     case 'rain': {
-      const count = Math.max(30, Math.floor((60 + inten * 190) * density));
-      const dropLen = Math.max(14, h * 0.048);
+      const count = Math.max(20, Math.floor((45 + inten * 160) * density));
+      const dropLen = Math.max(10, h * 0.035);
       ctx.save();
-      ctx.strokeStyle = `rgba(205, 232, 255, ${(0.38 + inten * 0.45).toFixed(2)})`;
-      ctx.lineWidth = Math.max(1.3, w / 800);
+      ctx.strokeStyle = `rgba(195, 225, 255, ${(0.25 + inten * 0.4).toFixed(2)})`;
+      ctx.lineWidth = Math.max(1, w / 1000);
       ctx.beginPath();
       for (let i = 0; i < count; i++) {
         const sx = hash2d(i, 2.3);
         const sy = hash2d(i, 6.7);
-        const speed = 0.75 + hash2d(i, 4.1) * 0.75;
+        const speed = 0.7 + hash2d(i, 4.1) * 0.7;
         const x = ((sx + t * 0.12) % 1) * w;
         const y = ((sy + t * speed) % 1) * h;
         ctx.moveTo(x, y);
-        ctx.lineTo(x - dropLen * 0.2, y + dropLen);
+        ctx.lineTo(x - dropLen * 0.18, y + dropLen);
       }
       ctx.stroke();
       ctx.restore();
@@ -1430,42 +1353,41 @@ function applyPostVfxToLayer(
     }
 
     case 'bokeh': {
-      const count = Math.max(12, Math.floor((18 + inten * 38) * density));
+      const count = Math.max(8, Math.floor((14 + inten * 32) * density));
       const palette = [
-        '255, 215, 120',
-        '110, 210, 255',
-        '255, 130, 200',
-        '140, 255, 195',
-        '255, 245, 185',
+        '255, 210, 140',
+        '140, 215, 255',
+        '255, 155, 210',
+        '170, 255, 200',
+        '255, 245, 200',
       ];
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
       for (let i = 0; i < count; i++) {
         const bx = (((hash2d(i, 11.1) + Math.sin(t * 0.3 + i) * 0.04) % 1) + 1) % 1 * w;
         const by = (((hash2d(i, 22.3) + Math.cos(t * 0.25 + i) * 0.04) % 1) + 1) % 1 * h;
-        const r = Math.min(w, h) * (0.028 + hash2d(i, 33.7) * 0.068);
-        const pulse = 0.55 + 0.45 * Math.sin(t * 1.6 + i * 2.1);
+        const r = Math.min(w, h) * (0.02 + hash2d(i, 33.7) * 0.055);
+        const pulse = 0.5 + 0.5 * Math.sin(t * 1.6 + i * 2.1);
         const colorIdx = i % palette.length;
-        const spriteKey = `bokeh-ring-${colorIdx}`;
+        const spriteKey = `bokeh-sprite-${colorIdx}`;
         let sprite = scratchPool[spriteKey];
         if (!sprite && typeof document !== 'undefined') {
           sprite = document.createElement('canvas');
-          sprite.width = 64;
-          sprite.height = 64;
+          sprite.width = 48;
+          sprite.height = 48;
           const sctx = sprite.getContext('2d');
           if (sctx) {
-            const g = sctx.createRadialGradient(32, 32, 4, 32, 32, 30);
-            g.addColorStop(0, `rgba(${palette[colorIdx]},0.45)`);
-            g.addColorStop(0.72, `rgba(${palette[colorIdx]},0.65)`);
-            g.addColorStop(0.88, `rgba(${palette[colorIdx]},0.95)`);
+            const g = sctx.createRadialGradient(24, 24, 2, 24, 24, 24);
+            g.addColorStop(0, `rgba(${palette[colorIdx]},0.95)`);
+            g.addColorStop(0.75, `rgba(${palette[colorIdx]},0.55)`);
             g.addColorStop(1, `rgba(${palette[colorIdx]},0)`);
             sctx.fillStyle = g;
-            sctx.fillRect(0, 0, 64, 64);
+            sctx.fillRect(0, 0, 48, 48);
           }
           scratchPool[spriteKey] = sprite;
         }
         if (sprite) {
-          ctx.globalAlpha = clamp(0.45 * inten * pulse, 0, 0.92);
+          ctx.globalAlpha = clamp(0.25 * inten * pulse, 0, 1);
           ctx.drawImage(sprite, bx - r, by - r, r * 2, r * 2);
         }
       }
@@ -1474,31 +1396,17 @@ function applyPostVfxToLayer(
     }
 
     case 'halftone': {
-      // Comic halftone dot screen modulated by real scene luminance
-      const spacing = Math.max(7, Math.round(15 - inten * 6));
-      let imgData: Uint8ClampedArray | null = null;
-      try {
-        imgData = ctx.getImageData(0, 0, w, h).data;
-      } catch {
-        imgData = null;
-      }
+      const spacing = Math.max(6, Math.round(14 - inten * 6));
+      const dotR = spacing * (0.18 + inten * 0.22);
       ctx.save();
-      ctx.fillStyle = `rgba(10, 10, 18, ${(0.55 + inten * 0.35).toFixed(2)})`;
+      ctx.fillStyle = `rgba(0, 0, 0, ${(0.22 + inten * 0.28).toFixed(2)})`;
+      // Batch all dots into ONE single path + fill() instead of thousands of individual draw calls!
       ctx.beginPath();
-      for (let y = Math.floor(spacing / 2); y < h; y += spacing) {
+      for (let y = 0; y < h; y += spacing) {
         const offsetX = (Math.floor(y / spacing) % 2) * (spacing / 2);
-        for (let x = Math.floor(offsetX); x < w; x += spacing) {
-          let darkness = 0.55;
-          if (imgData) {
-            const idx = (y * w + Math.min(w - 1, x)) * 4;
-            const lum = (0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2]) / 255;
-            darkness = clamp(1 - lum, 0.08, 1);
-          }
-          const dotR = spacing * 0.48 * darkness * (0.55 + inten * 0.55);
-          if (dotR > 0.7) {
-            ctx.moveTo(x + dotR, y);
-            ctx.arc(x, y, dotR, 0, Math.PI * 2);
-          }
+        for (let x = offsetX; x < w; x += spacing) {
+          ctx.moveTo(x + dotR, y);
+          ctx.arc(x, y, dotR, 0, Math.PI * 2);
         }
       }
       ctx.fill();
@@ -1654,97 +1562,6 @@ function wrapTextLines(
   return lines.length > 0 ? lines : [''];
 }
 
-function drawWritingToolTip(
-  ctx: CanvasRenderingContext2D,
-  mode: 'chalk-write' | 'brush-write' | 'handwrite' | 'marker-write',
-  tipX: number,
-  tipY: number,
-  fontSize: number,
-  color: string,
-  accentColor: string,
-  localTime: number
-): void {
-  const s = Math.max(14, fontSize * 0.72);
-  const wobbleY = Math.sin(localTime * 28) * s * 0.08;
-  const wobbleRot = Math.sin(localTime * 22) * 0.06;
-  ctx.save();
-  ctx.translate(tipX, tipY + wobbleY);
-  ctx.rotate(-0.62 + wobbleRot);
-
-  if (mode === 'chalk-write') {
-    // White/colored chalk stick angled against chalkboard + tiny dust puff at tip
-    ctx.shadowColor = 'rgba(0,0,0,0.45)';
-    ctx.shadowBlur = 4;
-    ctx.fillStyle = color || '#f8fafc';
-    traceRoundedRectPath(ctx, 0, -s * 0.14, s * 1.15, s * 0.28, s * 0.06);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(148,163,184,0.65)';
-    ctx.lineWidth = Math.max(1, s * 0.04);
-    ctx.stroke();
-    // Paper wrapper band
-    ctx.fillStyle = '#eab308';
-    ctx.fillRect(s * 0.42, -s * 0.14, s * 0.42, s * 0.28);
-    // Chalk dust sparkles at tip
-    ctx.shadowBlur = 0;
-    ctx.fillStyle = color || '#ffffff';
-    for (let i = 0; i < 6; i++) {
-      const a = localTime * 12 + i * 1.1;
-      const dist = s * (0.08 + ((i * 0.17) % 0.26));
-      ctx.globalAlpha = 0.55 - i * 0.07;
-      ctx.beginPath();
-      ctx.arc(-Math.cos(a) * dist * 0.6, Math.sin(a) * dist, Math.max(1, s * 0.035), 0, Math.PI * 2);
-      ctx.fill();
-    }
-  } else if (mode === 'brush-write') {
-    // Artist paintbrush: tapered pigment bristles + silver ferrule + wooden handle
-    ctx.fillStyle = color || '#f59e0b';
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.quadraticCurveTo(s * 0.18, -s * 0.17, s * 0.36, -s * 0.12);
-    ctx.lineTo(s * 0.36, s * 0.12);
-    ctx.quadraticCurveTo(s * 0.18, s * 0.17, 0, 0);
-    ctx.closePath();
-    ctx.fill();
-    // Silver ferrule
-    ctx.fillStyle = '#cbd5e1';
-    ctx.fillRect(s * 0.35, -s * 0.12, s * 0.22, s * 0.24);
-    // Wooden handle
-    ctx.fillStyle = '#92400e';
-    traceRoundedRectPath(ctx, s * 0.56, -s * 0.1, s * 0.95, s * 0.2, s * 0.08);
-    ctx.fill();
-  } else if (mode === 'marker-write') {
-    // Chisel-tip whiteboard highlighter marker
-    ctx.fillStyle = accentColor || '#facc15';
-    ctx.beginPath();
-    ctx.moveTo(0, -s * 0.06);
-    ctx.lineTo(s * 0.22, -s * 0.13);
-    ctx.lineTo(s * 0.22, s * 0.13);
-    ctx.lineTo(0, s * 0.09);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(s * 0.21, -s * 0.16, s * 0.18, s * 0.32);
-    ctx.fillStyle = accentColor || '#facc15';
-    traceRoundedRectPath(ctx, s * 0.38, -s * 0.18, s * 0.92, s * 0.36, s * 0.07);
-    ctx.fill();
-  } else {
-    // Classic educational fountain pen / stylus
-    ctx.fillStyle = '#e2e8f0';
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(s * 0.32, -s * 0.11);
-    ctx.lineTo(s * 0.32, s * 0.11);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = accentColor || '#2563eb';
-    traceRoundedRectPath(ctx, s * 0.3, -s * 0.12, s * 1.05, s * 0.24, s * 0.06);
-    ctx.fill();
-    ctx.fillStyle = '#facc15';
-    ctx.fillRect(s * 0.34, -s * 0.12, s * 0.08, s * 0.24);
-  }
-  ctx.restore();
-}
-
 function drawTextOverlay(
   ctx: CanvasRenderingContext2D,
   clip: TimelineClip,
@@ -1755,16 +1572,8 @@ function drawTextOverlay(
   const style: TextStyleConfig | undefined = clip.textStyle;
   if (!style || !style.text) return;
 
-  const isHandwritingAnim =
-    style.animationIn === 'chalk-write' ||
-    style.animationIn === 'brush-write' ||
-    style.animationIn === 'handwrite' ||
-    style.animationIn === 'marker-write';
-
   const anim = evaluateElementAnimation(
-    (clip.motion?.in && clip.motion.in !== 'none' && style.animationIn !== 'typewriter') || isHandwritingAnim
-      ? 'none'
-      : style.animationIn || 'none',
+    clip.motion?.in && clip.motion.in !== 'none' && style.animationIn !== 'typewriter' ? 'none' : style.animationIn || 'none',
     clip.motion?.out && clip.motion.out !== 'none' ? 'none' : style.animationOut || 'none',
     localTime,
     clip.duration,
@@ -1779,9 +1588,7 @@ function drawTextOverlay(
 
   let visibleText = style.text;
   if (style.animationIn === 'typewriter') {
-    const speed = clamp(style.writeSpeed || 1, 0.25, 4);
-    const ratio = clamp((localTime * speed) / Math.max(0.4, Math.min(clip.duration * 0.78, 2.4)), 0, 1);
-    const chars = Math.max(1, Math.ceil(style.text.length * ratio));
+    const chars = Math.max(1, Math.ceil(style.text.length * anim.typewriterRatio));
     visibleText = style.text.slice(0, chars);
   }
 
@@ -1795,10 +1602,8 @@ function drawTextOverlay(
   const totalHeight = lines.length * lineHeight;
 
   let maxMeasuredW = 0;
-  const lineWidths: number[] = [];
   for (const line of lines) {
     const mw = ctx.measureText(line).width + Math.max(0, line.length - 1) * (style.letterSpacing || 0);
-    lineWidths.push(mw);
     if (mw > maxMeasuredW) maxMeasuredW = mw;
   }
 
@@ -1854,38 +1659,12 @@ function drawTextOverlay(
   );
   let globalWordCursor = 0;
 
-  // Progressive writing progress across all lines (weighted by visual width)
-  const writeSpeed = clamp(style.writeSpeed || 1, 0.25, 4);
-  const totalWriteWidth = Math.max(1, lineWidths.reduce((a, b) => a + Math.max(1, b), 0));
-  const baseWriteDur = Math.max(0.6, Math.min(clip.duration * 0.82, 1.35 + style.text.length * 0.055));
-  const writeProgress = isHandwritingAnim
-    ? clamp((localTime * writeSpeed) / baseWriteDur, 0, 1)
-    : 1;
-  const revealBudget = writeProgress * totalWriteWidth;
-  let consumedW = 0;
-  let activeTip: { x: number; y: number } | null = null;
-
-  // Automatically pair matching texture effect if none explicitly selected
-  const autoEffect =
-    style.effect && style.effect !== 'none'
-      ? style.effect
-      : style.animationIn === 'chalk-write'
-        ? 'chalk'
-        : style.animationIn === 'brush-write'
-          ? 'brush'
-          : style.animationIn === 'handwrite'
-            ? 'handwritten'
-            : style.animationIn === 'marker-write'
-              ? 'marker'
-              : 'none';
-
   ctx.lineJoin = 'round';
   ctx.lineWidth = (style.strokeWidth || 0) * scaleFactor * 2;
   ctx.strokeStyle = style.strokeColor || '#000000';
 
   lines.forEach((line, lineIdx) => {
     const y = -totalHeight / 2 + lineHeight * (lineIdx + 0.5);
-    const lw = Math.max(1, lineWidths[lineIdx] || 1);
 
     if (isKaraoke) {
       const lineWords = line.split(/\s+/).filter(Boolean);
@@ -1940,42 +1719,11 @@ function drawTextOverlay(
             ? maxMeasuredW / 2
             : 0;
 
-      const lineStartX =
-        style.align === 'left'
-          ? x
-          : style.align === 'right'
-            ? x - lw
-            : x - lw / 2;
-
-      let lineRevealFrac = 1;
-      if (isHandwritingAnim) {
-        lineRevealFrac = clamp((revealBudget - consumedW) / lw, 0, 1);
-        consumedW += lw;
-        if (lineRevealFrac <= 0.001) return;
-        if (lineRevealFrac < 0.999) {
-          activeTip = { x: lineStartX + lw * lineRevealFrac, y: y + fontSize * 0.14 };
-        }
-      }
-
-      ctx.save();
-      if (isHandwritingAnim && lineRevealFrac < 0.999) {
-        // Slanted hand-stroke clipping edge makes strokes appear organically drawn rather than boxed
-        const edgeX = lineStartX + lw * lineRevealFrac;
-        const slant = fontSize * 0.18;
-        ctx.beginPath();
-        ctx.moveTo(lineStartX - fontSize * 0.5, y - lineHeight * 0.72);
-        ctx.lineTo(edgeX + slant, y - lineHeight * 0.72);
-        ctx.lineTo(edgeX - slant, y + lineHeight * 0.72);
-        ctx.lineTo(lineStartX - fontSize * 0.5, y + lineHeight * 0.72);
-        ctx.closePath();
-        ctx.clip();
-      }
-
-      if (autoEffect && autoEffect !== 'none') {
+      if (style.effect && style.effect !== 'none') {
         drawTextWithEffect(ctx, line, x, y, {
-          effect: autoEffect,
+          effect: style.effect,
           color: style.color || '#ffffff',
-          effectColor: style.effectColor || style.highlightColor || '#facc15',
+          effectColor: style.effectColor || '#22d3ee',
           strokeColor: style.strokeColor || '#000000',
           strokeWidth: (style.strokeWidth || 0) * scaleFactor * 2,
           fontSize,
@@ -1990,24 +1738,8 @@ function drawTextOverlay(
         ctx.fillStyle = style.color || '#ffffff';
         ctx.fillText(line, x, y);
       }
-      ctx.restore();
     }
   });
-
-  // Draw animated chalk / brush / pen / marker tip following the live writing point
-  if (isHandwritingAnim && activeTip && style.showPen !== false && writeProgress < 0.995) {
-    const tip = activeTip as { x: number; y: number };
-    drawWritingToolTip(
-      ctx,
-      style.animationIn as 'chalk-write' | 'brush-write' | 'handwrite' | 'marker-write',
-      tip.x,
-      tip.y,
-      fontSize,
-      style.color || '#ffffff',
-      style.effectColor || style.highlightColor || '#facc15',
-      localTime
-    );
-  }
 
   ctx.restore();
 }
@@ -2958,158 +2690,74 @@ function drawShapeOverlay(
     shape.fillColor !== 'none' &&
     shape.fillColor !== 'transparent';
 
-  const drawReveal = Boolean(shape.drawReveal);
-  const drawSpeed = clamp(shape.drawSpeed || 1, 0.2, 5);
-  const drawP = drawReveal
-    ? easeInOutCubic(clamp((localTime * drawSpeed) / 1.2, 0, 1))
-    : 1;
-  const fillRevealAlpha = drawReveal ? clamp((drawP - 0.55) / 0.45, 0, 1) : 1;
-
-  const paintPathWithReveal = (perimeter: number) => {
-    if (hasFill && fillRevealAlpha > 0.005) {
-      ctx.save();
-      ctx.globalAlpha *= fillRevealAlpha;
-      ctx.fill();
-      ctx.restore();
-    }
-    const wantStroke = (shape.strokeWidth || 0) > 0 || (drawReveal && drawP < 0.995);
-    if (wantStroke && drawP > 0.002) {
-      ctx.save();
-      if ((shape.strokeWidth || 0) <= 0) {
-        ctx.lineWidth = Math.max(2, 3 * scaleFactor);
-      }
-      if (drawReveal && drawP < 0.999) {
-        const drawn = Math.max(0.5, perimeter * drawP);
-        ctx.setLineDash([drawn, Math.max(perimeter * 1.5, 8)]);
-      }
-      ctx.stroke();
-      ctx.restore();
-    }
-  };
-
   switch (shape.shape) {
-    case 'rect': {
-      ctx.beginPath();
-      ctx.rect(-sw / 2, -sh / 2, sw, sh);
-      paintPathWithReveal(2 * (sw + sh));
+    case 'rect':
+      if (hasFill) ctx.fillRect(-sw / 2, -sh / 2, sw, sh);
+      if ((shape.strokeWidth || 0) > 0) ctx.strokeRect(-sw / 2, -sh / 2, sw, sh);
       break;
-    }
 
-    case 'rounded-box': {
-      const rr = Math.min(sw, sh) * 0.22;
-      traceRoundedRectPath(ctx, -sw / 2, -sh / 2, sw, sh, rr);
-      const perim = 2 * (sw + sh) - 8 * rr + 2 * Math.PI * rr;
-      paintPathWithReveal(perim);
+    case 'rounded-box':
+      traceRoundedRectPath(ctx, -sw / 2, -sh / 2, sw, sh, Math.min(sw, sh) * 0.22);
+      if (hasFill) ctx.fill();
+      if ((shape.strokeWidth || 0) > 0) ctx.stroke();
       break;
-    }
 
-    case 'circle': {
-      const a = sw / 2;
-      const b = sh / 2;
-      // Ramanujan ellipse perimeter approximation
-      const hVal = Math.pow(a - b, 2) / Math.max(1, Math.pow(a + b, 2));
-      const perim = Math.PI * (a + b) * (1 + (3 * hVal) / (10 + Math.sqrt(Math.max(0.01, 4 - 3 * hVal))));
+    case 'circle':
       ctx.beginPath();
-      ctx.ellipse(0, 0, a, b, 0, -Math.PI / 2, Math.PI * 1.5);
-      paintPathWithReveal(perim);
+      ctx.ellipse(0, 0, sw / 2, sh / 2, 0, 0, Math.PI * 2);
+      if (hasFill) ctx.fill();
+      if ((shape.strokeWidth || 0) > 0) ctx.stroke();
       break;
-    }
 
     case 'star': {
       const rx = sw / 2;
       const ry = sh / 2;
-      let perim = 0;
-      let prevX = 0;
-      let prevY = 0;
-      let firstX = 0;
-      let firstY = 0;
       ctx.beginPath();
       for (let i = 0; i < 10; i++) {
         const mult = i % 2 === 0 ? 1 : 0.44;
         const a = (i * Math.PI) / 5 - Math.PI / 2;
         const px = Math.cos(a) * rx * mult;
         const py = Math.sin(a) * ry * mult;
-        if (i === 0) {
-          ctx.moveTo(px, py);
-          firstX = px;
-          firstY = py;
-        } else {
-          ctx.lineTo(px, py);
-          perim += Math.hypot(px - prevX, py - prevY);
-        }
-        prevX = px;
-        prevY = py;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
       }
-      perim += Math.hypot(firstX - prevX, firstY - prevY);
       ctx.closePath();
-      paintPathWithReveal(perim);
+      if (hasFill) ctx.fill();
+      if ((shape.strokeWidth || 0) > 0) ctx.stroke();
       break;
     }
 
     case 'arrow': {
       const head = Math.min(sw * 0.35, sh * 0.7);
-      const shaftP = drawReveal ? clamp(drawP / 0.78, 0, 1) : 1;
-      const headP = drawReveal ? clamp((drawP - 0.74) / 0.26, 0, 1) : 1;
-      const shaftLen = Math.max(1, sw - head * 0.3);
-      if (shaftP > 0.002) {
-        ctx.save();
-        if (drawReveal && shaftP < 0.999) {
-          ctx.setLineDash([Math.max(0.5, shaftLen * shaftP), shaftLen * 1.5]);
-        }
-        ctx.beginPath();
-        ctx.moveTo(-sw / 2, 0);
-        ctx.lineTo(sw / 2 - head * 0.3, 0);
-        ctx.stroke();
-        ctx.restore();
-      }
+      ctx.beginPath();
+      ctx.moveTo(-sw / 2, 0);
+      ctx.lineTo(sw / 2 - head * 0.3, 0);
+      ctx.stroke();
 
-      if (headP > 0.01) {
-        ctx.save();
-        const tipX = sw / 2;
-        ctx.translate(tipX, 0);
-        ctx.scale(0.35 + 0.65 * headP, 0.35 + 0.65 * headP);
-        ctx.globalAlpha *= headP;
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(-head, -head * 0.62);
-        ctx.lineTo(-head, head * 0.62);
-        ctx.closePath();
-        ctx.fillStyle = shape.strokeColor || '#22d3ee';
-        ctx.fill();
-        ctx.restore();
-      }
+      ctx.beginPath();
+      ctx.moveTo(sw / 2, 0);
+      ctx.lineTo(sw / 2 - head, -head * 0.62);
+      ctx.lineTo(sw / 2 - head, head * 0.62);
+      ctx.closePath();
+      ctx.fillStyle = shape.strokeColor || '#22d3ee';
+      ctx.fill();
       break;
     }
 
     case 'curved-arrow': {
       const head = Math.min(sw * 0.28, sh * 0.55);
-      const shaftP = drawReveal ? clamp(drawP / 0.78, 0, 1) : 1;
-      const headP = drawReveal ? clamp((drawP - 0.74) / 0.26, 0, 1) : 1;
-      const approxCurveLen = Math.hypot(sw, sh * 0.8) * 1.25;
-      if (shaftP > 0.002) {
-        ctx.save();
-        if (drawReveal && shaftP < 0.999) {
-          ctx.setLineDash([Math.max(0.5, approxCurveLen * shaftP), approxCurveLen * 1.5]);
-        }
-        ctx.beginPath();
-        ctx.moveTo(-sw / 2, sh * 0.35);
-        ctx.quadraticCurveTo(0, -sh * 0.65, sw / 2 - head * 0.25, sh * 0.15);
-        ctx.stroke();
-        ctx.restore();
-      }
+      ctx.beginPath();
+      ctx.moveTo(-sw / 2, sh * 0.35);
+      ctx.quadraticCurveTo(0, -sh * 0.65, sw / 2 - head * 0.25, sh * 0.15);
+      ctx.stroke();
 
-      if (headP > 0.01) {
-        ctx.save();
-        ctx.globalAlpha *= headP;
-        ctx.beginPath();
-        ctx.moveTo(sw / 2, sh * 0.25);
-        ctx.lineTo(sw / 2 - head * 0.95, sh * 0.28 - head * 0.55);
-        ctx.lineTo(sw / 2 - head * 0.3, sh * 0.25 - head * 0.95);
-        ctx.closePath();
-        ctx.fillStyle = shape.strokeColor || '#22d3ee';
-        ctx.fill();
-        ctx.restore();
-      }
+      ctx.beginPath();
+      ctx.moveTo(sw / 2, sh * 0.25);
+      ctx.lineTo(sw / 2 - head * 0.95, sh * 0.28 - head * 0.55);
+      ctx.lineTo(sw / 2 - head * 0.3, sh * 0.25 - head * 0.95);
+      ctx.closePath();
+      ctx.fillStyle = shape.strokeColor || '#22d3ee';
+      ctx.fill();
       break;
     }
 
@@ -3131,8 +2779,8 @@ function drawShapeOverlay(
       ctx.lineTo(-sw / 2, top + r);
       ctx.quadraticCurveTo(-sw / 2, top, -sw / 2 + r, top);
       ctx.closePath();
-      const perim = 2 * (sw + bodyH) + sh * 0.55;
-      paintPathWithReveal(perim);
+      if (hasFill) ctx.fill();
+      if ((shape.strokeWidth || 0) > 0) ctx.stroke();
       break;
     }
 
@@ -3142,36 +2790,29 @@ function drawShapeOverlay(
       const y0 = -sh / 2;
       const x1 = sw / 2;
       const y1 = sh / 2;
-      const segLen = corner * 2;
-      const corners: Array<Array<[number, number]>> = [
-        [[x0, y0 + corner], [x0, y0], [x0 + corner, y0]],
-        [[x1 - corner, y0], [x1, y0], [x1, y0 + corner]],
-        [[x1, y1 - corner], [x1, y1], [x1 - corner, y1]],
-        [[x0 + corner, y1], [x0, y1], [x0, y1 - corner]],
-      ];
-      corners.forEach((pts, idx) => {
-        const localP = drawReveal ? clamp((drawP * 4) - idx, 0, 1) : 1;
-        if (localP <= 0.002) return;
-        ctx.save();
-        if (drawReveal && localP < 0.999) {
-          ctx.setLineDash([Math.max(0.5, segLen * localP), segLen * 1.5]);
-        }
-        ctx.beginPath();
-        ctx.moveTo(pts[0][0], pts[0][1]);
-        ctx.lineTo(pts[1][0], pts[1][1]);
-        ctx.lineTo(pts[2][0], pts[2][1]);
-        ctx.stroke();
-        ctx.restore();
-      });
+      ctx.beginPath();
+      // Top-left
+      ctx.moveTo(x0, y0 + corner);
+      ctx.lineTo(x0, y0);
+      ctx.lineTo(x0 + corner, y0);
+      // Top-right
+      ctx.moveTo(x1 - corner, y0);
+      ctx.lineTo(x1, y0);
+      ctx.lineTo(x1, y0 + corner);
+      // Bottom-right
+      ctx.moveTo(x1, y1 - corner);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x1 - corner, y1);
+      // Bottom-left
+      ctx.moveTo(x0 + corner, y1);
+      ctx.lineTo(x0, y1);
+      ctx.lineTo(x0, y1 - corner);
+      ctx.stroke();
       break;
     }
 
     case 'progress-bar': {
-      const progress = drawReveal
-        ? drawP
-        : clip.duration > 0
-          ? clamp((localTime * drawSpeed) / clip.duration, 0, 1)
-          : 0.5;
+      const progress = clip.duration > 0 ? clamp(localTime / clip.duration, 0, 1) : 0.5;
       const radius = sh / 2;
       // Track background
       ctx.fillStyle = 'rgba(255,255,255,0.22)';
@@ -3336,38 +2977,19 @@ function drawShapeOverlay(
     }
 
     case 'button-click': {
-      const btnStyle: AnimatedButtonStyle = shape.buttonStyle || 'primary-3d';
       const label = (shape.label || 'Clique aqui').trim() || 'Clique aqui';
       const fontSize = Math.round(clamp(sh * 0.26, 17 * scaleFactor, 36 * scaleFactor));
       ctx.font = `700 ${fontSize}px Inter, system-ui, sans-serif`;
       const textW = ctx.measureText(label).width;
 
-      const hasIcon =
-        btnStyle === 'youtube-sub' ||
-        btnStyle === 'play-cta' ||
-        btnStyle === 'like-btn' ||
-        btnStyle === 'dislike-btn' ||
-        btnStyle === 'bell-notify' ||
-        btnStyle === 'sub-like-bell';
-      const iconSpace = btnStyle === 'sub-like-bell' ? fontSize * 3.1 : hasIcon ? fontSize * 1.45 : 0;
       const btnH = clamp(sh * 0.58, 48 * scaleFactor, 96 * scaleFactor);
-      const btnW = Math.max(sw * 0.82, textW + iconSpace + btnH * 1.15, 156 * scaleFactor);
-      const isPill =
-        btnStyle === 'pill-glow' ||
-        btnStyle === 'gradient-cta' ||
-        btnStyle === 'outline-pulse' ||
-        btnStyle === 'like-btn' ||
-        btnStyle === 'dislike-btn' ||
-        btnStyle === 'bell-notify' ||
-        btnStyle === 'sub-like-bell';
-      const btnR = isPill ? btnH / 2 : Math.min(btnH * 0.3, 16 * scaleFactor);
+      const btnW = Math.max(sw * 0.82, textW + btnH * 1.15, 148 * scaleFactor);
+      const btnR = Math.min(btnH * 0.34, 16 * scaleFactor);
 
-      // Synchronized cursor approach + button press + click ripple + shimmer sweep (1.8s cycle)
+      // Synchronized cursor approach + button press + click ripple (1.8s cycle)
       const period = 1.8;
       const phase = ((localTime % period) + period) % period / period;
       const press = computePressEnvelope(phase, 0.34, 0.42, 0.56);
-      const postClick = phase > 0.38 ? clamp((phase - 0.38) / 0.48, 0, 1) : 0;
-      const pulseWave = 0.5 + 0.5 * Math.sin(localTime * 4.5);
 
       // Cursor approaches corner, taps, and eases back
       let approach = 1;
@@ -3378,314 +3000,63 @@ function drawShapeOverlay(
       }
 
       const btnOffsetY = press * 3.8 * scaleFactor;
-      const pulseScale =
-        btnStyle === 'outline-pulse' || btnStyle === 'pill-glow' || btnStyle === 'like-btn'
-          ? 1 + pulseWave * 0.032 + (btnStyle === 'like-btn' ? Math.sin(postClick * Math.PI) * 0.06 : 0)
-          : 1;
-      const btnScale = (1 - press * 0.036) * pulseScale;
+      const btnScale = 1 - press * 0.032;
       const baseColor = hasFill ? shape.fillColor : '#2563eb';
-      const accentColor =
-        shape.accentColor && shape.accentColor !== 'none' && shape.accentColor !== 'transparent'
-          ? shape.accentColor
-          : shape.strokeColor && shape.strokeColor !== 'none' && shape.strokeColor !== 'transparent'
-            ? shape.strokeColor
-            : '#38bdf8';
       const borderColor =
-        shape.strokeColor && shape.strokeColor !== 'none' && shape.strokeColor !== 'transparent'
+        shape.strokeColor &&
+        shape.strokeColor !== 'none' &&
+        shape.strokeColor !== 'transparent'
           ? shape.strokeColor
-          : btnStyle === 'glass-frost'
-            ? 'rgba(255, 255, 255, 0.55)'
-            : accentColor;
-      const textColor =
-        shape.textColor && shape.textColor !== 'none' && shape.textColor !== 'transparent'
-          ? shape.textColor
-          : '#ffffff';
-      const rippleColor = resolveRippleAccent(accentColor, '#38bdf8');
+          : 'rgba(255, 255, 255, 0.38)';
+      const rippleColor = resolveRippleAccent(shape.strokeColor, '#38bdf8');
 
-      // Animated outer pulse ring for outline-pulse, pill-glow, neon-cyber, bell-notify
-      if (
-        btnStyle === 'outline-pulse' ||
-        btnStyle === 'pill-glow' ||
-        btnStyle === 'neon-cyber' ||
-        btnStyle === 'bell-notify'
-      ) {
-        const ringP = (localTime * 0.9) % 1;
-        const pad = ringP * btnH * 0.36;
-        ctx.save();
-        ctx.translate(0, btnOffsetY);
-        ctx.globalAlpha *= (1 - ringP) * (btnStyle === 'neon-cyber' ? 0.72 : 0.62);
-        ctx.strokeStyle = accentColor;
-        ctx.lineWidth = Math.max(1.5, 2.6 * scaleFactor * (1 - ringP * 0.5));
-        traceRoundedRectPath(
-          ctx,
-          -btnW / 2 - pad,
-          -btnH / 2 - pad,
-          btnW + pad * 2,
-          btnH + pad * 2,
-          btnR + pad
-        );
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // 1. Elevated UI button styled according to buttonStyle
+      // 1. Elevated UI button with gradient, bevel highlight & synchronized press
       ctx.save();
       ctx.translate(0, btnOffsetY);
       ctx.scale(btnScale, btnScale);
 
-      // Base fill & shadow
+      // Drop shadow shrinks as button depresses
       ctx.save();
-      if (btnStyle === 'neon-cyber') {
-        ctx.shadowColor = accentColor;
-        ctx.shadowBlur = (22 + pulseWave * 10 - press * 8) * scaleFactor;
-        ctx.fillStyle = baseColor;
-      } else if (btnStyle === 'glass-frost') {
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
-        ctx.shadowBlur = 16 * scaleFactor;
-        ctx.shadowOffsetY = (6 - press * 4) * scaleFactor;
-        ctx.fillStyle = baseColor;
-        ctx.globalAlpha *= 0.62;
-      } else if (btnStyle === 'outline-pulse') {
-        ctx.shadowColor = accentColor;
-        ctx.shadowBlur = 12 * scaleFactor;
-        ctx.fillStyle = baseColor;
-        ctx.globalAlpha *= 0.24 + press * 0.35;
-      } else if (
-        btnStyle === 'gradient-cta' ||
-        btnStyle === 'pill-glow' ||
-        btnStyle === 'youtube-sub' ||
-        btnStyle === 'play-cta' ||
-        btnStyle === 'like-btn' ||
-        btnStyle === 'dislike-btn' ||
-        btnStyle === 'bell-notify' ||
-        btnStyle === 'sub-like-bell'
-      ) {
-        ctx.shadowColor = btnStyle === 'pill-glow' ? accentColor : 'rgba(0, 0, 0, 0.45)';
-        ctx.shadowBlur = (20 - press * 10) * scaleFactor;
-        ctx.shadowOffsetY = (7 - press * 5) * scaleFactor;
-        const bgGrad = ctx.createLinearGradient(-btnW / 2, -btnH / 2, btnW / 2, btnH / 2);
-        bgGrad.addColorStop(0, baseColor);
-        bgGrad.addColorStop(1, accentColor);
-        ctx.fillStyle = bgGrad;
-      } else {
-        // primary-3d
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
-        traceRoundedRectPath(ctx, -btnW / 2, -btnH / 2 + (5 - press * 3.5) * scaleFactor, btnW, btnH, btnR);
-        ctx.fill();
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-        ctx.shadowBlur = (18 - press * 11) * scaleFactor;
-        ctx.shadowOffsetY = (6 - press * 4) * scaleFactor;
-        ctx.fillStyle = baseColor;
-      }
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+      ctx.shadowBlur = (18 - press * 11) * scaleFactor;
+      ctx.shadowOffsetY = (7 - press * 5) * scaleFactor;
+      ctx.fillStyle = baseColor;
       traceRoundedRectPath(ctx, -btnW / 2, -btnH / 2, btnW, btnH, btnR);
       ctx.fill();
       ctx.restore();
 
-      // Glossy bevel + animated light sheen sweep clipped inside the button
+      // Glossy top-to-bottom button depth gradient overlay
       ctx.save();
       traceRoundedRectPath(ctx, -btnW / 2, -btnH / 2, btnW, btnH, btnR);
       ctx.clip();
-      if (btnStyle !== 'outline-pulse' && btnStyle !== 'neon-cyber') {
-        const grad = ctx.createLinearGradient(0, -btnH / 2, 0, btnH / 2);
-        grad.addColorStop(0, btnStyle === 'glass-frost' ? 'rgba(255, 255, 255, 0.38)' : 'rgba(255, 255, 255, 0.26)');
-        grad.addColorStop(0.5, 'rgba(255, 255, 255, 0.04)');
-        grad.addColorStop(1, 'rgba(0, 0, 0, 0.24)');
-        ctx.fillStyle = grad;
-        ctx.fillRect(-btnW / 2, -btnH / 2, btnW, btnH);
-      }
+      const grad = ctx.createLinearGradient(0, -btnH / 2, 0, btnH / 2);
+      grad.addColorStop(0, 'rgba(255, 255, 255, 0.26)');
+      grad.addColorStop(0.48, 'rgba(255, 255, 255, 0.04)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0.24)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(-btnW / 2, -btnH / 2, btnW, btnH);
 
-      // Animated diagonal sheen sweep across the button
-      const sweep = ((localTime * 0.72) % 1.4) - 0.2;
-      if (sweep >= -0.2 && sweep <= 1.2) {
-        const sx = -btnW / 2 + sweep * btnW;
-        const swBand = btnW * 0.28;
-        const sheen = ctx.createLinearGradient(sx - swBand, -btnH / 2, sx + swBand, btnH / 2);
-        sheen.addColorStop(0, 'rgba(255,255,255,0)');
-        sheen.addColorStop(0.5, btnStyle === 'neon-cyber' ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.34)');
-        sheen.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.fillStyle = sheen;
-        ctx.fillRect(-btnW / 2, -btnH / 2, btnW, btnH);
-      }
-
-      // Press illumination flash
+      // Subtle press illumination flash
       if (press > 0.02) {
-        ctx.fillStyle = `rgba(255, 255, 255, ${(press * 0.22).toFixed(3)})`;
+        ctx.fillStyle = `rgba(255, 255, 255, ${(press * 0.18).toFixed(3)})`;
         ctx.fillRect(-btnW / 2, -btnH / 2, btnW, btnH);
       }
       ctx.restore();
 
       // Crisp border rim
-      ctx.save();
       ctx.strokeStyle = borderColor;
-      ctx.lineWidth = Math.max(
-        1.5 * scaleFactor,
-        (btnStyle === 'neon-cyber' || btnStyle === 'outline-pulse' ? 3 : 2) * scaleFactor
-      );
-      if (btnStyle === 'neon-cyber') {
-        ctx.shadowColor = borderColor;
-        ctx.shadowBlur = 12 * scaleFactor;
-      }
+      ctx.lineWidth = Math.max(1.5 * scaleFactor, 2 * scaleFactor);
       traceRoundedRectPath(ctx, -btnW / 2, -btnH / 2, btnW, btnH, btnR);
       ctx.stroke();
-      ctx.restore();
-
-      // Vector icon helpers for Like, Dislike, Bell, Play
-      const drawThumb = (r: number, inverted: boolean) => {
-        ctx.save();
-        if (inverted) ctx.scale(1, -1);
-        // Cuff
-        ctx.fillRect(-r * 0.92, -r * 0.12, r * 0.36, r * 0.85);
-        // Palm & raised thumb
-        ctx.beginPath();
-        ctx.moveTo(-r * 0.46, -r * 0.08);
-        ctx.lineTo(-r * 0.08, -r * 0.88);
-        ctx.quadraticCurveTo(r * 0.14, -r * 0.92, r * 0.18, -r * 0.62);
-        ctx.lineTo(r * 0.12, -r * 0.22);
-        ctx.lineTo(r * 0.72, -r * 0.22);
-        ctx.quadraticCurveTo(r * 0.95, -r * 0.22, r * 0.9, r * 0.08);
-        ctx.lineTo(r * 0.78, r * 0.56);
-        ctx.quadraticCurveTo(r * 0.72, r * 0.74, r * 0.45, r * 0.74);
-        ctx.lineTo(-r * 0.46, r * 0.74);
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
-      };
-
-      const drawBell = (r: number, ringAmp: number, withWaves: boolean) => {
-        ctx.save();
-        const bellSwing = Math.sin(localTime * 28) * 0.32 * ringAmp;
-        ctx.rotate(bellSwing);
-        // Bell dome
-        ctx.beginPath();
-        ctx.arc(0, -r * 0.15, r * 0.68, Math.PI, 0);
-        ctx.lineTo(r * 0.88, r * 0.58);
-        ctx.lineTo(-r * 0.88, r * 0.58);
-        ctx.closePath();
-        ctx.fill();
-        // Top knob + bottom clapper
-        ctx.beginPath();
-        ctx.arc(0, -r * 0.84, r * 0.18, 0, Math.PI * 2);
-        ctx.arc(0, r * 0.78, r * 0.24, 0, Math.PI * 2);
-        ctx.fill();
-        if (withWaves && ringAmp > 0.12) {
-          ctx.strokeStyle = textColor;
-          ctx.lineWidth = Math.max(1.5, r * 0.15);
-          ctx.globalAlpha *= clamp(ringAmp, 0, 1);
-          for (const dir of [-1, 1]) {
-            ctx.beginPath();
-            ctx.arc(dir * r * 0.72, -r * 0.08, r * 0.48, dir > 0 ? -0.75 : Math.PI - 0.75, dir > 0 ? 0.75 : Math.PI + 0.75);
-            ctx.stroke();
-          }
-        }
-        ctx.restore();
-      };
-
-      // Optional leading/trailing icons
-      let textCenterX = 0;
-      if (hasIcon) {
-        const totalContentW = iconSpace + textW;
-        const iconX = -totalContentW / 2 + fontSize * 0.52;
-        textCenterX = btnStyle === 'sub-like-bell' ? -fontSize * 0.62 : iconSpace * 0.46;
-        ctx.save();
-        ctx.fillStyle = textColor;
-        if (btnStyle === 'play-cta') {
-          ctx.translate(iconX, 0);
-          const pr = fontSize * 0.42;
-          ctx.beginPath();
-          ctx.moveTo(-pr * 0.65, -pr);
-          ctx.lineTo(pr, 0);
-          ctx.lineTo(-pr * 0.65, pr);
-          ctx.closePath();
-          ctx.fill();
-        } else if (btnStyle === 'like-btn') {
-          ctx.translate(iconX, 0);
-          const bounce = 1 + Math.sin(postClick * Math.PI) * 0.36;
-          const tilt = -Math.sin(postClick * Math.PI) * 0.32;
-          ctx.rotate(tilt);
-          ctx.scale(bounce, bounce);
-          drawThumb(fontSize * 0.48, false);
-          // Sparkle burst on click!
-          if (postClick > 0.04 && postClick < 0.95) {
-            ctx.save();
-            ctx.strokeStyle = '#fde047';
-            ctx.lineWidth = Math.max(1.5, 2.2 * scaleFactor);
-            ctx.globalAlpha = 1 - postClick;
-            for (let s = 0; s < 6; s++) {
-              const a = (s * Math.PI) / 3 - Math.PI / 6;
-              const r0 = fontSize * (0.55 + postClick * 0.5);
-              const r1 = fontSize * (0.78 + postClick * 0.65);
-              ctx.beginPath();
-              ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
-              ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
-              ctx.stroke();
-            }
-            ctx.restore();
-          }
-        } else if (btnStyle === 'dislike-btn') {
-          ctx.translate(iconX, 0);
-          const shake = Math.sin(postClick * Math.PI * 3) * 0.22 * (1 - postClick);
-          ctx.rotate(shake);
-          ctx.scale(1 + press * 0.14, 1 + press * 0.14);
-          drawThumb(fontSize * 0.48, true);
-        } else if (btnStyle === 'bell-notify') {
-          ctx.translate(iconX, 0);
-          const ringAmt = Math.max(0.35 + pulseWave * 0.35, Math.sin(postClick * Math.PI));
-          drawBell(fontSize * 0.48, ringAmt, true);
-          // Red notification dot badge
-          ctx.fillStyle = '#ef4444';
-          ctx.beginPath();
-          ctx.arc(fontSize * 0.34, -fontSize * 0.34, fontSize * 0.18, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = Math.max(1, 1.5 * scaleFactor);
-          ctx.stroke();
-        } else if (btnStyle === 'sub-like-bell') {
-          // Left play icon + right Like & Bell badges inside the creator bar
-          ctx.save();
-          ctx.translate(-btnW / 2 + fontSize * 0.85, 0);
-          const pr = fontSize * 0.36;
-          ctx.beginPath();
-          ctx.moveTo(-pr * 0.6, -pr);
-          ctx.lineTo(pr, 0);
-          ctx.lineTo(-pr * 0.6, pr);
-          ctx.closePath();
-          ctx.fill();
-          ctx.restore();
-
-          // Divider + Like + Bell on right side
-          const rx1 = btnW / 2 - fontSize * 2.15;
-          const rx2 = btnW / 2 - fontSize * 0.95;
-          ctx.save();
-          ctx.translate(rx1, 0);
-          const likePop = 1 + Math.sin(clamp((phase - 0.35) / 0.3, 0, 1) * Math.PI) * 0.32;
-          ctx.scale(likePop, likePop);
-          ctx.fillStyle = phase > 0.4 ? '#fde047' : textColor;
-          drawThumb(fontSize * 0.4, false);
-          ctx.restore();
-
-          ctx.save();
-          ctx.translate(rx2, 0);
-          const bellRing = phase > 0.48 ? Math.sin(clamp((phase - 0.48) / 0.42, 0, 1) * Math.PI) : 0.25;
-          ctx.fillStyle = phase > 0.5 ? '#fde047' : textColor;
-          drawBell(fontSize * 0.4, bellRing, true);
-          ctx.restore();
-        } else {
-          // youtube-sub: animated bell icon swinging on press
-          ctx.translate(iconX, 0);
-          const ringAmt = Math.max(press, Math.sin(postClick * Math.PI));
-          drawBell(fontSize * 0.44, ringAmt, true);
-        }
-        ctx.restore();
-      }
 
       // Button label text
-      ctx.fillStyle = textColor;
-      ctx.shadowColor = btnStyle === 'neon-cyber' ? accentColor : 'rgba(0, 0, 0, 0.32)';
-      ctx.shadowBlur = (btnStyle === 'neon-cyber' ? 8 : 4) * scaleFactor;
-      ctx.shadowOffsetY = btnStyle === 'neon-cyber' ? 0 : 1 * scaleFactor;
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+      ctx.shadowBlur = 4 * scaleFactor;
+      ctx.shadowOffsetY = 1 * scaleFactor;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, textCenterX, scaleFactor * 0.5);
+      ctx.fillText(label, 0, scaleFactor * 0.5);
       ctx.restore();
 
       // 2. Synchronized expanding click ripple on button lower-right corner
@@ -3720,11 +3091,6 @@ function drawShapeOverlay(
 
     case 'keycap-combo': {
       drawKeycapComboOverlay(ctx, shape, localTime, sh, w, scaleFactor);
-      break;
-    }
-
-    case 'video-frame': {
-      drawVideoFrameOverlay(ctx, shape, sw, sh, localTime, scaleFactor);
       break;
     }
   }
@@ -3841,33 +3207,6 @@ function drawFreehandLayer(
 /* Video / Image Visual Clip Layer Compositor                                 */
 /* -------------------------------------------------------------------------- */
 
-function drawBlurBackdrop(
-  ctx: CanvasRenderingContext2D,
-  source: CanvasImageSource,
-  srcRatio: number,
-  w: number,
-  h: number,
-  alpha: number,
-): void {
-  // Blurring a 1/12-size copy and stretching it back is cheap and already very soft.
-  const bw = Math.max(16, Math.round(w / 12));
-  const bh = Math.max(16, Math.round(h / 12));
-  const scratch = getScratchCanvas('backdrop', bw, bh);
-  if (!scratch) return;
-  const dstRatio = bw / bh;
-  const cw = srcRatio > dstRatio ? bh * srcRatio : bw;
-  const chh = srcRatio > dstRatio ? bh : bw / srcRatio;
-  scratch.ctx.clearRect(0, 0, bw, bh);
-  scratch.ctx.filter = 'blur(2px) brightness(0.72) saturate(1.15)';
-  scratch.ctx.drawImage(source, (bw - cw) / 2, (bh - chh) / 2, cw, chh);
-  scratch.ctx.filter = 'none';
-  ctx.save();
-  ctx.globalAlpha = clamp(alpha, 0, 1);
-  ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(scratch.canvas, 0, 0, w, h);
-  ctx.restore();
-}
-
 function drawVisualMediaClip(
   outCtx: CanvasRenderingContext2D,
   clip: TimelineClip,
@@ -3940,7 +3279,6 @@ function drawVisualMediaClip(
     (Boolean(clip.vfx && clip.vfx.type !== 'none' && clip.vfx.type !== 'camera-shake' && clip.vfx.type !== 'ken-burns') &&
       (clip.vfx.intensity || 0) > 0.5) ||
     trState.glitchAmount > 0.02;
-  const hasPixelColor = hasActiveColorGrade(clip.color);
   const hasColorOverlay =
     Math.abs(clip.color.temperature || 0) > 1 ||
     Math.abs(clip.color.tint || 0) > 1 ||
@@ -3955,39 +3293,27 @@ function drawVisualMediaClip(
   const needsScratchLayer =
     hasMask ||
     hasPostVfx ||
-    hasPixelColor ||
     ((hasColorOverlay || hasTrOverlay) && (finalAlpha < 0.995 || blendMode !== 'source-over'));
 
-  // Social-media style backdrop: where the picture does not cover the frame (a horizontal video
-  // on a vertical canvas, or the reverse), a blurred, enlarged copy of it fills the bars.
-  if (clip.backdrop === 'blur' && (drawW * finalScale < w - 1 || drawH * finalScale < h - 1)) {
-    drawBlurBackdrop(outCtx, source as CanvasImageSource, srcRatio, w, h, finalAlpha);
-  }
-
-  // 1/4-scale fast blur for blur transitions (Blur Dissolve, Zoom Blur, Whip Pan)
+  // 1/4-scale fast blur for blur transitions (Blur Dissolve, Zoom Blur, Whip Pan): 50x faster on WebKitGTK/Cairo!
   const keyed = clip.key?.enabled
     ? renderKeyedSource(source as CanvasImageSource, drawW, drawH, clip.key)
     : null;
   let drawSource: MediaSource = keyed ?? source;
-  const nativeFilterOk = supportsCanvasFilter();
-  let cssFilter = !hasPixelColor && nativeFilterOk ? buildCssColorFilter(clip.color, 0) : 'none';
+  let cssFilter = buildCssColorFilter(clip.color, 0);
   if (trState.blurPx > 0.6) {
     const bw = Math.max(32, Math.round(drawW * 0.25));
     const bh = Math.max(18, Math.round(drawH * 0.25));
     const blurScratch = getScratchCanvas('tr-blur', bw, bh);
     if (blurScratch) {
       const scaledBlur = Math.max(1, trState.blurPx * 0.25);
-      if (nativeFilterOk) {
-        blurScratch.ctx.filter = `blur(${scaledBlur.toFixed(1)}px)`;
-        blurScratch.ctx.drawImage(drawSource, 0, 0, bw, bh);
-        blurScratch.ctx.filter = 'none';
-      } else {
-        blurScratch.ctx.drawImage(drawSource, 0, 0, bw, bh);
-        applyPixelTintTransform(blurScratch.ctx, bw, bh, { blurRadius: Math.max(1, Math.round(scaledBlur)) });
-      }
+      const blurFilter = buildCssColorFilter(clip.color, scaledBlur);
+      blurScratch.ctx.filter = blurFilter;
+      blurScratch.ctx.drawImage(drawSource, 0, 0, bw, bh);
+      blurScratch.ctx.filter = 'none';
       drawSource = blurScratch.canvas;
       cssFilter = 'none';
-    } else if (nativeFilterOk) {
+    } else {
       cssFilter = buildCssColorFilter(clip.color, trState.blurPx);
     }
   }
@@ -4003,7 +3329,7 @@ function drawVisualMediaClip(
     lCtx = outCtx;
   }
 
-  // Draw media with optional CSS filter + transition clip
+  // Draw media with CSS color grade + transition clip
   lCtx.save();
   if (!needsScratchLayer) {
     lCtx.globalAlpha = finalAlpha;
@@ -4039,32 +3365,9 @@ function drawVisualMediaClip(
   lCtx.drawImage(drawSource, -drawW / 2, -drawH / 2, drawW, drawH);
   lCtx.restore();
 
-  // Exact cross-platform pixel color grading (Noir P&B, Sepia, Teal & Orange, exposure, contrast, etc.)
-  let pixelColorApplied = false;
-  if (hasPixelColor && layerCanvas) {
-    pixelColorApplied = applyColorGradeToCanvas(lCtx, w, h, clip.color, vfxDensity < 0.7);
-    if (!pixelColorApplied && nativeFilterOk) {
-      // Tainted canvas fallback: re-draw with native CSS filter when available
-      const fallbackFilter = buildCssColorFilter(clip.color, 0);
-      if (fallbackFilter !== 'none') {
-        lCtx.save();
-        lCtx.clearRect(0, 0, w, h);
-        lCtx.filter = fallbackFilter;
-        lCtx.translate(cx, cy);
-        lCtx.rotate(finalRotRad);
-        lCtx.scale(
-          clip.transform.flipH ? -finalScale : finalScale,
-          clip.transform.flipV ? -finalScale : finalScale
-        );
-        lCtx.drawImage(drawSource, -drawW / 2, -drawH / 2, drawW, drawH);
-        lCtx.restore();
-      }
-    }
-  }
-
-  // Vignette & film grain overlays (plus temperature/tint fallback only if pixel grading did not run)
+  // Temperature, tint, vignette & film grain overlays
   if (hasColorOverlay) {
-    drawColorOverlays(lCtx, w, h, clip.color, time, pixelColorApplied);
+    drawColorOverlays(lCtx, w, h, clip.color, time);
   }
 
   // Transition flash / dip / film-burn overlays

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import * as LucideIcons from 'lucide-react';
 import {
   AlignCenter,
@@ -15,7 +15,6 @@ import {
   FlipVertical2,
   Focus,
   Gauge,
-  Keyboard,
   Layers,
   Move,
   Palette,
@@ -32,7 +31,6 @@ import {
   Wand2,
 } from 'lucide-react';
 import type {
-  AnimatedButtonStyle,
   AudioDspConfig,
   BlendMode,
   ColorGrade,
@@ -44,12 +42,9 @@ import type {
   TimelineClip,
   TransitionType,
   VfxType,
-  VideoFrameStyle,
 } from '../types/editor';
 import {
-  ANIMATED_BUTTON_STYLES,
   ASPECT_RATIOS,
-  BUTTON_COLOR_PALETTES,
   EQ_PRESETS,
   MASK_MOTION_PRESETS,
   MASK_PRESETS,
@@ -64,8 +59,6 @@ import {
   defaultTransform,
   defaultVfx,
 } from '../lib/presets';
-import { VIDEO_FRAME_PRESETS } from '../lib/videoFrames';
-import { formatKeycapFromEvent } from '../lib/shortcuts';
 import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore, type InspectorTab } from '../store/uiStore';
 import { MotionPanel } from './MotionPanel';
@@ -110,10 +103,6 @@ const TEXT_ANIMS: TextAnimationType[] = [
   'slide-right',
   'bounce',
   'typewriter',
-  'chalk-write',
-  'brush-write',
-  'handwrite',
-  'marker-write',
   'glitch',
   'zoom',
   'spin',
@@ -396,39 +385,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
     () => project.clips.find((c) => c.id === selectedClipId),
     [project.clips, selectedClipId],
   );
-
-  const [capturingKeycap, setCapturingKeycap] = useState(false);
-
-  useEffect(() => {
-    setCapturingKeycap(false);
-  }, [selectedClipId]);
-
-  useEffect(() => {
-    if (!capturingKeycap || !clip || clip.shapeStyle?.shape !== 'keycap-combo') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.key === 'Escape') {
-        setCapturingKeycap(false);
-        return;
-      }
-      const formatted = formatKeycapFromEvent(e, lang);
-      if (formatted) {
-        updateClipShape(clip.id, { label: formatted });
-        setCapturingKeycap(false);
-        toast(
-          lang === 'en'
-            ? `Captured: ${formatted}`
-            : lang === 'es'
-              ? `Capturado: ${formatted}`
-              : `Atalho capturado: ${formatted}`,
-          'ok'
-        );
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [capturingKeycap, clip, lang, updateClipShape]);
 
   const isVisual = Boolean(
     clip && !['audio', 'voiceover', 'sfx', 'effect'].includes(clip.kind),
@@ -2124,15 +2080,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                       >
                         {TEXT_ANIMS.map((a) => (
                           <option key={a} value={a}>
-                            {a === 'chalk-write'
-                              ? 'Giz na Lousa (Escrevendo)'
-                              : a === 'brush-write'
-                                ? 'Pincel (Escrevendo)'
-                                : a === 'handwrite'
-                                  ? 'Escrevendo à Mão'
-                                  : a === 'marker-write'
-                                    ? 'Marca-Texto (Escrevendo)'
-                                    : a}
+                            {a}
                           </option>
                         ))}
                       </select>
@@ -2155,42 +2103,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                       </select>
                     </div>
                   </div>
-
-                  {(['chalk-write', 'brush-write', 'handwrite', 'marker-write', 'typewriter'] as TextAnimationType[]).includes(
-                    clip.textStyle.animationIn
-                  ) && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
-                      <SliderRow
-                        label={
-                          lang === 'en'
-                            ? 'Writing speed'
-                            : lang === 'es'
-                              ? 'Velocidad de escritura'
-                              : 'Velocidade da escrita'
-                        }
-                        value={clip.textStyle.writeSpeed ?? 1}
-                        display={`${(clip.textStyle.writeSpeed ?? 1).toFixed(2)}×`}
-                        min={0.25}
-                        max={4}
-                        step={0.05}
-                        defaultValue={1}
-                        onChange={(writeSpeed) => updateClipText(clip.id, { writeSpeed })}
-                      />
-                      {clip.textStyle.animationIn !== 'typewriter' && (
-                        <ToggleRow
-                          label={
-                            lang === 'en'
-                              ? 'Show animated chalk / brush / pen'
-                              : lang === 'es'
-                                ? 'Mostrar tiza / pincel / pluma animada'
-                                : 'Mostrar giz / pincel / caneta escrevendo'
-                          }
-                          checked={clip.textStyle.showPen ?? true}
-                          onChange={(showPen) => updateClipText(clip.id, { showPen })}
-                        />
-                      )}
-                    </div>
-                  )}
                 </div>
               </>
             )}
@@ -2372,9 +2284,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
               const shapePreset = SHAPE_PRESETS.find((p) => p.id === sh.shape);
               const isKeycap = sh.shape === 'keycap-combo';
               const isButton = sh.shape === 'button-click';
-              const isFrame = sh.shape === 'video-frame';
               const isMouse = sh.shape.startsWith('mouse-');
-              const isVectorDrawShape = !isKeycap && !isButton && !isFrame && !isMouse && sh.shape !== 'blur-censor';
               const activeKeycapTheme: KeycapTheme = sh.keycapTheme ?? 'dark-mech';
               const keycapTokens = (sh.label || 'Ctrl+C')
                 .split('+')
@@ -2385,11 +2295,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                 <div className="prop-group">
                   <div className="prop-group-title">
                     <span>{t('shapes.title')}</span>
-                    <span style={{ color: 'var(--accent)' }}>
-                      {isFrame
-                        ? VIDEO_FRAME_PRESETS.find((f) => f.id === sh.frameStyle)?.name[lang] ?? 'Frame'
-                        : shapePreset?.name[lang] ?? sh.shape}
-                    </span>
+                    <span style={{ color: 'var(--accent)' }}>{shapePreset?.name[lang] ?? sh.shape}</span>
                   </div>
 
                   {/* Live Shape Preview */}
@@ -2449,56 +2355,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                       <span
                         style={{
                           padding: '6px 16px',
-                          borderRadius:
-                            sh.buttonStyle === 'pill-glow' ||
-                            sh.buttonStyle === 'gradient-cta' ||
-                            sh.buttonStyle === 'outline-pulse' ||
-                            sh.buttonStyle === 'like-btn' ||
-                            sh.buttonStyle === 'dislike-btn' ||
-                            sh.buttonStyle === 'bell-notify' ||
-                            sh.buttonStyle === 'sub-like-bell'
-                              ? 999
-                              : 8,
-                          background:
-                            sh.fillColor === 'transparent'
-                              ? '#2563eb'
-                              : sh.accentColor
-                                ? `linear-gradient(135deg, ${sh.fillColor}, ${sh.accentColor})`
-                                : sh.fillColor,
+                          borderRadius: 8,
+                          background: sh.fillColor === 'transparent' ? '#2563eb' : sh.fillColor,
                           border: `${Math.min(3, sh.strokeWidth)}px solid ${sh.strokeColor}`,
-                          color: sh.textColor || '#ffffff',
+                          color: '#ffffff',
                           fontWeight: 800,
                           fontSize: 12,
                         }}
                       >
-                        {sh.label || 'Inscreva-se'}
+                        {sh.label || 'Exportar'}
                       </span>
-                    </div>
-                  ) : isFrame ? (
-                    <div
-                      style={{
-                        height: 68,
-                        borderRadius: 10,
-                        background: '#080c17',
-                        border: `2px solid ${sh.strokeColor}`,
-                        boxShadow: `inset 0 0 0 2px ${sh.accentColor || '#38bdf8'}55`,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        justifyContent: 'center',
-                        alignItems: 'center',
-                        gap: 2,
-                        padding: 8,
-                        opacity: sh.opacity,
-                      }}
-                    >
-                      <strong style={{ fontSize: 11.5, color: sh.textColor || '#ffffff' }}>
-                        {sh.label || 'Frame de Vídeo'}
-                      </strong>
-                      {sh.sublabel && (
-                        <span style={{ fontSize: 9.5, color: sh.accentColor || '#facc15' }}>
-                          {sh.sublabel}
-                        </span>
-                      )}
                     </div>
                   ) : (
                     shapePreset && (
@@ -2526,142 +2392,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                     )
                   )}
 
-                  {/* Editable Label / Shortcut for keycap-combo, button-click, video-frame */}
-                  {(isKeycap || isButton || isFrame) && (
+                  {/* Editable Label / Shortcut for keycap-combo and button-click */}
+                  {(isKeycap || isButton) && (
                     <div className="field" style={{ marginBottom: 0 }}>
-                      <label>{isFrame ? (lang === 'en' ? 'Frame Title' : 'Título da Moldura') : tl('shapeLabelField')}</label>
-                      <div style={{ display: 'flex', gap: 5 }}>
-                        <input
-                          className="input"
-                          style={{
-                            flex: 1,
-                            padding: '6px 8px',
-                            fontSize: 12,
-                            fontFamily: isKeycap ? 'JetBrains Mono, monospace' : undefined,
-                            fontWeight: isKeycap ? 700 : 600,
-                            borderColor: isKeycap && capturingKeycap ? 'var(--gold)' : undefined,
-                          }}
-                          value={sh.label ?? (isKeycap ? 'Ctrl+C' : 'Exportar')}
-                          onChange={(e) => updateClipShape(clip.id, { label: e.target.value })}
-                          placeholder={isKeycap ? 'Ctrl+Shift+S' : 'Exportar'}
-                        />
-                        {isKeycap && (
-                          <button
-                            type="button"
-                            className={`btn sm ${capturingKeycap ? 'gold' : ''}`}
-                            onClick={() => setCapturingKeycap((v) => !v)}
-                            title={lang === 'en' ? 'Capture shortcut from keyboard' : 'Capturar atalho do teclado'}
-                          >
-                            <Keyboard size={12} />
-                            {capturingKeycap ? '…' : lang === 'en' ? 'Capture' : 'Capturar'}
-                          </button>
-                        )}
-                      </div>
+                      <label>{tl('shapeLabelField')}</label>
+                      <input
+                        className="input"
+                        style={{
+                          padding: '6px 8px',
+                          fontSize: 12,
+                          fontFamily: isKeycap ? 'JetBrains Mono, monospace' : undefined,
+                          fontWeight: isKeycap ? 700 : 600,
+                        }}
+                        value={sh.label ?? (isKeycap ? 'Ctrl+C' : 'Exportar')}
+                        onChange={(e) => updateClipShape(clip.id, { label: e.target.value })}
+                        placeholder={isKeycap ? 'Ctrl+Shift+S' : 'Exportar'}
+                      />
                     </div>
-                  )}
-
-                  {/* Subtitle / Ticker input for video-frame */}
-                  {isFrame && (
-                    <>
-                      <div className="field" style={{ marginBottom: 0 }}>
-                        <label>{lang === 'en' ? 'Subtitle / Ticker' : 'Subtítulo / Legenda'}</label>
-                        <input
-                          className="input"
-                          style={{ padding: '6px 8px', fontSize: 12 }}
-                          value={sh.sublabel ?? ''}
-                          onChange={(e) => updateClipShape(clip.id, { sublabel: e.target.value })}
-                        />
-                      </div>
-                      <div className="field" style={{ marginBottom: 0 }}>
-                        <label>{lang === 'en' ? 'Frame Style' : 'Modelo de Moldura'}</label>
-                        <select
-                          className="select"
-                          style={{ padding: '5px 8px', fontSize: 11.5 }}
-                          value={sh.frameStyle || 'news-breaking'}
-                          onChange={(e) => {
-                            const nextId = e.target.value as VideoFrameStyle;
-                            const preset = VIDEO_FRAME_PRESETS.find((f) => f.id === nextId);
-                            updateClipShape(clip.id, {
-                              frameStyle: nextId,
-                              ...(preset
-                                ? {
-                                    strokeColor: preset.strokeColor,
-                                    accentColor: preset.accentColor,
-                                    fillColor: preset.fillColor,
-                                    textColor: preset.textColor,
-                                  }
-                                : {}),
-                            });
-                          }}
-                        >
-                          {VIDEO_FRAME_PRESETS.map((fp) => (
-                            <option key={fp.id} value={fp.id}>
-                              {fp.name[lang]}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </>
-                  )}
-
-                  {/* Animated Button Style & Palettes */}
-                  {isButton && (
-                    <>
-                      <div className="field" style={{ marginBottom: 0 }}>
-                        <label>{lang === 'en' ? 'Button Style' : 'Estilo do Botão'}</label>
-                        <select
-                          className="select"
-                          style={{ padding: '5px 8px', fontSize: 11.5 }}
-                          value={sh.buttonStyle || 'primary-3d'}
-                          onChange={(e) => {
-                            const nextId = e.target.value as AnimatedButtonStyle;
-                            const preset = ANIMATED_BUTTON_STYLES.find((b) => b.id === nextId);
-                            updateClipShape(clip.id, {
-                              buttonStyle: nextId,
-                              ...(preset
-                                ? {
-                                    fillColor: preset.defaultFill,
-                                    accentColor: preset.defaultAccent,
-                                    strokeColor: preset.defaultStroke,
-                                    textColor: preset.defaultText,
-                                  }
-                                : {}),
-                            });
-                          }}
-                        >
-                          {ANIMATED_BUTTON_STYLES.map((bs) => (
-                            <option key={bs.id} value={bs.id}>
-                              {bs.name[lang]}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
-                        {BUTTON_COLOR_PALETTES.map((pal) => (
-                          <button
-                            key={pal.id}
-                            type="button"
-                            title={pal.label}
-                            onClick={() =>
-                              updateClipShape(clip.id, {
-                                fillColor: pal.fill,
-                                accentColor: pal.accent,
-                                strokeColor: pal.stroke,
-                                textColor: pal.text,
-                              })
-                            }
-                            style={{
-                              width: 19,
-                              height: 19,
-                              borderRadius: '50%',
-                              background: `linear-gradient(135deg, ${pal.fill}, ${pal.accent})`,
-                              border: '1px solid var(--border-strong)',
-                              cursor: 'pointer',
-                            }}
-                          />
-                        ))}
-                      </div>
-                    </>
                   )}
 
                   {/* Keycap Theme Selector for keycap-combo */}
@@ -2682,41 +2429,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                         ))}
                       </div>
                     </div>
-                  )}
-
-                  {/* Progressive Draw-on-Screen Animation for Vector Shapes */}
-                  {isVectorDrawShape && (
-                    <>
-                      <ToggleRow
-                        label={
-                          lang === 'en'
-                            ? 'Animate drawing progressively on screen'
-                            : lang === 'es'
-                              ? 'Animar dibujando en pantalla'
-                              : 'Desenhar aos poucos na tela'
-                        }
-                        checked={Boolean(sh.drawReveal)}
-                        onChange={(drawReveal) => updateClipShape(clip.id, { drawReveal })}
-                      />
-                      {sh.drawReveal && (
-                        <SliderRow
-                          label={
-                            lang === 'en'
-                              ? 'Drawing speed'
-                              : lang === 'es'
-                                ? 'Velocidad del dibujo'
-                                : 'Velocidade do desenho'
-                          }
-                          value={sh.drawSpeed ?? 1}
-                          display={`${(sh.drawSpeed ?? 1).toFixed(2)}×`}
-                          min={0.25}
-                          max={4}
-                          step={0.05}
-                          defaultValue={1}
-                          onChange={(drawSpeed) => updateClipShape(clip.id, { drawSpeed })}
-                        />
-                      )}
-                    </>
                   )}
 
                   {/* Click Ripple Toggle for mouse-* and button-click */}
@@ -2761,28 +2473,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                         </button>
                       </div>
                     </label>
-                    {(isButton || isFrame) && (
-                      <>
-                        <label style={{ fontSize: 10.5, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 3 }}>
-                          {lang === 'en' ? 'Accent Color' : 'Cor Destaque'}
-                          <input
-                            type="color"
-                            value={sh.accentColor || '#38bdf8'}
-                            onChange={(e) => updateClipShape(clip.id, { accentColor: e.target.value })}
-                            style={{ width: '100%', height: 28, borderRadius: 6, border: '1px solid var(--border)', background: 'transparent' }}
-                          />
-                        </label>
-                        <label style={{ fontSize: 10.5, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 3 }}>
-                          {lang === 'en' ? 'Text Color' : 'Cor do Texto'}
-                          <input
-                            type="color"
-                            value={sh.textColor || '#ffffff'}
-                            onChange={(e) => updateClipShape(clip.id, { textColor: e.target.value })}
-                            style={{ width: '100%', height: 28, borderRadius: 6, border: '1px solid var(--border)', background: 'transparent' }}
-                          />
-                        </label>
-                      </>
-                    )}
                   </div>
 
                   <SliderRow
@@ -3202,29 +2892,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
                 checked={clip.audio.autoDucking}
                 onChange={(autoDucking) => updateClipAudio(clip.id, { autoDucking })}
               />
-              {clip.audio.autoDucking && (
-                <div style={{ fontSize: 10.5, color: 'var(--ok)', padding: '2px 4px', lineHeight: 1.35 }}>
-                  {lang === 'en'
-                    ? 'Active: automatically lowers this track (-12 dB) whenever narration or dialogue speaks.'
-                    : lang === 'es'
-                      ? 'Activo: reduce esta pista (-12 dB) automáticamente cuando hay voz o narración.'
-                      : 'Ativo: reduz esta trilha (-12 dB) automaticamente sempre que houver narração ou fala (preview e exportação).'}
-                </div>
-              )}
               <ToggleRow
                 label={t('audio.normalizeLufs')}
                 checked={clip.audio.normalizeLufs}
                 onChange={(normalizeLufs) => updateClipAudio(clip.id, { normalizeLufs })}
               />
-              {clip.audio.normalizeLufs && (
-                <div style={{ fontSize: 10.5, color: 'var(--ok)', padding: '2px 4px', lineHeight: 1.35 }}>
-                  {lang === 'en'
-                    ? 'Active: balances perceived loudness to -14 LUFS broadcast/streaming target.'
-                    : lang === 'es'
-                      ? 'Activo: equilibra el volumen percibido al estándar -14 LUFS.'
-                      : 'Ativo: calibra o volume percebido para o padrão -14 LUFS (YouTube/TV) no preview e na exportação.'}
-                </div>
-              )}
             </div>
           </>
         )}
@@ -3283,7 +2955,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
 
               <button
                 className="btn sm block"
-                disabled={clip.kind !== 'video' || Boolean(clip.audioDetached)}
+                disabled={clip.kind !== 'video'}
                 onClick={() => {
                   detachAudio(clip.id);
                   toast(t('media.detachAudio'), 'ok');

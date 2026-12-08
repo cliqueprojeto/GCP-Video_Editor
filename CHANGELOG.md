@@ -5,38 +5,6 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
-## [1.13.2]
-
-- A prévia destacada exibe os quadros do compositor do editor. O áudio e o transporte continuam no editor ao destacar ou recolher a janela.
-- Na prévia nativa, o transporte acompanha o áudio quando sua posição está disponível. A decodificação de vídeo busca os quadros dessa posição e recupera atrasos sem interromper o áudio.
-
-## [1.13.1]
-
-- **Motor nativo de prévia estável:** pedidos antecipados de quadros ancorados na agulha (sem reiniciar o FFmpeg em loop), JPEG mais leve, decodificação limitada em telas HiDPI e compatibilidade com FFmpeg 4–8.
-- **Cortes entre vídeos diferentes sem pulos:** preparação do próximo clipe 4,5 s antes com vários quadros, primeiro quadro sem `ffprobe` extra e recuperação automática se um quadro atrasar.
-- **Áudio sincronizado:** clipes sem efeitos tocam direto pelo leitor do sistema, imagem nativa presa ao áudio em reprodução, remoção do desvio fixo de áudio e tolerância de ~90 ms nas trilhas secundárias.
-- **Agulha precisa:** arraste da régua e da agulha com acompanhamento global do ponteiro e buscas encadeadas concluídas na posição final.
-- **Mídia local no Linux:** servidor responde a `HEAD`/`OPTIONS` com CORS e intervalos, aceita discos montados e links simbólicos.
-
-## [1.13.0]
-
-- **Narração ao vivo com visualização do vídeo + barra estratégica:** painel flutuante não-bloqueante para configurar microfone/interface USB e barra suspensa destacada ao gravar com **Pausar / Retomar** (sincronizado com a prévia), **Parar**, medidor VU ao vivo e descarte rápido.
-- **Filtros e Efeitos (VFX) fiéis em todos os sistemas:** novo motor de color grading por pixel independente do `ctx.filter` garantindo fidelidade total nos 24 filtros (Noir P&B, Sépia, Teal & Orange, Cyberpunk, Bleach Bypass, Matte etc.) e VFX (aberração cromática real, neon bloom, halftone, VHS e efeitos premium) no Linux, Windows, macOS e Android.
-- **Texto escrito à mão (Giz, Pincel, Caneta, Marca-Texto) + 20 novos Textos Animados Temáticos:** animação progressiva estilo aula educativa com ferramenta animada acompanhando a escrita e controle de velocidade, além de modelos prontos para Jornalístico, Esportivo, Festas, Aberturas, Educativo e Redes Sociais.
-- **18 Frames & Molduras de Vídeo:** molduras prontas e editáveis para Redes Sociais (Reels/TikTok/Shorts, Feed, YouTube/Podcast, Live), Jornalístico (Plantão com ticker, Telejornal), Esportivo (Placar, Streamer/Gamer), Festas (Balada Neon, Casamento Dourado, Aniversário), Educativo (Quadro Negro, Quadro Branco, Corporativo) e Cinema (2.39:1, Visor REC 4K, Polaroid, PiP).
-- **12 Botões Animados (Like, Dislike, Inscreva-se, Sininho & Combo Creator) + Cores + Captura de Atalhos + Desenho Progressivo nas Formas + Áudio Contextual:** botões com cores e paletas personalizáveis, captura ao vivo de teclas pelo teclado, opção de animar formas desenhando aos poucos na tela com controle de velocidade e 7 novos efeitos sonoros contextuais inseridos automaticamente em sincronia.
-- **Sincronizar Áudio, Separar Áudio e Marcadores:** alinhamento A/V por correlação normalizada de espectro (inclusive em clipes curtos e áudio separado do mesmo vídeo), remoção da onda/espectro do clipe de vídeo ao separar o áudio e faixa dedicada para rótulos de marcadores acima das trilhas.
-- **Auto-Ducking e Normalizar Volume (-14 LUFS) ativos no preview e na exportação FFmpeg.**
-- **Estúdio de IA aprimorado + Corte de Silêncio separado na trilha de áudio:** novo painel dedicado para remover silêncios somente na trilha de Áudio/Narração (mantendo o vídeo intacto) ou em Vídeo + Áudio preservando vídeos sem som/separados, comandos de sincronização/separação de áudio e rastreamento de objetos com extração nativa FFmpeg e detecção honesta de objetos ausentes.
-
-## [1.12.0]
-
-- Prévia sem tela preta quando o decodificador atrasa; prévia encaixada e janela destacada ao mesmo tempo, com decodificadores separados por janela; cópia de edição automática para vídeos acima de 1080p ou 30 fps.
-- Troca de proporção com reenquadramento automático: Inteligente (centraliza no assunto), Preencher, Encaixar, Fundo desfocado ou Manter.
-- Guias verticais de alinhamento e magnetismo por pixels entre bordas de clipes, agulha, marcadores e pontos de entrada e saída, também ao aparar (Alt desativa).
-- Grade da timeline (sem grade, normal, fina, por quadro) e formatos de tempo (mm:ss:ff, hh:mm:ss:ff, segundos, quadros).
-- Marcadores com nome e cor editáveis e navegação da agulha entre marcadores (Alt + ← / →).
-
 ## [1.11.0]
 
 - Novo motor de prévia nativo: um decodificador FFmpeg por vídeo, cada um em sua própria thread, entrega o quadro exato da agulha no tamanho da prévia. Arrastar com o play rodando, voltar e atravessar cortes entre arquivos diferentes não congela mais a imagem, com qualquer quantidade de clipes.
