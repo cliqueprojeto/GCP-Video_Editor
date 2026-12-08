@@ -5,6 +5,12 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.13.3]
+
+- **Áudio e imagem alinhados na prévia nativa:** a cópia de áudio parte do mesmo instante do primeiro quadro de vídeo (corrige 20–150 ms de atraso em arquivos com início de áudio e vídeo diferentes).
+- **Latência de áudio ajustável** em Configurações › GPU & Memória.
+- Trilhas secundárias com tolerância de 45 ms. Auditoria em `docs/AUDITORIA-SINCRONIA-AV.md`.
+
 ## [1.13.2]
 
 - A prévia destacada exibe os quadros do compositor do editor. O áudio e o transporte continuam no editor ao destacar ou recolher a janela.

@@ -629,6 +629,12 @@ export interface HardwareSettings {
    * and the preview shows exactly the frame of the needle. `webview`: the WebView's <video>.
    */
   previewEngine?: 'native' | 'webview';
+  /**
+   * Latência da saída de áudio em milissegundos (placa, PipeWire/Bluetooth). A prévia nativa
+   * segue a posição do áudio decodificado, que adianta o som realmente ouvido por esse tempo:
+   * a imagem espera esse intervalo para chegar junto com o som. 0 = sem compensação.
+   */
+  audioLatencyMs?: number;
 }
 
 export interface PermissionSettings {

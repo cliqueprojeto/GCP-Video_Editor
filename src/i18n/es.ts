@@ -797,6 +797,8 @@ export const es: TranslationDict = {
   'settings.previewEngine': 'Motor de vista previa',
   'settings.previewEngineNative': 'Nativo (FFmpeg, fotograma exacto)',
   'settings.previewEngineWebview': 'Compatibilidad (WebView)',
+  'settings.audioLatency': 'Latencia del audio (sincronía imagen/sonido)',
+  'settings.audioLatencyHint': 'Si el sonido sale después de la imagen en la vista previa, aumente hasta que coincidan. Compensa el retardo de la salida de audio (tarjeta, PipeWire, Bluetooth). No afecta la exportación.',
   'settings.previewEngineHint': 'El motor nativo decodifica cada video en su propio hilo y muestra el fotograma exacto al arrastrar el cabezal y al cruzar cortes. Use Compatibilidad solo si la vista previa no aparece.',
   'settings.proxyResolution': 'Resolución del Proxy',
   'settings.ramCacheLimit': 'Límite de caché en RAM (MB)',

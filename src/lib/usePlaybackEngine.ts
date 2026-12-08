@@ -835,7 +835,7 @@ ${target.toFixed(6)}`;
           const followsOutput = masterLocked && el === masterReader;
           const lastSeek = lastSeekAtRef.current.get(clipId) ?? 0;
           const drift = Math.abs(el.currentTime - target);
-          const tolerance = reanchorAudio ? 0.5 / fps : 0.09;
+          const tolerance = reanchorAudio ? 0.5 / fps : 0.045;
           if ((!followsOutput || reanchorAudio) && !el.seeking && el.readyState >= 1 &&
               (reanchorAudio || now - lastSeek > 650) && drift > tolerance) {
             try {
@@ -1397,7 +1397,12 @@ ${target.toFixed(6)}`;
           brokenCopies.add(asset.audioPath);
           dirtyRef.current = true;
         }
-        const delay = dspElementsRef.current.has(reader) ? audioEngine.getOutputDelay(now) : 0;
+        // Position decoded by the player runs ahead of the sound that is heard by the output
+        // latency: the DSP graph reports its own, plain players use the calibrated value.
+        const manualDelay = Math.max(0, Math.min(0.5,
+          (useEditorStore.getState().settings.hardware.audioLatencyMs ?? 0) / 1000));
+        const graphDelay = dspElementsRef.current.has(reader) ? audioEngine.getOutputDelay(now) : 0;
+        const delay = graphDelay === undefined ? undefined : graphDelay + manualDelay;
         if (delay !== undefined && !reader.paused && !reader.seeking && masterProgressAt > 0 &&
             now - masterProgressAt < 200) {
           const heard = masterClip.start + (reader.currentTime - (masterClip.trimStart || 0)) /

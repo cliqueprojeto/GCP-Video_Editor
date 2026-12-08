@@ -194,6 +194,46 @@ pub(crate) fn video_start_offset(path: &str) -> f64 {
     offset
 }
 
+/// Quanto o áudio começa depois do primeiro quadro de vídeo (negativo: começa antes), em segundos,
+/// ambos na linha do tempo do contêiner. É a origem comum de tempo do editor: o tempo 0 de um
+/// clipe é o primeiro quadro de vídeo, e o áudio precisa ser alinhado a ele.
+pub(crate) fn audio_start_rel_video(path: &str) -> f64 {
+    let Some((_, ffprobe)) = tools() else { return 0.0 };
+    let out = quiet_command(ffprobe)
+        .args(["-v", "error", "-show_entries", "stream=codec_type,start_time", "-of", "csv=p=0"])
+        .arg(path)
+        .output();
+    let Ok(out) = out else { return 0.0 };
+    let (mut video, mut audio) = (None, None);
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut it = line.split(',');
+        let (Some(a), Some(b)) = (it.next(), it.next()) else { continue };
+        let Ok(start) = b.trim().parse::<f64>() else { continue };
+        match a.trim() {
+            "video" if video.is_none() => video = Some(start),
+            "audio" if audio.is_none() => audio = Some(start),
+            _ => {}
+        }
+    }
+    match (video, audio) {
+        (Some(v), Some(a)) if (a - v).is_finite() => (a - v).clamp(-10.0, 10.0),
+        _ => 0.0,
+    }
+}
+
+/// Filtro que faz o primeiro instante do áudio coincidir com o primeiro quadro de vídeo:
+/// preenche com silêncio quando o áudio começa depois e descarta o que vem antes do vídeo.
+pub(crate) fn audio_align_filter(rel: f64) -> String {
+    if rel > 0.0005 {
+        let ms = (rel * 1000.0).round() as u64;
+        format!("adelay={ms}:all=1,asetpts=PTS-STARTPTS")
+    } else if rel < -0.0005 {
+        format!("asetpts=PTS-STARTPTS,atrim=start={:.6},asetpts=PTS-STARTPTS", -rel)
+    } else {
+        "asetpts=PTS-STARTPTS".to_string()
+    }
+}
+
 /// Argumentos de busca e de filtro que fazem o quadro `j` da saída ser o quadro do tempo
 /// `origin + j / rate` do fluxo de vídeo, sem quadro repetido no começo.
 pub(crate) fn exact_frame_args(path: &str, origin: f64, rate: f64) -> (Option<String>, String) {
@@ -980,7 +1020,7 @@ pub async fn prepare_audio(input_path: String, format: Option<String>) -> R<Stri
             .filter(|c| c.is_alphanumeric() || "-_".contains(*c))
             .take(40)
             .collect();
-        let out_path = dir.join(format!("{stem}_{}.{ext}", stable_key(&input_path, &format!("audio-v2-{ext}"))));
+        let out_path = dir.join(format!("{stem}_{}.{ext}", stable_key(&input_path, &format!("audio-v3-{ext}"))));
         if out_path.is_file() && std::fs::metadata(&out_path).map(|m| m.len() > 256).unwrap_or(false) {
             return Ok(out_path.to_string_lossy().to_string());
         }
@@ -994,11 +1034,12 @@ pub async fn prepare_audio(input_path: String, format: Option<String>) -> R<Stri
             vec![vec!["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart"]]
         };
         let mut last_err = String::from("sem trilha de áudio");
+        let align = audio_align_filter(audio_start_rel_video(&input_path));
         for codec in attempts {
             let out = ffmpeg_cmd()?
                 .args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
                 .arg(&input_path)
-                .args(["-vn", "-sn", "-dn", "-map", "0:a:0", "-ac", "2"])
+                .args(["-vn", "-sn", "-dn", "-map", "0:a:0", "-ac", "2", "-af", &align])
                 .args(&codec)
                 .args(["-f", if ogg { "ogg" } else { "mp4" }])
                 .arg(&tmp)
@@ -1865,5 +1906,20 @@ mod export_decoder_tests {
         for k in 0..20 {
             assert!(slow.frame_at(k as f64 / 60.0).unwrap().is_some());
         }
+    }
+}
+
+#[cfg(test)]
+mod audio_align_tests {
+    use super::*;
+
+    #[test]
+    fn align_filter_covers_delay_trim_and_none() {
+        assert_eq!(audio_align_filter(0.0), "asetpts=PTS-STARTPTS");
+        assert_eq!(audio_align_filter(0.076), "adelay=76:all=1,asetpts=PTS-STARTPTS");
+        assert_eq!(
+            audio_align_filter(-0.154),
+            "asetpts=PTS-STARTPTS,atrim=start=0.154000,asetpts=PTS-STARTPTS"
+        );
     }
 }

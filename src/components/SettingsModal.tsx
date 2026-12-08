@@ -951,6 +951,25 @@ export const SettingsModal: React.FC = () => {
                     </select>
                   </div>
 
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <span style={{ fontSize: 12.5 }} title={t('settings.audioLatencyHint')}>
+                      {t('settings.audioLatency')}
+                    </span>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <input
+                        type="range"
+                        min={0}
+                        max={400}
+                        step={10}
+                        value={settings.hardware.audioLatencyMs ?? 0}
+                        onChange={(e) => updateHardwareSettings({ audioLatencyMs: Number(e.target.value) })}
+                      />
+                      <span style={{ fontSize: 12, minWidth: 48, textAlign: 'right' }}>
+                        {settings.hardware.audioLatencyMs ?? 0} ms
+                      </span>
+                    </span>
+                  </div>
+
                   <label
                     style={{
                       display: 'flex',

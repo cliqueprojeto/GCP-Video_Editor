@@ -795,6 +795,8 @@ export const pt = {
   'settings.previewEngine': 'Motor da prévia',
   'settings.previewEngineNative': 'Nativo (FFmpeg, quadro exato)',
   'settings.previewEngineWebview': 'Compatibilidade (WebView)',
+  'settings.audioLatency': 'Latência do áudio (sincronia imagem/som)',
+  'settings.audioLatencyHint': 'Se o som sair depois da imagem na prévia, aumente até os dois coincidirem. Compensa o atraso da saída de áudio (placa, PipeWire, Bluetooth). Não altera a exportação.',
   'settings.previewEngineHint': 'O motor nativo decodifica cada vídeo em uma thread própria e mostra o quadro exato ao arrastar a agulha e ao atravessar cortes. Use Compatibilidade apenas se a prévia não aparecer.',
   'settings.proxyResolution': 'Resolução do Proxy',
   'settings.ramCacheLimit': 'Limite de cache em RAM (MB)',

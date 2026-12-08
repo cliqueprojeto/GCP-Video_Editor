@@ -797,6 +797,8 @@ export const en: TranslationDict = {
   'settings.previewEngine': 'Preview engine',
   'settings.previewEngineNative': 'Native (FFmpeg, exact frame)',
   'settings.previewEngineWebview': 'Compatibility (WebView)',
+  'settings.audioLatency': 'Audio latency (picture/sound sync)',
+  'settings.audioLatencyHint': 'If the sound comes after the picture in the preview, increase it until both match. Compensates the audio output delay (sound card, PipeWire, Bluetooth). It does not affect export.',
   'settings.previewEngineHint': 'The native engine decodes each video on its own thread and shows the exact frame while scrubbing and across cuts. Use Compatibility only if the preview does not appear.',
   'settings.proxyResolution': 'Proxy resolution',
   'settings.ramCacheLimit': 'RAM cache limit (MB)',
