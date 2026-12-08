@@ -31,9 +31,10 @@ export async function diskPathToUrl(path: string): Promise<string | null> {
   if (isTauri() && !isAndroid() && /Linux/i.test(navigator.userAgent)) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      return await invoke<string>('linux_media_url', { path });
+      const url = await invoke<string>('linux_media_url', { path });
+      if (url) return url;
     } catch {
-      return null;
+      // Fall through to convertFileSrc so symlinked/mounted volumes still load cleanly
     }
   }
   const fn = await getConvertFileSrc();

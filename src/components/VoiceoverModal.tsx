@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Mic,
   MicOff,
+  Pause,
   Play,
   RefreshCw,
   Square,
@@ -31,7 +32,7 @@ function formatTimer(seconds: number): string {
 }
 
 export const VoiceoverModal: React.FC = () => {
-  const { t } = useT();
+  const { t, lang } = useT();
   const open = useUiStore((s) => s.voiceoverOpen);
   const playhead = useEditorStore((s) => s.playhead);
   const existingVoCount = useEditorStore(
@@ -41,7 +42,6 @@ export const VoiceoverModal: React.FC = () => {
 
   const recorderRef = useRef<VoiceoverRecorder | null>(null);
   const startPlayheadRef = useRef<number>(0);
-  const recStartPerfRef = useRef<number>(0);
   const timerIntervalRef = useRef<number | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
 
@@ -55,6 +55,7 @@ export const VoiceoverModal: React.FC = () => {
 
   const [countdown, setCountdown] = useState<number | null>(null);
   const [recording, setRecording] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [finalizing, setFinalizing] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [vuLevel, setVuLevel] = useState(0);
@@ -90,7 +91,6 @@ export const VoiceoverModal: React.FC = () => {
         if (list.length > 0) {
           setSelectedDeviceId((prev) => {
             if (list.some((d) => d.deviceId === prev)) return prev;
-            // Prefer external USB/XLR interface if detected, otherwise default/first
             const ext = list.find((d) => d.isExternal);
             return ext?.deviceId ?? list[0].deviceId;
           });
@@ -106,7 +106,7 @@ export const VoiceoverModal: React.FC = () => {
     [getRecorder, t],
   );
 
-  // Refresh device list when modal opens
+  // Refresh device list when dock opens
   useEffect(() => {
     if (!open) return;
     setClipName(`Narração ${existingVoCount + 1}`);
@@ -114,6 +114,7 @@ export const VoiceoverModal: React.FC = () => {
     setVuLevel(0);
     setVuDb(-60);
     setPeakHold(0);
+    setPaused(false);
     setErrorMsg(null);
     void loadDevices(true);
 
@@ -128,17 +129,23 @@ export const VoiceoverModal: React.FC = () => {
 
   // Smooth peak hold decay
   useEffect(() => {
-    if (!recording) return;
+    if (!recording || paused) return;
     const id = window.setInterval(() => {
       setPeakHold((prev) => Math.max(0, prev - 0.03));
     }, 120);
     return () => window.clearInterval(id);
-  }, [recording]);
+  }, [recording, paused]);
 
   if (!open) return null;
 
   const selectedDevice = devices.find((d) => d.deviceId === selectedDeviceId);
   const isClipping = vuDb > -3.5;
+
+  const lblPause = lang === 'en' ? 'Pause' : lang === 'es' ? 'Pausar' : 'Pausar';
+  const lblResume = lang === 'en' ? 'Resume' : lang === 'es' ? 'Reanudar' : 'Retomar';
+  const lblPaused = lang === 'en' ? 'PAUSED' : lang === 'es' ? 'PAUSADO' : 'PAUSADO';
+  const lblRecBadge = lang === 'en' ? 'RECORDING' : lang === 'es' ? 'GRABANDO' : 'GRAVANDO';
+  const lblStopShort = lang === 'en' ? 'Stop' : lang === 'es' ? 'Detener' : 'Parar';
 
   const beginActualRecording = async () => {
     setErrorMsg(null);
@@ -152,8 +159,8 @@ export const VoiceoverModal: React.FC = () => {
         setPeakHold((prev) => (level > prev ? level : prev));
       });
 
-      recStartPerfRef.current = performance.now();
       setElapsedSec(0);
+      setPaused(false);
       setRecording(true);
 
       if (syncPlayback) {
@@ -161,11 +168,11 @@ export const VoiceoverModal: React.FC = () => {
       }
 
       timerIntervalRef.current = window.setInterval(() => {
-        const sec = (performance.now() - recStartPerfRef.current) / 1000;
-        setElapsedSec(sec);
+        setElapsedSec(recorder.getElapsedSeconds());
       }, 60);
     } catch (err) {
       setRecording(false);
+      setPaused(false);
       useEditorStore.getState().setPlaying(false);
       const msg =
         err instanceof Error ? err.message : t('voiceover.permissionNeeded');
@@ -201,6 +208,26 @@ export const VoiceoverModal: React.FC = () => {
     }, 1000);
   };
 
+  const handleTogglePause = () => {
+    if (!recording || finalizing) return;
+    const recorder = getRecorder();
+    if (!paused) {
+      if (recorder.pause()) {
+        setPaused(true);
+        if (syncPlayback) {
+          useEditorStore.getState().setPlaying(false);
+        }
+      }
+    } else {
+      if (recorder.resume()) {
+        setPaused(false);
+        if (syncPlayback) {
+          useEditorStore.getState().setPlaying(true);
+        }
+      }
+    }
+  };
+
   const handleStopAndInsert = async () => {
     if (!recording || finalizing) return;
     setFinalizing(true);
@@ -221,6 +248,7 @@ export const VoiceoverModal: React.FC = () => {
       );
       toast(t('toast.voiceoverAdded'), 'ok');
       setRecording(false);
+      setPaused(false);
       setFinalizing(false);
       setVuLevel(0);
       setVuDb(-60);
@@ -230,6 +258,7 @@ export const VoiceoverModal: React.FC = () => {
       setErrorMsg(msg);
       toast(msg, 'error');
       setRecording(false);
+      setPaused(false);
       setFinalizing(false);
     }
   };
@@ -244,6 +273,7 @@ export const VoiceoverModal: React.FC = () => {
       }
       await getRecorder().cancel();
       setRecording(false);
+      setPaused(false);
       setElapsedSec(0);
       setVuLevel(0);
       setVuDb(-60);
@@ -254,439 +284,384 @@ export const VoiceoverModal: React.FC = () => {
     }
   };
 
-  const handleBackdropClose = () => {
-    if (recording || countdown !== null || finalizing) return;
-    void handleCancel(true);
-  };
-
   const vuPct = Math.min(100, Math.max(0, Math.round(vuLevel * 100)));
   const peakPct = Math.min(100, Math.max(0, Math.round(peakHold * 100)));
 
-  return (
-    <div className="modal-backdrop" onClick={handleBackdropClose}>
-      <div
-        className="modal-card"
-        style={{ maxWidth: 620 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal-header">
-          <h2>
-            <Mic size={18} color="var(--danger)" /> {t('voiceover.title')}
-          </h2>
-          <button
-            className="icon-btn"
-            onClick={() => void handleCancel(true)}
-            aria-label={t('common.close')}
-          >
-            <X size={16} />
-          </button>
-        </div>
-
-        <div
-          className="modal-content"
-          style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+  // 1) Non-blocking countdown bar (video stays 100% visible!)
+  if (countdown !== null) {
+    return (
+      <div className="vo-countdown-pill" role="status" aria-live="polite">
+        <Timer size={18} color="var(--gold)" />
+        <span style={{ fontSize: 13, fontWeight: 700 }}>
+          {lang === 'en' ? 'Starting voiceover in' : lang === 'es' ? 'Iniciando narración en' : 'Iniciando narração em'}
+        </span>
+        <span
+          style={{
+            fontFamily: "'JetBrains Mono', monospace",
+            fontSize: 28,
+            fontWeight: 900,
+            color: 'var(--gold)',
+            minWidth: 28,
+            textAlign: 'center',
+          }}
         >
-          <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 12.5 }}>
-            {t('voiceover.subtitle')}
-          </p>
+          {countdown}
+        </span>
+        <button
+          type="button"
+          className="btn sm danger"
+          onClick={() => void handleCancel(false)}
+        >
+          {t('common.cancel')}
+        </button>
+      </div>
+    );
+  }
 
-          {/* Audio Input / USB-XLR Interface Selector */}
-          <div className="prop-group">
-            <div className="prop-group-title">
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Usb size={13} color="var(--accent)" /> {t('voiceover.device')}
-              </span>
-              <button
-                className="btn sm"
-                disabled={loadingDevices || recording}
-                onClick={() => void loadDevices(true)}
-              >
-                <RefreshCw
-                  size={12}
-                  style={
-                    loadingDevices
-                      ? { animation: 'vfxSpinSlow 1s linear infinite' }
-                      : undefined
-                  }
-                />{' '}
-                {t('voiceover.refreshDevices')}
-              </button>
-            </div>
-
-            {devices.length === 0 ? (
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '10px 12px',
-                  borderRadius: 9,
-                  background: 'var(--bg)',
-                  border: '1px solid var(--border)',
-                  color: 'var(--text-muted)',
-                  fontSize: 12,
-                }}
-              >
-                <MicOff size={15} color="var(--gold)" />
-                <span>{t('voiceover.noMic')}</span>
-              </div>
-            ) : (
-              <select
-                className="select"
-                value={selectedDeviceId}
-                disabled={recording || countdown !== null}
-                onChange={(e) => setSelectedDeviceId(e.target.value)}
-              >
-                {devices.map((dev) => (
-                  <option key={dev.deviceId} value={dev.deviceId}>
-                    {dev.isExternal ? '🎛 [USB/XLR] ' : '🎙 '}
-                    {dev.label || t('voiceover.defaultDevice')}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-                flexWrap: 'wrap',
-              }}
-            >
-              <small style={{ color: 'var(--text-muted)', fontSize: 11 }}>
-                {t('voiceover.externalHint')}
-              </small>
-              {selectedDevice?.isExternal && (
-                <span className="gpu-chip">
-                  <Usb size={11} /> Interface USB/XLR
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Clip Name & Recording Options */}
-          <div className="prop-group">
-            <div className="field" style={{ marginBottom: 4 }}>
-              <label>{t('inspector.clipName')}</label>
-              <input
-                className="input"
-                type="text"
-                value={clipName}
-                disabled={recording}
-                onChange={(e) => setClipName(e.target.value)}
-                placeholder="Narração 1"
-              />
-            </div>
-
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
-                padding: '6px 8px',
-                borderRadius: 8,
-                background: 'var(--panel)',
-                border: '1px solid var(--border)',
-                cursor: recording ? 'not-allowed' : 'pointer',
-              }}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
-                <Timer size={14} color="var(--gold)" /> {t('voiceover.countdown')} (3-2-1)
-              </span>
-              <input
-                type="checkbox"
-                checked={useCountdown}
-                disabled={recording || countdown !== null}
-                onChange={(e) => setUseCountdown(e.target.checked)}
-              />
-            </label>
-
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
-                padding: '6px 8px',
-                borderRadius: 8,
-                background: 'var(--panel)',
-                border: '1px solid var(--border)',
-                cursor: recording ? 'not-allowed' : 'pointer',
-              }}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
-                <Play size={14} color="var(--accent)" /> {t('voiceover.liveSync')}
-              </span>
-              <input
-                type="checkbox"
-                checked={syncPlayback}
-                disabled={recording || countdown !== null}
-                onChange={(e) => setSyncPlayback(e.target.checked)}
-              />
-            </label>
-          </div>
-
-          {/* Live VU Peak Meter & Timer Console */}
-          <div
-            className="prop-group"
+  // 2) Strategic Live Recording Bar (floating at top-center while video plays live below!)
+  if (recording) {
+    return (
+      <div
+        className={`vo-rec-bar ${paused ? 'paused' : ''}`}
+        role="region"
+        aria-label={t('voiceover.title')}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+          <span className="vo-rec-dot" />
+          <span
             style={{
-              background: recording
-                ? 'color-mix(in srgb, var(--danger) 8%, var(--bg-elev))'
-                : 'var(--bg-elev)',
-              borderColor: recording
-                ? 'color-mix(in srgb, var(--danger) 48%, var(--border))'
-                : 'var(--border)',
+              fontSize: 11,
+              fontWeight: 900,
+              letterSpacing: '0.07em',
+              padding: '2px 8px',
+              borderRadius: 99,
+              background: paused ? 'rgba(245, 185, 66, 0.22)' : 'rgba(244, 63, 94, 0.24)',
+              color: paused ? '#fcd34d' : '#fda4af',
+              border: paused ? '1px solid rgba(245, 185, 66, 0.5)' : '1px solid rgba(244, 63, 94, 0.55)',
             }}
           >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span
-                  style={{
-                    width: 10,
-                    height: 10,
-                    borderRadius: '50%',
-                    background: recording
-                      ? 'var(--danger)'
-                      : countdown !== null
-                        ? 'var(--gold)'
-                        : 'var(--ok)',
-                    boxShadow: recording ? '0 0 10px var(--danger)' : 'none',
-                  }}
-                />
-                <span style={{ fontWeight: 700, fontSize: 12.5 }}>
-                  {countdown !== null
-                    ? `Preparando... ${countdown}`
-                    : recording
-                      ? t('voiceover.recording')
-                      : t('voiceover.ready')}
-                </span>
-              </div>
+            {paused ? lblPaused : lblRecBadge}
+          </span>
+          <span
+            style={{
+              fontFamily: "'JetBrains Mono', monospace",
+              fontSize: 19,
+              fontWeight: 800,
+              color: paused ? '#fcd34d' : '#fb7185',
+              minWidth: 74,
+            }}
+          >
+            {formatTimer(elapsedSec)}
+          </span>
+          <span
+            style={{
+              fontSize: 12,
+              fontWeight: 600,
+              color: 'var(--text-muted)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              maxWidth: 130,
+            }}
+            title={clipName}
+          >
+            {clipName || `Narração ${existingVoCount + 1}`}
+          </span>
+        </div>
 
+        {/* Compact Live VU Meter */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 130px', maxWidth: 200 }}>
+          <Volume2 size={14} color={isClipping ? 'var(--danger)' : 'var(--accent)'} />
+          <div className="vu-meter" style={{ position: 'relative', flex: 1, height: 8 }}>
+            <div className="vu-fill" style={{ width: `${vuPct}%` }} />
+            {peakPct > 2 && (
               <div
                 style={{
-                  fontFamily: "'JetBrains Mono', monospace",
-                  fontSize: 22,
-                  fontWeight: 800,
-                  letterSpacing: '0.03em',
-                  color: recording ? '#fb7185' : 'var(--accent)',
+                  position: 'absolute',
+                  top: 0,
+                  bottom: 0,
+                  left: `${peakPct}%`,
+                  width: 2,
+                  background: '#ffffff',
                 }}
-              >
-                {formatTimer(elapsedSec)}
-              </div>
-            </div>
-
-            {/* Big Countdown Overlay if active */}
-            {countdown !== null && (
-              <div
-                style={{
-                  display: 'grid',
-                  placeItems: 'center',
-                  padding: '14px 0',
-                  borderRadius: 10,
-                  background: 'var(--bg)',
-                  border: '1px solid var(--gold)',
-                }}
-              >
-                <div
-                  style={{
-                    fontSize: 48,
-                    fontWeight: 900,
-                    lineHeight: 1,
-                    color: 'var(--gold)',
-                    fontFamily: "'JetBrains Mono', monospace",
-                  }}
-                >
-                  {countdown}
-                </div>
-              </div>
+              />
             )}
+          </div>
+          <span
+            style={{
+              fontFamily: "'JetBrains Mono', monospace",
+              fontSize: 10.5,
+              fontWeight: 700,
+              color: isClipping ? 'var(--danger)' : 'var(--text-muted)',
+              minWidth: 44,
+              textAlign: 'right',
+            }}
+          >
+            {vuDb <= -59.5 ? '-∞' : `${vuDb.toFixed(0)} dB`}
+          </span>
+        </div>
 
-            {/* Real-time VU Peak Meter */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  fontSize: 11.5,
-                }}
-              >
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  <Volume2 size={13} /> {t('voiceover.levelMeter')}
-                </span>
-                <span
-                  style={{
-                    fontFamily: "'JetBrains Mono', monospace",
-                    fontWeight: 700,
-                    color: isClipping ? 'var(--danger)' : 'var(--text)',
-                  }}
-                >
-                  {vuDb <= -59.5 ? '-∞ dB' : `${vuDb.toFixed(1)} dB`}
-                </span>
-              </div>
+        {/* Strategic Controls: Pause/Resume, Stop & Insert, Discard */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <button
+            type="button"
+            className={`btn sm ${paused ? 'gold' : ''}`}
+            disabled={finalizing}
+            onClick={handleTogglePause}
+            style={{
+              minWidth: 92,
+              justifyContent: 'center',
+              fontWeight: 700,
+              borderColor: paused ? 'var(--gold)' : 'rgba(255,255,255,0.22)',
+            }}
+          >
+            {paused ? <Play size={13} fill="currentColor" /> : <Pause size={13} />}
+            {paused ? lblResume : lblPause}
+          </button>
 
-              <div className="vu-meter" style={{ position: 'relative' }}>
-                <div
-                  className="vu-fill"
-                  style={{ width: `${vuPct}%` }}
-                />
-                {peakPct > 2 && (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      bottom: 0,
-                      left: `${peakPct}%`,
-                      width: 2,
-                      background: '#ffffff',
-                      boxShadow: '0 0 6px rgba(255,255,255,0.8)',
-                    }}
-                  />
-                )}
-              </div>
+          <button
+            type="button"
+            className="btn sm primary"
+            disabled={finalizing}
+            onClick={() => void handleStopAndInsert()}
+            style={{
+              minWidth: 96,
+              justifyContent: 'center',
+              fontWeight: 800,
+              background: 'linear-gradient(135deg, #e11d48 0%, #f43f5e 100%)',
+              color: '#ffffff',
+              borderColor: 'transparent',
+            }}
+          >
+            <Square size={12} fill="currentColor" />
+            {finalizing ? t('common.loading') : lblStopShort}
+          </button>
 
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  fontSize: 10,
-                  fontFamily: "'JetBrains Mono', monospace",
-                  color: 'var(--text-muted)',
-                }}
-              >
-                <span>-60</span>
-                <span>-36</span>
-                <span>-18</span>
-                <span>-6</span>
-                <span>0 dB</span>
-              </div>
-            </div>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={finalizing}
+            onClick={() => void handleCancel(true)}
+            title={t('voiceover.discard')}
+            aria-label={t('voiceover.discard')}
+          >
+            <Trash2 size={14} />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
-            {isClipping && recording && (
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '6px 9px',
-                  borderRadius: 8,
-                  background: 'color-mix(in srgb, var(--danger) 16%, var(--bg))',
-                  color: '#fda4af',
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                }}
-              >
-                <AlertTriangle size={14} /> {t('voiceover.peakWarning')}
-              </div>
-            )}
+  // 3) Non-blocking floating setup dock (bottom-right corner, video preview stays completely visible!)
+  return (
+    <div className="vo-floating-dock" role="dialog" aria-label={t('voiceover.title')}>
+      <div className="modal-header" style={{ padding: '10px 14px' }}>
+        <h2 style={{ fontSize: 14 }}>
+          <Mic size={16} color="var(--danger)" /> {t('voiceover.title')}
+        </h2>
+        <button
+          className="icon-btn"
+          onClick={() => void handleCancel(true)}
+          aria-label={t('common.close')}
+        >
+          <X size={15} />
+        </button>
+      </div>
 
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-                fontSize: 11.5,
-                color: 'var(--text-muted)',
-                paddingTop: 2,
-              }}
+      <div
+        className="modal-content"
+        style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 14px' }}
+      >
+        <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 11.5, lineHeight: 1.4 }}>
+          {t('voiceover.subtitle')}
+        </p>
+
+        {/* Audio Input / USB-XLR Interface Selector */}
+        <div className="prop-group" style={{ padding: 10, gap: 7 }}>
+          <div className="prop-group-title" style={{ marginBottom: 0 }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Usb size={12} color="var(--accent)" /> {t('voiceover.device')}
+            </span>
+            <button
+              className="btn sm"
+              disabled={loadingDevices}
+              onClick={() => void loadDevices(true)}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <AudioWaveform size={13} color="var(--ok)" />
-                {t('timeline.playhead')}:{' '}
-                <strong style={{ color: 'var(--text)', fontFamily: "'JetBrains Mono', monospace" }}>
-                  {formatTimer(recording ? startPlayheadRef.current : playhead)}
-                </strong>
-              </span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--ok)' }}>
-                <CheckCircle2 size={12} /> DSP Voz + Redução de Ruído ativos
-              </span>
-            </div>
+              <RefreshCw
+                size={11}
+                style={
+                  loadingDevices
+                    ? { animation: 'vfxSpinSlow 1s linear infinite' }
+                    : undefined
+                }
+              />{' '}
+              {t('voiceover.refreshDevices')}
+            </button>
           </div>
 
-          {errorMsg && (
+          {devices.length === 0 ? (
             <div
               style={{
-                padding: '9px 12px',
-                borderRadius: 9,
-                background: 'color-mix(in srgb, var(--danger) 16%, var(--bg))',
-                border: '1px solid color-mix(in srgb, var(--danger) 50%, transparent)',
-                color: '#fda4af',
-                fontSize: 12,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '8px 10px',
+                borderRadius: 8,
+                background: 'var(--bg)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-muted)',
+                fontSize: 11.5,
               }}
             >
-              {errorMsg}
+              <MicOff size={14} color="var(--gold)" />
+              <span>{t('voiceover.noMic')}</span>
             </div>
+          ) : (
+            <select
+              className="select"
+              style={{ padding: '6px 8px', fontSize: 12 }}
+              value={selectedDeviceId}
+              onChange={(e) => setSelectedDeviceId(e.target.value)}
+            >
+              {devices.map((dev) => (
+                <option key={dev.deviceId} value={dev.deviceId}>
+                  {dev.isExternal ? '🎛 [USB/XLR] ' : '🎙 '}
+                  {dev.label || t('voiceover.defaultDevice')}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {selectedDevice?.isExternal && (
+            <span className="gpu-chip" style={{ alignSelf: 'flex-start' }}>
+              <Usb size={11} /> Interface USB/XLR
+            </span>
           )}
         </div>
 
-        <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
-          <button
-            className="btn"
-            disabled={finalizing}
-            onClick={() => void handleCancel(true)}
-          >
-            {recording ? (
-              <>
-                <Trash2 size={14} /> {t('voiceover.discard')}
-              </>
-            ) : (
-              t('common.cancel')
-            )}
-          </button>
-
-          <div style={{ display: 'flex', gap: 8 }}>
-            {countdown !== null && (
-              <button
-                className="btn danger"
-                onClick={() => void handleCancel(false)}
-              >
-                {t('common.cancel')}
-              </button>
-            )}
-
-            {!recording ? (
-              <button
-                className="btn danger"
-                disabled={countdown !== null || finalizing}
-                onClick={handleStart}
-                style={{
-                  background: 'linear-gradient(135deg, #e11d48 0%, #f43f5e 100%)',
-                  color: '#ffffff',
-                  borderColor: 'transparent',
-                }}
-              >
-                <Mic size={15} /> {t('voiceover.record')}
-              </button>
-            ) : (
-              <button
-                className="btn primary"
-                disabled={finalizing}
-                onClick={() => void handleStopAndInsert()}
-              >
-                <Square size={14} fill="currentColor" />{' '}
-                {finalizing ? t('common.loading') : t('voiceover.stop')}
-              </button>
-            )}
+        {/* Clip Name & Recording Options */}
+        <div className="prop-group" style={{ padding: 10, gap: 7 }}>
+          <div className="field" style={{ marginBottom: 0 }}>
+            <label style={{ fontSize: 11 }}>{t('inspector.clipName')}</label>
+            <input
+              className="input"
+              style={{ padding: '6px 8px', fontSize: 12 }}
+              type="text"
+              value={clipName}
+              onChange={(e) => setClipName(e.target.value)}
+              placeholder="Narração 1"
+            />
           </div>
+
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '5px 8px',
+              borderRadius: 7,
+              background: 'var(--panel)',
+              border: '1px solid var(--border)',
+              cursor: 'pointer',
+              fontSize: 12,
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <Timer size={13} color="var(--gold)" /> {t('voiceover.countdown')} (3-2-1)
+            </span>
+            <input
+              type="checkbox"
+              checked={useCountdown}
+              onChange={(e) => setUseCountdown(e.target.checked)}
+            />
+          </label>
+
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '5px 8px',
+              borderRadius: 7,
+              background: 'var(--panel)',
+              border: '1px solid var(--border)',
+              cursor: 'pointer',
+              fontSize: 12,
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <Play size={13} color="var(--accent)" /> {t('voiceover.liveSync')}
+            </span>
+            <input
+              type="checkbox"
+              checked={syncPlayback}
+              onChange={(e) => setSyncPlayback(e.target.checked)}
+            />
+          </label>
         </div>
+
+        {/* Status strip */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            fontSize: 11,
+            color: 'var(--text-muted)',
+            padding: '0 2px',
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <AudioWaveform size={12} color="var(--ok)" />
+            {t('timeline.playhead')}:{' '}
+            <strong style={{ color: 'var(--text)', fontFamily: "'JetBrains Mono', monospace" }}>
+              {formatTimer(playhead)}
+            </strong>
+          </span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--ok)' }}>
+            <CheckCircle2 size={11} /> DSP Voz ativo
+          </span>
+        </div>
+
+        {errorMsg && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '8px 10px',
+              borderRadius: 8,
+              background: 'color-mix(in srgb, var(--danger) 16%, var(--bg))',
+              border: '1px solid color-mix(in srgb, var(--danger) 50%, transparent)',
+              color: '#fda4af',
+              fontSize: 11.5,
+            }}
+          >
+            <AlertTriangle size={14} /> {errorMsg}
+          </div>
+        )}
+      </div>
+
+      <div className="modal-footer" style={{ padding: '10px 14px', justifyContent: 'space-between' }}>
+        <button className="btn sm" onClick={() => void handleCancel(true)}>
+          {t('common.cancel')}
+        </button>
+        <button
+          className="btn sm danger"
+          disabled={finalizing}
+          onClick={handleStart}
+          style={{
+            background: 'linear-gradient(135deg, #e11d48 0%, #f43f5e 100%)',
+            color: '#ffffff',
+            borderColor: 'transparent',
+            fontWeight: 700,
+          }}
+        >
+          <Mic size={14} /> {t('voiceover.record')}
+        </button>
       </div>
     </div>
   );

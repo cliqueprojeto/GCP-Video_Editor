@@ -26,6 +26,7 @@ async function readApiError(resp: Response): Promise<string> {
   return text.slice(0, 240) || `HTTP ${resp.status}`;
 }
 import { useEditorStore } from '../store/editorStore';
+import { isAndroid, isTauri } from '../lib/platform';
 
 export type TrackingMode = 'track-focus' | 'track-blur' | 'remove-object';
 
@@ -43,6 +44,8 @@ export interface ObjectTrackResult {
   usedVisionApi: boolean;
   providerLabel: string;
   summary: string;
+  /** False when the vision model explicitly determined the object is not visible in the video. */
+  found?: boolean;
 }
 
 export interface FreeGenerousProvider {
@@ -199,6 +202,40 @@ async function sampleClipFrames(
     return [];
   }
 
+  // On Tauri Desktop, extract real crisp frames via FFmpeg so Vision AI never sees blank/tainted WebView frames
+  const nativePath = asset.proxyPath || asset.localPath;
+  if (isTauri() && !isAndroid() && nativePath) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const speed = clip.speed || 1;
+      const trimStart = clip.trimStart || 0;
+      const natW = asset.width || 1280;
+      const natH = asset.height || 720;
+      const h = clamp(Math.round((targetWidth * natH) / Math.max(1, natW)), 128, 384);
+      const nativeFrames: SampledFrame[] = [];
+      for (const localT of sampleTimes) {
+        const mediaSec = Math.max(0, trimStart + localT * speed);
+        const dataUrl = await invoke<string>('extract_frame_jpeg', {
+          path: nativePath,
+          timeSec: mediaSec,
+          maxWidth: targetWidth,
+        });
+        if (dataUrl && dataUrl.startsWith('data:image/')) {
+          nativeFrames.push({
+            time: localT,
+            dataUrl,
+            base64: dataUrl.split(',')[1] ?? '',
+            width: targetWidth,
+            height: h,
+          });
+        }
+      }
+      if (nativeFrames.length > 0) return nativeFrames;
+    } catch {
+      /* fall through to HTMLVideoElement sampling */
+    }
+  }
+
   return new Promise((resolve) => {
     const video = document.createElement('video');
     video.muted = true;
@@ -332,7 +369,7 @@ function selectVisionModel(config: AiProviderConfig): string {
 function extractJsonPoints(
   rawText: string,
   duration: number,
-): ObjectTrackPoint[] | null {
+): { found: boolean; reason?: string; points: ObjectTrackPoint[] } | null {
   if (!rawText) return null;
   const cleaned = rawText
     .replace(/```json\s*/gi, '')
@@ -345,6 +382,8 @@ function extractJsonPoints(
 
   try {
     const parsed = JSON.parse(cleaned.slice(startIdx, endIdx + 1)) as {
+      found?: boolean;
+      reason?: string;
       points?: Array<{
         time?: number;
         x?: number;
@@ -352,6 +391,14 @@ function extractJsonPoints(
         scale?: number;
       }>;
     };
+
+    if (parsed.found === false) {
+      return {
+        found: false,
+        reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
+        points: [],
+      };
+    }
 
     if (!Array.isArray(parsed.points) || parsed.points.length === 0) {
       return null;
@@ -385,13 +432,16 @@ function extractJsonPoints(
 
     if (sanitized.length === 1) {
       const only = sanitized[0];
-      return [
-        { ...only, time: 0 },
-        { ...only, time: Number(Math.max(0.2, duration).toFixed(2)) },
-      ];
+      return {
+        found: true,
+        points: [
+          { ...only, time: 0 },
+          { ...only, time: Number(Math.max(0.2, duration).toFixed(2)) },
+        ],
+      };
     }
 
-    return sanitized;
+    return { found: true, points: sanitized };
   } catch {
     return null;
   }
@@ -403,7 +453,7 @@ async function callVisionTrackingApi(
   objectQuery: string,
   mode: TrackingMode,
   duration: number,
-): Promise<{ points: ObjectTrackPoint[]; modelUsed: string } | null> {
+): Promise<{ found: boolean; reason?: string; points: ObjectTrackPoint[]; modelUsed: string } | null> {
   if (frames.length === 0) return null;
 
   const meta = PROVIDERS[config.kind];
@@ -416,11 +466,13 @@ async function callVisionTrackingApi(
   const timestampsText = frames.map((f) => `${f.time}s`).join(', ');
   const systemPrompt =
     'You are a precision computer-vision object tracker for a video editor. ' +
-    'Return ONLY valid minified JSON with no markdown or extra text.';
+    'Return ONLY valid minified JSON with no markdown or extra text. ' +
+    'NEVER fabricate coordinates if the requested object is not visible or if the query is not a visible object (e.g. an audio or editing instruction).';
   const userPrompt =
     `Locate the target object "${objectQuery}" in each video frame (timestamps: ${timestampsText}; total clip duration: ${duration.toFixed(2)}s; mode: ${mode}).\n` +
-    'Coordinates: x is 0..100 (% from left to right), y is 0..100 (% from top to bottom), scale is 14..110 (% relative target diameter: 18=small logo, 35=face/hand, 60=person/large item).\n' +
-    'Return strictly JSON in this exact schema: {"points":[{"time":0,"x":50,"y":50,"scale":35}]}\n' +
+    'If the requested object is NOT visible in the frames or is not a visual object (such as an audio editing command), return strictly: {"found":false,"reason":"short explanation","points":[]}\n' +
+    'Otherwise, coordinates are: x is 0..100 (% from left to right), y is 0..100 (% from top to bottom), scale is 14..110 (% relative target diameter: 18=small logo, 35=face/hand, 60=person/large item).\n' +
+    'Return strictly JSON in this exact schema: {"found":true,"points":[{"time":0,"x":50,"y":50,"scale":35}]}\n' +
     'Provide one point per sampled timestamp (if only 1 frame is given for a still image, provide points at t=0 and t=' +
     duration.toFixed(2) +
     ').';
@@ -562,9 +614,9 @@ async function callVisionTrackingApi(
     responseText = json.choices?.[0]?.message?.content ?? '';
   }
 
-  const points = extractJsonPoints(responseText, duration);
-  if (!points) return null;
-  return { points, modelUsed: model };
+  const parsed = extractJsonPoints(responseText, duration);
+  if (!parsed) return null;
+  return { ...parsed, modelUsed: model };
 }
 
 interface QuerySpatialPrior {
@@ -886,12 +938,31 @@ export async function trackOrRemoveObject(
         mode,
         clip.duration,
       );
+      if (visionRes && visionRes.found === false) {
+        const providerLabel = `${meta.name} (${visionRes.modelUsed})`;
+        const notFoundMsg =
+          lang === 'en'
+            ? `Object "${cleanQuery}" was not found visually in this clip${visionRes.reason ? ` (${visionRes.reason})` : ''}. For audio/timeline commands, use the AI Director prompt below.`
+            : lang === 'es'
+              ? `No se encontró el objeto "${cleanQuery}" en el video${visionRes.reason ? ` (${visionRes.reason})` : ''}. Para comandos de audio o cortes, usa el Director IA abajo.`
+              : `Objeto "${cleanQuery}" não encontrado visualmente neste clipe${visionRes.reason ? ` (${visionRes.reason})` : ''}. Para comandos de áudio ou cortes, use o Diretor IA abaixo.`;
+        return {
+          objectQuery: cleanQuery,
+          mode,
+          points: [],
+          found: false,
+          usedVisionApi: true,
+          providerLabel,
+          summary: notFoundMsg,
+        };
+      }
       if (visionRes && visionRes.points.length > 0) {
         const providerLabel = `${meta.name} (${visionRes.modelUsed})`;
         return {
           objectQuery: cleanQuery,
           mode,
           points: visionRes.points,
+          found: true,
           usedVisionApi: true,
           providerLabel,
           summary: buildSummary(

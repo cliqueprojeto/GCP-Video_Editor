@@ -144,9 +144,47 @@ export type TextAnimationType =
   | 'glitch'
   | 'zoom'
   | 'spin'
-  | 'karaoke';
+  | 'karaoke'
+  | 'chalk-write'
+  | 'brush-write'
+  | 'handwrite'
+  | 'marker-write';
 
 export type KeycapTheme = 'dark-mech' | 'apple-light' | 'glass' | 'neon-cyber';
+
+export type AnimatedButtonStyle =
+  | 'primary-3d'
+  | 'pill-glow'
+  | 'neon-cyber'
+  | 'glass-frost'
+  | 'youtube-sub'
+  | 'like-btn'
+  | 'dislike-btn'
+  | 'bell-notify'
+  | 'sub-like-bell'
+  | 'gradient-cta'
+  | 'outline-pulse'
+  | 'play-cta';
+
+export type VideoFrameStyle =
+  | 'news-breaking'
+  | 'news-interview'
+  | 'cinema-letterbox'
+  | 'sports-scoreboard'
+  | 'gaming-webcam'
+  | 'social-reels'
+  | 'social-instagram'
+  | 'social-youtube'
+  | 'social-live'
+  | 'party-neon'
+  | 'wedding-gold'
+  | 'birthday-confetti'
+  | 'edu-chalkboard'
+  | 'edu-whiteboard'
+  | 'corporate-webinar'
+  | 'camera-viewfinder'
+  | 'polaroid-vintage'
+  | 'pip-floating';
 
 export type ShapeKind =
   | 'arrow'
@@ -165,7 +203,8 @@ export type ShapeKind =
   | 'mouse-click-right'
   | 'mouse-double-click'
   | 'button-click'
-  | 'keycap-combo';
+  | 'keycap-combo'
+  | 'video-frame';
 
 export interface ColorGrade {
   presetId: string;
@@ -289,10 +328,14 @@ export interface TextStyleConfig {
   animationIn: TextAnimationType;
   animationOut: TextAnimationType;
   highlightColor?: string;
-  /** Font effect (neon, gold, 3D…). See src/lib/textEffects.ts. */
+  /** Font effect (neon, gold, 3D, chalk, brush…). See src/lib/textEffects.ts. */
   effect?: TextEffectType;
   /** Secondary color used by the font effect (glow, extrude, outline). */
   effectColor?: string;
+  /** Speed multiplier for handwriting / chalk / brush / typewriter reveal (0.25..4.0, default 1.0). */
+  writeSpeed?: number;
+  /** Whether to draw the animated chalk / brush / pen tip while writing. */
+  showPen?: boolean;
 }
 
 export type TextEffectType =
@@ -313,7 +356,11 @@ export type TextEffectType =
   | 'glitch'
   | 'retro-80s'
   | 'hologram'
-  | 'emboss';
+  | 'emboss'
+  | 'chalk'
+  | 'brush'
+  | 'handwritten'
+  | 'marker';
 
 export interface IconStyleConfig {
   iconName: string;
@@ -337,8 +384,17 @@ export interface ShapeStyleConfig {
   heightPct: number;
   animation: TextAnimationType;
   label?: string;
+  sublabel?: string;
   keycapTheme?: KeycapTheme;
+  buttonStyle?: AnimatedButtonStyle;
+  frameStyle?: VideoFrameStyle;
+  textColor?: string;
+  accentColor?: string;
   clickRipple?: boolean;
+  /** Animate vector shapes progressively as if being drawn on screen. */
+  drawReveal?: boolean;
+  /** Draw-on-screen speed multiplier (0.25..4.0, default 1.0). */
+  drawSpeed?: number;
 }
 
 export interface DrawingStroke {
@@ -398,6 +454,8 @@ export interface PanZoomConfig {
 }
 
 export interface TimelineClip {
+  /** Blurred, enlarged copy of the picture behind it where it does not cover the frame. */
+  backdrop?: 'blur';
   id: string;
   trackId: string;
   assetId?: string;
@@ -421,6 +479,8 @@ export interface TimelineClip {
   transitionIn: TransitionConfig;
   transitionOut: TransitionConfig;
   audio: AudioDspConfig;
+  /** True after detaching audio to a separate track so the video clip hides its waveform and stays silent. */
+  audioDetached?: boolean;
   textStyle?: TextStyleConfig;
   stickerEmoji?: string;
   iconStyle?: IconStyleConfig;
@@ -460,6 +520,8 @@ export interface ProjectData {
   version: string;
   updatedAt: number;
   aspectRatio: AspectRatioId;
+  /** How full-frame clips adapt when the aspect ratio changes (default: smart). */
+  reframe?: 'smart' | 'fill' | 'fit' | 'blur' | 'keep';
   width: number;
   height: number;
   fps: number;
@@ -489,6 +551,8 @@ export type ShortcutAction =
   | 'fitTimeline'
   | 'toggleSnap'
   | 'addMarker'
+  | 'prevMarker'
+  | 'nextMarker'
   | 'toggleMute'
   | 'toggleSolo'
   | 'recordVoiceover'

@@ -35,6 +35,10 @@ export const TEXT_EFFECTS: TextEffectPreset[] = [
   { id: 'retro-80s', name: n('Retrô 80s', 'Retro 80s', 'Retro 80s'), color: '#6d28d9', premium: true, css: { background: 'linear-gradient(180deg,#fef08a,#fb923c 45%,#db2777 55%,#7c3aed)', WebkitBackgroundClip: 'text', color: 'transparent' } },
   { id: 'hologram', name: n('Holograma', 'Hologram', 'Holograma'), color: '#67e8f9', premium: true, css: { color: '#a5f3fc', textShadow: '0 0 6px #22d3ee', opacity: '0.85' } },
   { id: 'emboss', name: n('Relevo', 'Emboss', 'Relieve'), color: '#000000', css: { color: '#cbd5e1', textShadow: '-1px -1px 0 #fff, 1px 1px 0 #0008' } },
+  { id: 'chalk', name: n('Giz na Lousa', 'Chalkboard', 'Tiza en Pizarra'), color: '#f8fafc', css: { color: '#f8fafc', textShadow: '0 0 2px #fff, 1px 0 1px rgba(255,255,255,0.45), -1px 1px 2px rgba(255,255,255,0.3)', letterSpacing: '0.5px' } },
+  { id: 'brush', name: n('Pincel Artístico', 'Art Brush', 'Pincel Artístico'), color: '#f59e0b', css: { color: '#fef08a', textShadow: '1px 1px 0 #f59e0b, 0 0 4px rgba(245,158,11,0.45)' } },
+  { id: 'handwritten', name: n('Caneta / Caderno', 'Handwritten Ink', 'Pluma / Cuaderno'), color: '#38bdf8', css: { color: '#e0f2fe', textShadow: '0 1px 1px rgba(15,23,42,0.75)', textDecoration: 'underline' } },
+  { id: 'marker', name: n('Marca-Texto', 'Highlighter', 'Resaltador'), color: '#facc15', css: { color: '#0f172a', background: 'rgba(250,204,21,0.88)', padding: '0 4px', borderRadius: '3px' } },
 ];
 
 /** Draws one line of text with the given effect. The caller set font, alignment and baseline. */
@@ -258,6 +262,149 @@ export function drawTextWithEffect(
       ctx.fillStyle = 'rgba(0,0,0,0.6)';
       ctx.fillText(text, x + d, y + d);
       ctx.restore();
+      ctx.fillStyle = color;
+      ctx.fillText(text, x, y);
+      return;
+    }
+    case 'chalk': {
+      // Multi-pass powdery chalk stroke with fine deterministic dust speckles
+      ctx.save();
+      const jitter = Math.max(0.6, fs * 0.022);
+      ctx.shadowColor = color;
+      ctx.shadowBlur = Math.max(1.5, fs * 0.045);
+      // Soft smudged base layer
+      ctx.globalAlpha *= 0.28;
+      ctx.fillStyle = color;
+      ctx.fillText(text, x - jitter * 1.4, y + jitter * 0.8);
+      ctx.fillText(text, x + jitter * 1.2, y - jitter * 0.7);
+      // Textured grainy passes simulating uneven chalk pressure
+      const offsets: Array<[number, number, number]> = [
+        [0, 0, 0.78],
+        [jitter * 0.65, -jitter * 0.45, 0.46],
+        [-jitter * 0.55, jitter * 0.5, 0.42],
+        [jitter * 0.35, jitter * 0.35, 0.35],
+      ];
+      ctx.shadowBlur = Math.max(0.8, fs * 0.02);
+      for (const [ox, oy, a] of offsets) {
+        ctx.save();
+        ctx.globalAlpha *= a;
+        ctx.fillStyle = color;
+        ctx.fillText(text, x + ox, y + oy);
+        ctx.restore();
+      }
+      // Subtle porous chalk outline
+      ctx.shadowBlur = 0;
+      ctx.lineWidth = Math.max(0.8, fs * 0.026);
+      ctx.strokeStyle = color;
+      ctx.setLineDash([Math.max(1.2, fs * 0.045), Math.max(1.0, fs * 0.032)]);
+      ctx.globalAlpha *= 0.6;
+      ctx.strokeText(text, x, y);
+      ctx.setLineDash([]);
+
+      // Deterministic chalk dust speckles around text
+      const measuredW = ctx.measureText(text).width;
+      const startX =
+        ctx.textAlign === 'left'
+          ? x
+          : ctx.textAlign === 'right'
+            ? x - measuredW
+            : x - measuredW / 2;
+      const dustCount = Math.min(48, Math.max(10, Math.round(text.length * 2.5)));
+      ctx.fillStyle = color;
+      for (let i = 0; i < dustCount; i++) {
+        const h1 = Math.sin((i + 1) * 127.1 + text.length * 31.7) * 43758.5453;
+        const h2 = Math.sin((i + 1) * 269.5 + text.length * 17.3) * 43758.5453;
+        const r1 = h1 - Math.floor(h1);
+        const r2 = h2 - Math.floor(h2);
+        const px = startX + r1 * measuredW;
+        const py = y + (r2 - 0.5) * fs * 0.92;
+        ctx.globalAlpha = 0.22 + (r1 * 0.25);
+        ctx.fillRect(px, py, Math.max(1, fs * 0.025), Math.max(1, fs * 0.025));
+      }
+      ctx.restore();
+      return;
+    }
+    case 'brush': {
+      // Painterly bristle brush stroke with warm layered pigment & organic edge
+      ctx.save();
+      const d = Math.max(1, fs * 0.032);
+      // Paint dry-brush underlayer in secondary color
+      ctx.globalAlpha *= 0.48;
+      ctx.fillStyle = effectColor || color;
+      ctx.fillText(text, x + d * 1.1, y + d * 0.9);
+      ctx.fillText(text, x - d * 0.7, y + d * 0.5);
+      // Main rich brush pigment
+      ctx.globalAlpha = 1;
+      const g = ctx.createLinearGradient(0, top, 0, bottom);
+      g.addColorStop(0, color);
+      g.addColorStop(0.75, color);
+      g.addColorStop(1, effectColor || color);
+      strokeBase();
+      ctx.fillStyle = g;
+      ctx.fillText(text, x, y);
+      // Bristle highlight edge
+      ctx.lineWidth = Math.max(0.8, fs * 0.024);
+      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+      ctx.setLineDash([fs * 0.14, fs * 0.06, fs * 0.08, fs * 0.04]);
+      ctx.strokeText(text, x - d * 0.3, y - d * 0.3);
+      ctx.setLineDash([]);
+      ctx.restore();
+      return;
+    }
+    case 'handwritten': {
+      // Clean fountain-pen ink with subtle hand-drawn underline flourish
+      ctx.save();
+      strokeBase();
+      ctx.fillStyle = color;
+      ctx.fillText(text, x, y);
+      const measuredW = ctx.measureText(text).width;
+      const startX =
+        ctx.textAlign === 'left'
+          ? x
+          : ctx.textAlign === 'right'
+            ? x - measuredW
+            : x - measuredW / 2;
+      const underY = y + fs * 0.46;
+      ctx.beginPath();
+      ctx.moveTo(startX, underY + fs * 0.02);
+      ctx.quadraticCurveTo(
+        startX + measuredW * 0.5,
+        underY - fs * 0.04,
+        startX + measuredW,
+        underY + fs * 0.015
+      );
+      ctx.strokeStyle = effectColor || color;
+      ctx.lineWidth = Math.max(1.5, fs * 0.048);
+      ctx.lineCap = 'round';
+      ctx.globalAlpha *= 0.82;
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+    case 'marker': {
+      // Educational whiteboard fluorescent highlighter swipe behind ink
+      ctx.save();
+      const measuredW = ctx.measureText(text).width;
+      const startX =
+        ctx.textAlign === 'left'
+          ? x
+          : ctx.textAlign === 'right'
+            ? x - measuredW
+            : x - measuredW / 2;
+      const padX = fs * 0.16;
+      const bandH = fs * 0.78;
+      ctx.shadowColor = 'transparent';
+      ctx.fillStyle = effectColor || '#facc15';
+      ctx.globalAlpha *= 0.82;
+      ctx.beginPath();
+      ctx.moveTo(startX - padX, y - bandH * 0.42);
+      ctx.lineTo(startX + measuredW + padX, y - bandH * 0.5);
+      ctx.lineTo(startX + measuredW + padX * 0.7, y + bandH * 0.48);
+      ctx.lineTo(startX - padX * 0.8, y + bandH * 0.42);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      strokeBase();
       ctx.fillStyle = color;
       ctx.fillText(text, x, y);
       return;

@@ -29,6 +29,8 @@ interface SourceState {
   failed: boolean;
   lastWant: number;
   usedAt: number;
+  /** Index of the bitmap on screen: never evicted, so a late decoder never leaves a hole. */
+  shown?: number;
 }
 
 export interface WantOptions {
@@ -58,7 +60,6 @@ export class NativeFrameClient {
   private sources = new Map<string, SourceState>();
   private failedPaths = new Set<string>();
   private lastRelease = 0;
-  presented = 0;
 
   constructor(private readonly onFrame: () => void) {}
 
@@ -84,16 +85,24 @@ export class NativeFrameClient {
     return this.sources.get(specKey(spec))?.frames.get(index);
   }
 
+  /** Records the bitmap now on screen for `spec`, kept until another one replaces it. */
+  markShown(spec: NativeSpec, index: number): boolean {
+    const s = this.sources.get(specKey(spec));
+    if (!s || s.shown === index || !s.frames.has(index)) return false;
+    s.shown = index;
+    return true;
+  }
+
   /** Closest decoded bitmap at or before `index` (`before`) or on either side, within `range`. */
-  nearest(spec: NativeSpec, index: number, range: number, before = false): ImageBitmap | undefined {
+  nearest(spec: NativeSpec, index: number, range: number, before = false): [number, ImageBitmap] | undefined {
     const s = this.sources.get(specKey(spec));
     if (!s) return undefined;
-    let best: ImageBitmap | undefined;
+    let best: [number, ImageBitmap] | undefined;
     let bestDistance = Infinity;
     for (const [i, bitmap] of s.frames) {
       const d = before ? index - i : Math.abs(index - i);
       if (d >= 0 && d <= range && d < bestDistance) {
-        best = bitmap;
+        best = [i, bitmap];
         bestDistance = d;
       }
     }
@@ -108,7 +117,7 @@ export class NativeFrameClient {
     s.lastWant = index;
     this.evict(s, index, opts.playing);
     if (opts.playing) {
-      const window = Math.max(3, Math.min(8, Math.round(spec.rate / 8)));
+      const window = Math.max(4, Math.min(8, Math.round(spec.rate / 5)));
       // Requests left behind by a jump of the needle must not hold the slots of the new position.
       let busy = 0;
       for (const i of s.inflight) if (i >= index && i <= index + window) busy++;
@@ -116,14 +125,15 @@ export class NativeFrameClient {
         if (s.frames.has(i) || s.inflight.has(i) || this.recentlyMissed(s, i)) continue;
         if (i !== index && busy >= window) break;
         busy++;
-        this.fetch(s, i, opts.ahead, 2500);
+        // Pass `index` as anchor so parallel lookahead fetches never move the native worker past the needle.
+        this.fetch(s, i, opts.ahead, 2500, index);
       }
       return;
     }
     if (s.frames.has(index)) {
       // Keep the native decoder positioned for the next arrow step or for play.
       if (!s.inflight.size && !s.frames.has(index + 1) && !this.recentlyMissed(s, index + 1)) {
-        this.fetch(s, index + 1, opts.ahead, 2500);
+        this.fetch(s, index + 1, opts.ahead, 2500, index);
       }
       return;
     }
@@ -135,12 +145,24 @@ export class NativeFrameClient {
     if (!this.recentlyMissed(s, index)) this.fetch(s, index, opts.ahead, 6000);
   }
 
-  private recentlyMissed(s: SourceState, index: number): boolean {
-    const at = s.missAt.get(index);
-    return at !== undefined && performance.now() - at < 250;
+  /** Pre-warms an upcoming cut by decoding its first `count` ImageBitmaps before the needle arrives. */
+  prewarm(spec: NativeSpec, index: number, count: number, ahead: number): void {
+    const s = this.state(spec);
+    if (s.failed) return;
+    s.usedAt = performance.now();
+    const limit = Math.max(1, Math.min(6, count));
+    for (let i = index; i < index + limit; i++) {
+      if (s.frames.has(i) || s.inflight.has(i) || this.recentlyMissed(s, i)) continue;
+      this.fetch(s, i, ahead, 4000, index);
+    }
   }
 
-  private fetch(s: SourceState, index: number, ahead: number, waitMs: number): void {
+  private recentlyMissed(s: SourceState, index: number): boolean {
+    const at = s.missAt.get(index);
+    return at !== undefined && performance.now() - at < 220;
+  }
+
+  private fetch(s: SourceState, index: number, ahead: number, waitMs: number, anchor?: number): void {
     s.inflight.add(index);
     const { spec } = s;
     void getInvoke()
@@ -151,6 +173,7 @@ export class NativeFrameClient {
         maxHeight: spec.height,
         rate: spec.rate,
         index,
+        anchor: anchor ?? null,
         ahead,
         waitMs,
       }))
@@ -173,7 +196,7 @@ export class NativeFrameClient {
       .catch(() => {
         s.errors += 1;
         s.missAt.set(index, performance.now());
-        if (s.errors >= 2) {
+        if (s.errors >= 3) {
           s.failed = true;
           this.failedPaths.add(spec.path);
           this.onFrame();
@@ -195,13 +218,15 @@ export class NativeFrameClient {
     const ahead = playing ? 16 : 24;
     const max = playing ? 20 : 32;
     for (const [i, bitmap] of s.frames) {
+      if (i === s.shown) continue;
       if (i < index - behind || i > index + ahead) {
         bitmap.close();
         s.frames.delete(i);
       }
     }
     if (s.frames.size > max) {
-      const order = [...s.frames.keys()].sort((a, b) => Math.abs(b - index) - Math.abs(a - index));
+      const order = [...s.frames.keys()].filter((i) => i !== s.shown)
+        .sort((a, b) => Math.abs(b - index) - Math.abs(a - index));
       for (const i of order.slice(0, s.frames.size - max)) {
         s.frames.get(i)?.close();
         s.frames.delete(i);

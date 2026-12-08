@@ -78,10 +78,12 @@ export const ClipContextMenu: React.FC<{ state: ClipMenuState; onClose: () => vo
   };
   const isMedia = clip.kind === 'video' || clip.kind === 'image';
   const locked = store.project.tracks.some((track) => track.id === clip.trackId && track.locked);
-  const hasAudio = clip.kind === 'video';
+  const hasAudio = clip.kind === 'video' && !clip.audioDetached;
   const inSelection = selectedIds.includes(clip.id);
   const canGroup = (selectedIds.length >= 2 && inSelection) || false;
-  const canSync = (clip.kind === 'video' || clip.kind === 'audio') && Boolean(clip.assetId);
+  const canSync =
+    (clip.kind === 'video' || clip.kind === 'audio' || clip.kind === 'voiceover') &&
+    Boolean(clip.assetId);
   const syncSelection = inSelection && selectedIds.length >= 2;
   const otherTracks = store.compatibleTracks(clip.id).filter((track) => track.id !== clip.trackId).slice(0, 6);
   const canNewTrack = clip.kind === 'video' || clip.kind === 'image' || clip.kind === 'audio';
