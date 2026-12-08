@@ -479,6 +479,10 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       audioEngine.detachClip(clipId);
       if (element instanceof HTMLMediaElement) audioSettings.delete(element);
       clearClipState(clipId);
+      if (!mobile) {
+        holdRef.current.delete(clipId);
+        holdGoodRef.current.delete(clipId);
+      }
       const src = element.getAttribute('data-src');
       const reusable = element instanceof HTMLMediaElement && !element.error && src &&
         [...assets.values()].some((asset) => asset.src === src && !asset.missing);
@@ -514,7 +518,9 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         } else if (clip.start > t && (isPlaying || mobile || visual && clip.kind === 'video')) {
           // A split of the playing file needs no second decoder: it inherits the running one.
           const previous = continuations.get(clip.id);
-          if (previous && mediaRef.current.has(previous)) continue;
+          const previousClip = previous ? clipsById.get(previous) : undefined;
+          if (previous && (mediaRef.current.has(previous) ||
+              previousClip && previousClip.start <= t && t < previousClip.start + previousClip.duration)) continue;
           upcoming.push({ clip, asset });
         }
       }
@@ -790,6 +796,12 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           if (ready && (isPlaying ||
               landedOn(el, target, lastSeekTargetRef.current.get(clipId), useEditorStore.getState().project.fps || 30))) {
             out.set(clipId, el);
+          } else if (isPlaying && clipId === primaryId && prewarmedRef.current.has(clipId) &&
+              t - entry.clip.start <= 3 / (useEditorStore.getState().project.fps || 30) &&
+              holdGoodRef.current.has(clipId)) {
+            const prepared = holdRef.current.get(clipId);
+            if (prepared) out.set(clipId, prepared);
+            needsRetry = true;
           } else if (isPlaying && primaryId && clipId !== primaryId) {
             // Keep the primary and the already decoded layers moving during secondary preroll.
             // The decoder's media events mark the preview dirty as soon as the layer can draw.
