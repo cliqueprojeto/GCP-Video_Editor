@@ -403,15 +403,14 @@ pub fn update_install(app: AppHandle, path: String, kind: String) -> R<()> {
                 }
                 _ => vec![],
             };
+            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
             if kind == "tar" || args.is_empty() {
-                install_portable_tar(&path)?;
-                if let Ok(exe) = std::env::current_exe() {
-                    let _ = Command::new(exe).spawn();
-                }
+                // After replacing the binary, /proc/self/exe still points to the old inode.
+                install_portable_tar(&path, &executable)?;
+                Command::new(&executable).spawn().map_err(|e| e.to_string())?;
                 app.exit(0);
                 return Ok(());
             }
-            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
             let ok = !args.is_empty()
                 && Command::new("pkexec")
                     .args(&args)
@@ -516,9 +515,8 @@ fn install_macos_dmg(archive: &str) -> R<()> {
 
 /// Atualiza o pacote universal (.tar.gz): extrai a nova versão e substitui o executável atual
 /// no mesmo lugar (sem desinstalar e sem precisar de senha quando instalado em ~/.local).
-fn install_portable_tar(archive: &str) -> R<()> {
+fn install_portable_tar(archive: &str, exe: &Path) -> R<()> {
     use std::process::Command;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = std::env::temp_dir().join("gcp-video-editor-update").join("extract");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -542,25 +540,25 @@ fn install_portable_tar(archive: &str) -> R<()> {
     // Renomear o binário em execução é permitido no Linux; o novo entra no mesmo caminho.
     let backup = exe.with_extension("old");
     let _ = std::fs::remove_file(&backup);
-    let replaced = std::fs::rename(&exe, &backup)
-        .and_then(|_| std::fs::copy(&new_bin, &exe).map(|_| ()))
+    let replaced = std::fs::rename(exe, &backup)
+        .and_then(|_| std::fs::copy(&new_bin, exe).map(|_| ()))
         .is_ok();
     if replaced {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755));
+            let _ = std::fs::set_permissions(exe, std::fs::Permissions::from_mode(0o755));
         }
         let _ = std::fs::remove_file(&backup);
         return Ok(());
     }
-    let _ = std::fs::rename(&backup, &exe);
+    let _ = std::fs::rename(&backup, exe);
     // Instalação de sistema (/usr/local): pede autorização via pkexec.
     let ok = Command::new("pkexec")
         .arg("install")
         .arg("-m755")
         .arg(&new_bin)
-        .arg(&exe)
+        .arg(exe)
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
