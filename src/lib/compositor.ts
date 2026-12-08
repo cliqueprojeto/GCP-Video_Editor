@@ -3207,6 +3207,33 @@ function drawFreehandLayer(
 /* Video / Image Visual Clip Layer Compositor                                 */
 /* -------------------------------------------------------------------------- */
 
+function drawBlurBackdrop(
+  ctx: CanvasRenderingContext2D,
+  source: CanvasImageSource,
+  srcRatio: number,
+  w: number,
+  h: number,
+  alpha: number,
+): void {
+  // Blurring a 1/12-size copy and stretching it back is cheap and already very soft.
+  const bw = Math.max(16, Math.round(w / 12));
+  const bh = Math.max(16, Math.round(h / 12));
+  const scratch = getScratchCanvas('backdrop', bw, bh);
+  if (!scratch) return;
+  const dstRatio = bw / bh;
+  const cw = srcRatio > dstRatio ? bh * srcRatio : bw;
+  const chh = srcRatio > dstRatio ? bh : bw / srcRatio;
+  scratch.ctx.clearRect(0, 0, bw, bh);
+  scratch.ctx.filter = 'blur(2px) brightness(0.72) saturate(1.15)';
+  scratch.ctx.drawImage(source, (bw - cw) / 2, (bh - chh) / 2, cw, chh);
+  scratch.ctx.filter = 'none';
+  ctx.save();
+  ctx.globalAlpha = clamp(alpha, 0, 1);
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(scratch.canvas, 0, 0, w, h);
+  ctx.restore();
+}
+
 function drawVisualMediaClip(
   outCtx: CanvasRenderingContext2D,
   clip: TimelineClip,
@@ -3294,6 +3321,12 @@ function drawVisualMediaClip(
     hasMask ||
     hasPostVfx ||
     ((hasColorOverlay || hasTrOverlay) && (finalAlpha < 0.995 || blendMode !== 'source-over'));
+
+  // Social-media style backdrop: where the picture does not cover the frame (a horizontal video
+  // on a vertical canvas, or the reverse), a blurred, enlarged copy of it fills the bars.
+  if (clip.backdrop === 'blur' && (drawW * finalScale < w - 1 || drawH * finalScale < h - 1)) {
+    drawBlurBackdrop(outCtx, source as CanvasImageSource, srcRatio, w, h, finalAlpha);
+  }
 
   // 1/4-scale fast blur for blur transitions (Blur Dissolve, Zoom Blur, Whip Pan): 50x faster on WebKitGTK/Cairo!
   const keyed = clip.key?.enabled

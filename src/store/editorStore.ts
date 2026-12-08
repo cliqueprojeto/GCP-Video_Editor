@@ -22,6 +22,7 @@ import type {
   ThemeId,
   TimelineClip,
   TimelineTrack,
+  TimelineMarker,
   TrackKind,
   TransformConfig,
   TransitionConfig,
@@ -78,6 +79,8 @@ import { autoTransformKeyframes, canEditVisualAt, clipTime, evaluateTransform, f
 import { DEFAULT_MOTION } from '../lib/motion';
 import { DEFAULT_KEY } from '../lib/chromaKey';
 import { MAX_ZOOM, MIN_ZOOM, frameAt, snapToFrame } from '../lib/frameGrid';
+import { isFullFrame, measureSubject, reframeClips } from '../lib/reframe';
+import type { ReframeMode } from '../lib/reframe';
 
 const SETTINGS_KEY = 'gcp_video_editor_settings_v1';
 const PROJECT_KEY = 'gcp_video_editor_autosave_v1';
@@ -571,7 +574,8 @@ export interface EditorState {
   // Project Management
   newProject: (aspect?: AspectRatioId, name?: string) => void;
   setProjectName: (name: string) => void;
-  setAspectRatio: (aspect: AspectRatioId) => void;
+  /** Changes the canvas and reframes full-frame clips (`mode` defaults to the project's choice). */
+  setAspectRatio: (aspect: AspectRatioId, mode?: ReframeMode) => void;
   projectDirty: boolean;
   projectFilePath: string | null;
   recoveryAvailable: boolean;
@@ -669,7 +673,8 @@ export interface EditorState {
   deleteClip: (clipId?: string) => void;
   rippleDeleteClip: (clipId?: string) => void;
   duplicateClip: (clipId?: string) => void;
-  moveClip: (clipId: string, newStart: number, newTrackId?: string) => void;
+  /** `aligned`: the start was already snapped by the timeline (edges, guides, frame grid). */
+  moveClip: (clipId: string, newStart: number, newTrackId?: string, aligned?: boolean) => void;
   trimClipLeft: (clipId: string, newStart: number) => void;
   trimClipRight: (clipId: string, newEnd: number) => void;
   detachAudio: (clipId?: string) => void;
@@ -726,6 +731,9 @@ export interface EditorState {
   removeTracks: (trackIds: string[]) => number;
   addMarker: (label?: string, time?: number, color?: string) => void;
   removeMarker: (id: string) => void;
+  updateMarker: (id: string, patch: Partial<Pick<TimelineMarker, 'label' | 'color' | 'time'>>) => void;
+  /** Moves the needle to the previous (-1) or next (1) marker; false when there is none. */
+  goToMarker: (direction: -1 | 1) => boolean;
   setInPoint: (time: number | null) => void;
   setOutPoint: (time: number | null) => void;
 
@@ -931,14 +939,46 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
     setProjectName: (name) => commitProject((p) => ({ ...p, name }), false),
 
-    setAspectRatio: (aspectRatio) => {
+    setAspectRatio: (aspectRatio, mode) => {
       const preset = ASPECT_RATIOS.find((a) => a.id === aspectRatio) ?? ASPECT_RATIOS[0];
+      const before = get().project;
+      const reframe = mode ?? before.reframe ?? 'smart';
+      const { width, height } = preset;
       commitProject((p) => ({
         ...p,
         aspectRatio: preset.id,
-        width: preset.width,
-        height: preset.height,
+        reframe,
+        width,
+        height,
+        clips: reframeClips(p, width, height, reframe),
       }));
+      if (reframe !== 'smart' || !isTauri() || isAndroid() || !get().hardwareDetected.ffmpegAvailable) return;
+      // Smart: the crop follows the subject of each clip once a few of its frames are measured.
+      const assets = new Map(before.assets.map((asset) => [asset.id, asset]));
+      const targets = before.clips.filter((clip) => {
+        const asset = clip.assetId ? assets.get(clip.assetId) : undefined;
+        return asset?.kind === 'video' && isFullFrame(clip, asset, before);
+      });
+      if (!targets.length) return;
+      void (async () => {
+        const subjects = new Map<string, { cx: number; cy: number }>();
+        for (const clip of targets) {
+          const subject = await measureSubject(clip, assets.get(clip.assetId!)!, width, height).catch(() => undefined);
+          if (subject) subjects.set(clip.id, subject);
+        }
+        const now = get().project;
+        if (!subjects.size || now.width !== width || now.height !== height || now.reframe !== 'smart') return;
+        const measured = reframeClips(before, width, height, 'smart', subjects);
+        const byId = new Map(measured.map((clip) => [clip.id, clip]));
+        commitProject((p) => ({
+          ...p,
+          clips: p.clips.map((clip) => {
+            const next = subjects.has(clip.id) ? byId.get(clip.id) : undefined;
+            // Only clips the user has not touched since the change are moved to the subject.
+            return next && clip.transform.x === 0 && clip.transform.y === 0 ? { ...clip, transform: next.transform, transformKeyframes: next.transformKeyframes } : clip;
+          }),
+        }), false);
+      })();
     },
 
     saveProjectFile: () => {
@@ -1137,7 +1177,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
         } catch {
           return;
         }
-        if (!heavyCodec && !(gop > 2.5)) return;
+        // Above 1080p or 30 fps a software decoder spends most of the frame budget on pixels the
+        // preview never shows: a light 12-frame-GOP copy keeps play and scrub real-time.
+        const heavyPicture = (asset.width || 0) * (asset.height || 0) > 1920 * 1088 || (asset.fps || 0) > 31;
+        if (!heavyCodec && !heavyPicture && !(gop > 2.5)) return;
         const current = get().project.assets.find((item) => item.id === assetId);
         if (!current || current.proxyPath || current.localPath !== input) return;
         await get().ensurePlayable(assetId, 'proxy');
@@ -2343,8 +2386,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
       set({ selectedClipId: copy.id });
     },
 
-    moveClip: (clipId, newStart, newTrackId) => {
-      const { snapEnabled, project, playhead } = get();
+    moveClip: (clipId, newStart, newTrackId, aligned) => {
+      const { project, playhead } = get();
+      const snapEnabled = get().snapEnabled && !aligned;
       const linked = new Set(get().linkedClipIds(clipId));
       const self = project.clips.find((clip) => clip.id === clipId);
       if (!self) return;
@@ -3119,6 +3163,28 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
     removeMarker: (id) =>
       commitProject((p) => ({ ...p, markers: p.markers.filter((m) => m.id !== id) })),
+
+    updateMarker: (id, patch) => {
+      const marker = get().project.markers.find((m) => m.id === id);
+      if (!marker) return;
+      const next = { ...marker, ...patch };
+      if (patch.label !== undefined) next.label = patch.label.trim() || marker.label;
+      if (patch.time !== undefined) next.time = snapToFrame(Math.max(0, patch.time), get().project.fps || 30);
+      if (next.label === marker.label && next.color === marker.color && next.time === marker.time) return;
+      commitProject((p) => ({ ...p, markers: p.markers.map((m) => (m.id === id ? next : m)) }));
+    },
+
+    goToMarker: (direction) => {
+      const { playhead, project } = get();
+      const eps = 0.5 / (project.fps || 30);
+      const times = project.markers.map((m) => m.time).sort((a, b) => a - b);
+      const target = direction > 0
+        ? times.find((time) => time > playhead + eps)
+        : [...times].reverse().find((time) => time < playhead - eps);
+      if (target === undefined) return false;
+      set({ playhead: target, playing: false });
+      return true;
+    },
 
     setInPoint: (inPoint) => commitProject((p) => ({ ...p, inPoint }), false),
     setOutPoint: (outPoint) => commitProject((p) => ({ ...p, outPoint }), false),

@@ -29,6 +29,8 @@ interface SourceState {
   failed: boolean;
   lastWant: number;
   usedAt: number;
+  /** Index of the bitmap on screen: never evicted, so a late decoder never leaves a hole. */
+  shown?: number;
 }
 
 export interface WantOptions {
@@ -82,6 +84,18 @@ export class NativeFrameClient {
   /** Bitmap of exactly `index`, when already decoded. */
   get(spec: NativeSpec, index: number): ImageBitmap | undefined {
     return this.sources.get(specKey(spec))?.frames.get(index);
+  }
+
+  /** Records the bitmap now on screen for `spec`, kept until another one replaces it. */
+  markShown(spec: NativeSpec, index: number): void {
+    const s = this.sources.get(specKey(spec));
+    if (s?.frames.has(index)) s.shown = index;
+  }
+
+  /** The last bitmap shown for `spec`, while the decoder catches up with the needle. */
+  held(spec: NativeSpec): ImageBitmap | undefined {
+    const s = this.sources.get(specKey(spec));
+    return s?.shown === undefined ? undefined : s.frames.get(s.shown);
   }
 
   /** Closest decoded bitmap at or before `index` (`before`) or on either side, within `range`. */
@@ -195,13 +209,15 @@ export class NativeFrameClient {
     const ahead = playing ? 16 : 24;
     const max = playing ? 20 : 32;
     for (const [i, bitmap] of s.frames) {
+      if (i === s.shown) continue;
       if (i < index - behind || i > index + ahead) {
         bitmap.close();
         s.frames.delete(i);
       }
     }
     if (s.frames.size > max) {
-      const order = [...s.frames.keys()].sort((a, b) => Math.abs(b - index) - Math.abs(a - index));
+      const order = [...s.frames.keys()].filter((i) => i !== s.shown)
+        .sort((a, b) => Math.abs(b - index) - Math.abs(a - index));
       for (const i of order.slice(0, s.frames.size - max)) {
         s.frames.get(i)?.close();
         s.frames.delete(i);

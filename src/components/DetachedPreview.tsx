@@ -37,6 +37,11 @@ export const DetachedPreview: React.FC = () => {
     const channel = openPreviewChannel((msg) => {
       if (msg.type === 'clock') {
         useEditorStore.setState({ playhead: msg.playhead, playing: msg.playing });
+      } else if (msg.type === 'engine') {
+        useEditorStore.setState((state) => ({
+          hardwareDetected: { ...state.hardwareDetected, ffmpegAvailable: msg.ffmpegAvailable, ffmpegChecked: true },
+          settings: { ...state.settings, hardware: { ...state.settings.hardware, ...msg.hardware } },
+        }));
       } else if (msg.type === 'project') {
         const seq = ++resolveSeq;
         // Media URLs are rebuilt for this window (disk path or IndexedDB vault).

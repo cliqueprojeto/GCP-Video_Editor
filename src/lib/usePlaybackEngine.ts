@@ -1015,18 +1015,18 @@ ${target.toFixed(6)}`;
           const exact = native.get(spec, index);
           if (exact) {
             out.set(clipId, exact);
+            native.markShown(spec, index);
             debug.presented++;
             continue;
           }
           const moved = now - lastMoveAt < 250;
-          const near = isPlaying && !moved
-            ? native.nearest(spec, index, Math.round(spec.rate * 0.75), true)
-            : moved ? native.nearest(spec, index, Math.round(spec.rate * 2)) : undefined;
-          if (near) {
-            out.set(clipId, near);
-            needsRetry = true;
-          } else if (isPlaying && now - gateStartedAt > 900) {
-            // A layer that cannot decode in time is left out instead of freezing the picture.
+          const range = isPlaying && !moved ? Math.round(spec.rate * 0.75) : Math.round(spec.rate * 2);
+          const near = isPlaying || moved ? native.nearest(spec, index, range, isPlaying && !moved) : undefined;
+          // A decoder that falls behind (heavy file, busy machine) keeps showing its newest
+          // picture: the layer is never dropped to black while the next frame is on its way.
+          const fallback = near ?? (isPlaying ? native.held(spec) : undefined);
+          if (fallback) {
+            out.set(clipId, fallback);
             needsRetry = true;
           } else {
             debug.waiting++;

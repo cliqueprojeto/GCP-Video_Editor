@@ -25,6 +25,8 @@ export const DEFAULT_SHORTCUTS: ShortcutMap = {
   fitTimeline: 'Shift+Z',
   toggleSnap: 'N',
   addMarker: 'M',
+  prevMarker: 'Alt+ArrowLeft',
+  nextMarker: 'Alt+ArrowRight',
   toggleMute: 'Shift+M',
   toggleSolo: 'Shift+S',
   recordVoiceover: 'V',
@@ -67,6 +69,8 @@ export const SHORTCUT_META: Record<ShortcutAction, ShortcutMetaEntry> = {
   fitTimeline: { action: 'fitTimeline', labelKey: 'shortcuts.action.fitTimeline', category: 'timeline' },
   toggleSnap: { action: 'toggleSnap', labelKey: 'shortcuts.action.toggleSnap', category: 'timeline' },
   addMarker: { action: 'addMarker', labelKey: 'shortcuts.action.addMarker', category: 'timeline' },
+  prevMarker: { action: 'prevMarker', labelKey: 'shortcuts.action.prevMarker', category: 'timeline' },
+  nextMarker: { action: 'nextMarker', labelKey: 'shortcuts.action.nextMarker', category: 'timeline' },
   toggleMute: { action: 'toggleMute', labelKey: 'shortcuts.action.toggleMute', category: 'timeline' },
   toggleSolo: { action: 'toggleSolo', labelKey: 'shortcuts.action.toggleSolo', category: 'timeline' },
 

@@ -111,7 +111,7 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
     viewportRef,
     isClockMaster: true,
     withAudio: true,
-    renderEnabled: !detached,
+    renderEnabled: true,
     selectedClipId,
     activeStrokeRef,
     onUndecodable: (assetId) => void ensurePlayable(assetId, 'compat'),
@@ -125,6 +125,15 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
     const channel = openPreviewChannel((msg) => {
       const st = useEditorStore.getState();
       if (msg.type === 'hello') {
+        // The external window decodes with the same native engine and preview settings.
+        channel.post({
+          type: 'engine',
+          ffmpegAvailable: st.hardwareDetected.ffmpegAvailable,
+          hardware: {
+            previewEngine: st.settings.hardware.previewEngine,
+            previewQuality: st.settings.hardware.previewQuality,
+          },
+        });
         channel.post({ type: 'project', project: st.project });
         channel.post({ type: 'clock', playhead: st.playhead, playing: st.playing });
       } else if (msg.type === 'command') {
@@ -189,7 +198,6 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
 
   // ------------------------------------------------------------ fullscreen
   const toggleFullscreen = async (next = !useUiStore.getState().previewFullscreen) => {
-    if (next && useUiStore.getState().previewDetached) return;
     setFullscreen(next);
     await setElementFullscreen(stageRef.current, next);
   };
@@ -439,6 +447,24 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
                 </option>
               ))}
             </select>
+            <select
+              className="select"
+              style={{ width: 'auto', padding: '3px 8px', fontSize: 11.5 }}
+              value={project.reframe ?? 'smart'}
+              onChange={(e) => {
+                const mode = e.target.value as NonNullable<typeof project.reframe>;
+                setAspectRatio(project.aspectRatio, mode);
+                toast(t(`reframe.toast.${mode}`), 'ok');
+              }}
+              aria-label={t('reframe.title')}
+              title={t('reframe.hint')}
+            >
+              <option value="smart">{t('reframe.smart')}</option>
+              <option value="fill">{t('reframe.fill')}</option>
+              <option value="fit">{t('reframe.fit')}</option>
+              <option value="blur">{t('reframe.blur')}</option>
+              <option value="keep">{t('reframe.keep')}</option>
+            </select>
             <span className="pv-fps" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{project.fps} FPS</span>
             <select
               className="select"
@@ -463,7 +489,6 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
               className={`tl-tool-btn ${drawBrush.active ? 'active' : ''}`}
               onClick={() => setDrawBrush({ active: !drawBrush.active })}
               title={t('draw.toggle')}
-              disabled={detached}
             >
               <Pencil size={13} /> <span className="pv-label">{t('draw.title')}</span>
             </button>
@@ -472,7 +497,6 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
               style={{ width: 28, height: 28 }}
               onClick={handleSnapshot}
               title={t('utilities.snapshot')}
-              disabled={detached}
             >
               <Camera size={14} />
             </button>
@@ -491,7 +515,6 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
               style={{ width: 28, height: 28 }}
               onClick={() => void toggleFullscreen()}
               title="Tela cheia (Esc para sair)"
-              disabled={detached}
             >
               <Maximize2 size={14} />
             </button>
@@ -500,16 +523,12 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
       )}
 
       <div className="canvas-viewport" ref={viewportRef}>
-        {detached ? (
-          <div className="preview-detached-placeholder">
-            <MonitorUp size={34} color="var(--accent)" />
-            <strong>Preview em janela externa</strong>
-            <span>O vídeo está sendo exibido na janela destacada (ideal no segundo monitor).</span>
-            <button className="btn primary sm" onClick={() => void handleDock()}>
-              <PanelTopClose size={13} /> Recolher para o editor
-            </button>
-          </div>
-        ) : (
+        {detached && (
+          <button className="preview-detached-badge" onClick={() => void handleDock()} title="Recolher preview para o editor">
+            <MonitorUp size={12} /> Também na janela externa
+          </button>
+        )}
+        {(
           <>
             {drawBrush.active && (
               <div className="draw-floating-bar">
