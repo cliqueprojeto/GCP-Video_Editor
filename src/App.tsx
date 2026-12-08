@@ -252,12 +252,11 @@ export const App: React.FC = () => {
     };
   }, [setViewport]);
 
-  // Keep native window fullscreen in sync whenever DOM fullscreen exits (e.g., browser/WebKit Esc)
+  // Sync the preview layout when the browser handles Escape itself.
   useEffect(() => {
     const onFsChange = () => {
       if (!document.fullscreenElement && useUiStore.getState().previewFullscreen) {
         useUiStore.getState().setPreviewFullscreen(false);
-        void setElementFullscreen(null, false);
       }
     };
     document.addEventListener('fullscreenchange', onFsChange);

@@ -851,6 +851,14 @@ export const SettingsModal: React.FC = () => {
                         border: '1px solid var(--border)',
                       }}
                     >
+                      {!!hardwareDetected.gpuAdapters?.length && (
+                        <ul style={{ margin: '0 0 6px', paddingInlineStart: 16, fontSize: 12 }}>
+                          {hardwareDetected.gpuAdapters.map((adapter, index) => <li key={`${index}-${adapter}`}>{adapter}</li>)}
+                        </ul>
+                      )}
+                      {hardwareDetected.previewRenderer && (
+                        <div style={{ fontSize: 11, marginBottom: 6 }}>WebGL · {hardwareDetected.previewRenderer}</div>
+                      )}
                       <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
                         Encoders GPU
                       </div>

@@ -7,6 +7,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Eraser,
+  FlipHorizontal2,
+  FlipVertical2,
+  RotateCw,
+  Scaling,
   Highlighter,
   Maximize2,
   Minimize2,
@@ -23,7 +27,7 @@ import { useEditorStore } from '../store/editorStore';
 import { useUiStore, toast } from '../store/uiStore';
 import { useT } from '../i18n';
 import { ASPECT_RATIOS } from '../lib/presets';
-import { captureCanvasSnapshot, evaluateMaskAtTime } from '../lib/compositor';
+import { captureCanvasSnapshot, evaluateMaskAtTime, getClipKindRank, getPreviewElementBounds, getTrackVisualOrder } from '../lib/compositor';
 import { rgbToHex } from '../lib/chromaKey';
 import { usePlaybackEngine } from '../lib/usePlaybackEngine';
 import {
@@ -33,7 +37,7 @@ import {
   openPreviewChannel,
   setElementFullscreen,
 } from '../lib/previewSync';
-import type { AspectRatioId, DrawingStroke } from '../types/editor';
+import type { AspectRatioId, DrawingStroke, TimelineClip } from '../types/editor';
 
 function formatFrameTimecode(frame: number, fps: number): string {
   const seconds = Math.floor(frame / fps);
@@ -55,6 +59,7 @@ function PreviewTimecode({ fps, duration }: { fps: number; duration: number }) {
 export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { t } = useT();
   const project = useEditorStore((s) => s.project);
+  const editTime = useEditorStore((s) => s.playing ? null : s.playhead);
   const playing = useEditorStore((s) => s.playing);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
   const setPlayhead = useEditorStore((s) => s.setPlayhead);
@@ -82,7 +87,13 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
   const activeStrokeRef = useRef<DrawingStroke | null>(null);
   const draggingOverlayRef = useRef<{
     clipId: string;
-    mode: 'overlay' | 'mask';
+    mode: 'overlay' | 'mask' | 'scale' | 'rotate';
+    pointerId: number;
+    centerX: number;
+    centerY: number;
+    initialScale: number;
+    rotation: number;
+    lastAngle: number;
     startClientX: number;
     startClientY: number;
     origX: number;
@@ -172,33 +183,27 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
   };
 
   // ------------------------------------------------------------ fullscreen
-  const toggleFullscreen = async (next = !fullscreen) => {
+  const toggleFullscreen = async (next = !useUiStore.getState().previewFullscreen) => {
+    if (next && useUiStore.getState().previewDetached) return;
     setFullscreen(next);
     await setElementFullscreen(stageRef.current, next);
   };
 
   useEffect(() => {
-    if (!fullscreen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        void toggleFullscreen(false);
-      }
-    };
-    const onFsChange = () => {
-      if (!document.fullscreenElement && useUiStore.getState().previewFullscreen) {
-        void toggleFullscreen(false);
-      }
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+      const ui = useUiStore.getState();
+      if ((event.key.toLowerCase() !== 'f' && event.key !== 'F11') || ui.previewDetached ||
+          ui.settingsOpen || ui.exportOpen || ui.projectsOpen || ui.aiOpen ||
+          ui.voiceoverOpen || ui.supportOpen) return;
+      event.preventDefault();
+      void toggleFullscreen();
     };
     window.addEventListener('keydown', onKey, true);
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => {
-      window.removeEventListener('keydown', onKey, true);
-      document.removeEventListener('fullscreenchange', onFsChange);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fullscreen]);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [setFullscreen]);
 
   // ------------------------------------------------------ pointer handling
   const toNormalizedPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -207,6 +212,60 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
       x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
       y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
     };
+  };
+
+  const beginOverlayDrag = (
+    event: React.PointerEvent<HTMLElement>, clip: TimelineClip, mode: 'overlay' | 'mask' | 'scale' | 'rotate',
+  ) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const st = useEditorStore.getState();
+    const playhead = st.playhead;
+    const time = clipTime(clip, playhead);
+    const transform = evaluateTransform(clip, time);
+    const position = mode === 'mask' ? evaluateMaskAtTime(clip.mask, time) : transform;
+    const rect = canvas.getBoundingClientRect();
+    const bounds = getPreviewElementBounds(clip, playhead, rect.width, rect.height);
+    const centerX = rect.left + (bounds?.x ?? rect.width / 2);
+    const centerY = rect.top + (bounds?.y ?? rect.height / 2);
+    const subtitleDefault = mode === 'overlay' && clip.kind === 'subtitle' && !clip.transformKeyframes?.length && position.y === 0;
+    if (st.playing) st.setPlaying(false);
+    event.currentTarget.setPointerCapture(event.pointerId);
+    draggingOverlayRef.current = {
+      clipId: clip.id, mode, pointerId: event.pointerId,
+      startClientX: event.clientX, startClientY: event.clientY,
+      origX: position.x, origY: subtitleDefault ? 68 : position.y,
+      centerX, centerY, initialScale: transform.scale, rotation: transform.rotation,
+      lastAngle: Math.atan2(event.clientY - centerY, event.clientX - centerX),
+      kfBefore: clip.mask.keyframes?.length ?? 0, moved: false,
+    };
+  };
+
+  const pickElement = (st: ReturnType<typeof useEditorStore.getState>, x: number, y: number, rect: DOMRect) => {
+    const order = new Map(st.project.tracks.map((track, index) => [
+      track.id, track.hidden || track.locked ? undefined : getTrackVisualOrder(track, index),
+    ]));
+    let picked: TimelineClip | undefined;
+    let trackOrder = -Infinity;
+    let kindOrder = -Infinity;
+    for (const clip of st.project.clips) {
+      const rank = order.get(clip.trackId);
+      if (rank === undefined || rank < trackOrder || !canEditVisualAt(clip, st.playhead)) continue;
+      const kind = getClipKindRank(clip.kind);
+      if (rank === trackOrder && kind < kindOrder) continue;
+      const bounds = getPreviewElementBounds(clip, st.playhead, rect.width, rect.height);
+      if (!bounds) continue;
+      const dx = x - bounds.x;
+      const dy = y - bounds.y;
+      const radians = bounds.rotation * Math.PI / 180;
+      const localX = dx * Math.cos(radians) + dy * Math.sin(radians);
+      const localY = -dx * Math.sin(radians) + dy * Math.cos(radians);
+      if (Math.abs(localX) > Math.max(10, bounds.width / 2) || Math.abs(localY) > Math.max(10, bounds.height / 2)) continue;
+      picked = clip;
+      trackOrder = rank;
+      kindOrder = kind;
+    }
+    return picked;
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -251,40 +310,31 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
       return;
     }
 
-    const uiTab = useUiStore.getState().inspectorTab;
+    if (e.button !== 0 || !e.isPrimary) return;
+    const movingMask = useUiStore.getState().inspectorTab === 'mask';
     const st = useEditorStore.getState();
-    const clip = st.project.clips.find(item => item.id === st.selectedClipId);
-    if (e.button !== 0 || !e.isPrimary || !clip || !canEditVisualAt(clip, st.playhead)) return;
+    const selected = st.project.clips.find(item => item.id === st.selectedClipId);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const picked = movingMask ? undefined : pickElement(st, e.clientX - rect.left, e.clientY - rect.top, rect);
+    const clip = picked ?? selected;
+    if (!clip || !canEditVisualAt(clip, st.playhead)) return;
     const track = st.project.tracks.find(item => item.id === clip.trackId);
-    if (track?.locked || track?.hidden) return;
-    const movingMask = uiTab === 'mask';
-    if (movingMask && clip.mask.shape === 'none') return;
-    if (st.playing) st.setPlaying(false);
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const time = clipTime(clip, st.playhead);
-    const transform = movingMask ? evaluateMaskAtTime(clip.mask, time) : evaluateTransform(clip, time);
-    const subtitleDefault = !movingMask && clip.kind === 'subtitle' && !clip.transformKeyframes?.length && transform.y === 0;
-    draggingOverlayRef.current = {
-      clipId: clip.id,
-      mode: movingMask ? 'mask' : 'overlay',
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      origX: transform.x,
-      origY: subtitleDefault ? 68 : transform.y,
-      kfBefore: clip.mask.keyframes?.length ?? 0,
-      moved: false,
-    };
+    if (track?.locked || track?.hidden || (movingMask && clip.mask.shape === 'none')) return;
+    if (!picked && !movingMask && getPreviewElementBounds(clip, st.playhead, rect.width, rect.height)) return;
+    if (picked && picked.id !== st.selectedClipId) st.selectClip(picked.id);
+    beginOverlayDrag(e, clip, movingMask ? 'mask' : 'overlay');
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (activeStrokeRef.current) {
-      activeStrokeRef.current.points.push(toNormalizedPoint(e));
+  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const canvas = canvasRef.current;
+    if (activeStrokeRef.current && e.currentTarget instanceof HTMLCanvasElement) {
+      activeStrokeRef.current.points.push(toNormalizedPoint(e as React.PointerEvent<HTMLCanvasElement>));
       engine.markDirty();
       return;
     }
     const drag = draggingOverlayRef.current;
-    if (drag && canvasRef.current) {
-      const rect = canvasRef.current.getBoundingClientRect();
+    if (drag && canvas && drag.pointerId === e.pointerId) {
+      const rect = canvas.getBoundingClientRect();
       if (!drag.moved) {
         if (Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) < 2) return;
         useEditorStore.getState().pushHistory();
@@ -292,19 +342,28 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
       }
       const dxPct = ((e.clientX - drag.startClientX) / rect.width) * 100;
       const dyPct = ((e.clientY - drag.startClientY) / rect.height) * 100;
-      if (drag.mode === 'mask') {
+      if (drag.mode === 'scale') {
+        const distance = Math.hypot(e.clientX - drag.centerX, e.clientY - drag.centerY);
+        const initial = Math.max(1, Math.hypot(drag.startClientX - drag.centerX, drag.startClientY - drag.centerY));
+        updateClipTransform(drag.clipId, { scale: Math.max(0.05, Math.min(4, drag.initialScale * distance / initial)) });
+      } else if (drag.mode === 'rotate') {
+        const angle = Math.atan2(e.clientY - drag.centerY, e.clientX - drag.centerX);
+        const delta = angle - drag.lastAngle;
+        drag.lastAngle = angle;
+        drag.rotation = Math.max(-360, Math.min(360, drag.rotation + Math.atan2(Math.sin(delta), Math.cos(delta)) * 180 / Math.PI));
+        updateClipTransform(drag.clipId, { rotation: drag.rotation });
+      } else if (drag.mode === 'mask') {
         updateClipMask(drag.clipId, {
           x: Math.max(0, Math.min(100, drag.origX + dxPct)),
           y: Math.max(0, Math.min(100, drag.origY + dyPct)),
         });
-        engine.markDirty();
       } else {
         updateClipTransform(drag.clipId, {
           x: Math.max(-100, Math.min(100, drag.origX + dxPct * 2)),
           y: Math.max(-100, Math.min(100, drag.origY + dyPct * 2)),
         });
-        engine.markDirty();
       }
+      engine.markDirty();
     }
   };
 
@@ -346,6 +405,17 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
 
   const totalDuration = getTotalDuration();
   const missingCount = project.assets.filter((a) => a.missing).length;
+
+  const selected = project.clips.find((clip) => clip.id === selectedClipId);
+  const selectedTrack = selected && project.tracks.find((track) => track.id === selected.trackId);
+  const element = selected && editTime !== null && !drawBrush.active && !eyedropperOn &&
+    !selectedTrack?.hidden && !selectedTrack?.locked && canEditVisualAt(selected, editTime) ? selected : null;
+  const bounds = element && getPreviewElementBounds(element, editTime!, project.width, project.height);
+  const flipElement = (clip: TimelineClip, axis: 'flipH' | 'flipV') => {
+    useEditorStore.getState().pushHistory();
+    updateClipTransform(clip.id, { [axis]: !clip.transform[axis] });
+    engine.markDirty();
+  };
 
   return (
     <section ref={stageRef} className={`preview-stage ${fullscreen ? 'preview-fullscreen' : ''}`}>
@@ -499,9 +569,8 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
 
             <div
               className={`stage-canvas-wrap ${drawBrush.active ? 'drawing-active' : ''}`}
-              style={{ aspectRatio: `${project.width} / ${project.height}` }}
-              onDoubleClick={() => {
-                if (!drawBrush.active) void toggleFullscreen();
+              onDoubleClick={(event) => {
+                if (event.target === canvasRef.current && !drawBrush.active && !eyedropperOn) void toggleFullscreen();
               }}
             >
               <canvas
@@ -517,6 +586,55 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
                 onPointerCancel={handlePointerUp}
                 onLostPointerCapture={handlePointerUp}
               />
+              {element && bounds && (
+                <div
+                  className="preview-transform-box"
+                  style={{
+                    left: `${bounds.x / project.width * 100}%`,
+                    top: `${bounds.y / project.height * 100}%`,
+                    width: `${bounds.width / project.width * 100}%`,
+                    height: `${bounds.height / project.height * 100}%`,
+                    transform: `translate(-50%, -50%) rotate(${bounds.rotation}deg)`,
+                  }}
+                >
+                  {(['scale', 'rotate'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`preview-transform-handle ${mode}`}
+                      title={t(mode === 'scale' ? 'inspector.scale' : 'inspector.rotation')}
+                      aria-label={t(mode === 'scale' ? 'inspector.scale' : 'inspector.rotation')}
+                      onPointerDown={(event) => {
+                        if (event.button === 0 && event.isPrimary) beginOverlayDrag(event, element, mode);
+                      }}
+                      onPointerMove={handlePointerMove}
+                      onPointerUp={(event) => { handlePointerMove(event); handlePointerUp(); }}
+                      onPointerCancel={handlePointerUp}
+                      onLostPointerCapture={handlePointerUp}
+                      onClick={(event) => {
+                        if (event.detail !== 0) return;
+                        const transform = evaluateTransform(element, clipTime(element, editTime!));
+                        useEditorStore.getState().pushHistory();
+                        updateClipTransform(element.id, mode === 'scale'
+                          ? { scale: Math.min(4, transform.scale + 0.1) }
+                          : { rotation: transform.rotation >= 360 ? 15 : transform.rotation + 15 });
+                      }}
+                    >
+                      {mode === 'scale' ? <Scaling size={14} /> : <RotateCw size={14} />}
+                    </button>
+                  ))}
+                  <div className="preview-transform-flips">
+                    <button type="button" title={t('inspector.flipH')} aria-label={t('inspector.flipH')}
+                      aria-pressed={Boolean(element.transform.flipH)} onClick={() => flipElement(element, 'flipH')}>
+                      <FlipHorizontal2 size={14} />
+                    </button>
+                    <button type="button" title={t('inspector.flipV')} aria-label={t('inspector.flipV')}
+                      aria-pressed={Boolean(element.transform.flipV)} onClick={() => flipElement(element, 'flipV')}>
+                      <FlipVertical2 size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </>
         )}

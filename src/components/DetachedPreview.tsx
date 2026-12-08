@@ -18,6 +18,7 @@ export const DetachedPreview: React.FC = () => {
   const playing = useEditorStore((s) => s.playing);
   const [ready, setReady] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const fullscreenRef = useRef(false);
   const channelRef = useRef<ReturnType<typeof openPreviewChannel> | null>(null);
 
   usePlaybackEngine({
@@ -47,6 +48,15 @@ export const DetachedPreview: React.FC = () => {
       }
     });
     channelRef.current = channel;
+    void import('../lib/platform').then(async ({ isTauri }) => {
+      if (!isTauri()) return;
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      const active = await getCurrentWindow().isFullscreen();
+      if (channelRef.current === channel && active) {
+        fullscreenRef.current = true;
+        setFullscreen(true);
+      }
+    }).catch(() => {});
     channel.post({ type: 'hello' });
     const onUnload = () => channel.post({ type: 'closed' });
     window.addEventListener('beforeunload', onUnload);
@@ -68,12 +78,8 @@ export const DetachedPreview: React.FC = () => {
       }
     };
     const onFsChange = () => {
-      if (!document.fullscreenElement) {
-        setFullscreen(false);
-        void setElementFullscreen(null, false);
-      } else {
-        setFullscreen(true);
-      }
+      fullscreenRef.current = document.fullscreenElement === rootRef.current;
+      setFullscreen(fullscreenRef.current);
     };
     window.addEventListener('keydown', onKey, true);
     document.addEventListener('fullscreenchange', onFsChange);
@@ -81,13 +87,15 @@ export const DetachedPreview: React.FC = () => {
       window.removeEventListener('beforeunload', onUnload);
       window.removeEventListener('keydown', onKey, true);
       document.removeEventListener('fullscreenchange', onFsChange);
+      channelRef.current = null;
       channel.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const toggleFullscreen = async (next?: boolean) => {
-    const value = next ?? !(fullscreen || Boolean(document.fullscreenElement));
+    const value = next ?? !fullscreenRef.current;
+    fullscreenRef.current = value;
     setFullscreen(value);
     await setElementFullscreen(rootRef.current, value);
   };

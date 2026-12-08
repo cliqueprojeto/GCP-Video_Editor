@@ -124,31 +124,28 @@ export async function closeDetachedPreview(): Promise<void> {
   browserPopup = null;
 }
 
-/** Full screen for an element; in the desktop app the native window also goes full screen. */
+let fullscreenWindowChange = Promise.resolve();
+
+/** Use the native window in Tauri and the DOM fullscreen API in a browser. */
 export async function setElementFullscreen(el: HTMLElement | null, on: boolean): Promise<void> {
-  try {
-    if (on) {
-      if (el && !document.fullscreenElement && el.requestFullscreen) {
-        await el.requestFullscreen().catch(() => {});
-      }
-    } else if (document.fullscreenElement) {
-      await document.exitFullscreen().catch(() => {});
-    }
-  } catch {
-    /* unsupported */
-  }
-  // Android: hide the status/navigation bars so nothing sits under the notch in full screen.
-  try {
-    getGcpNative()?.setImmersive?.(on);
-  } catch {
-    /* older app build */
-  }
-  if (isTauri() && !isAndroid()) {
+  if (isAndroid() && getGcpNative()?.setImmersive) {
     try {
+      getGcpNative()?.setImmersive?.(on);
+    } catch {
+      // The preview layout still works in an older Android WebView.
+    }
+  } else if (isTauri()) {
+    fullscreenWindowChange = fullscreenWindowChange.then(async () => {
       const { getCurrentWindow } = await import('@tauri-apps/api/window');
       await getCurrentWindow().setFullscreen(on);
+    }).catch(() => {});
+    await fullscreenWindowChange;
+  } else {
+    try {
+      if (on && !document.fullscreenElement) await el?.requestFullscreen?.();
+      if (!on && document.fullscreenElement) await document.exitFullscreen?.();
     } catch {
-      /* permission or platform */
+      // The in-app layout remains available when fullscreen is denied.
     }
   }
 }

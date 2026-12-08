@@ -1,3 +1,5 @@
+import { performanceStart, recordPreviewPerformance } from './previewPerformance';
+import { indexClipIntervals } from './clipIntervals';
 /**
  * Real-time preview engine shared by the editor preview and the detached (second monitor) preview.
  *
@@ -306,7 +308,8 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
     let alignPrimary = true;
     let fallbackAt: number | undefined;
     let indexedProject: ProjectData | undefined;
-    let clockClips: TimelineClip[] = [];
+    let queryClips = indexClipIntervals([]);
+    let trackPriority = new Map<string, number>();
     let assets = new Map<string, MediaAsset>();
     let tracks = new Map<string, ProjectData['tracks'][number]>();
     let projectEnd = 0;
@@ -318,6 +321,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
     const paintedSeek = new WeakMap<HTMLVideoElement, number>();
     const failedSources = new Set<string>();
     let lastMoveAt = 0;
+    let seekStarted: number | undefined;
     const audioSettings = new WeakMap<HTMLMediaElement, { clipId: string; dsp: TimelineClip['audio']; volume: number }>();
     let lastPlayhead = -1;
     let wasPlaying = false;
@@ -393,7 +397,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       nativeBusy = true;
       const reader = mediaRef.current.get(clipId);
       void import('@tauri-apps/api/core')
-        .then(({ invoke }) => invoke<string>('extract_frame_jpeg', { path: diskPath, timeSec: target, maxWidth: 640 }))
+        .then(({ invoke }) => invoke<string>('extract_frame_jpeg', { path: diskPath, timeSec: target, maxWidth: 640, exact: true }))
         .then(async (dataUrl) => {
           const image = new Image();
           image.src = dataUrl;
@@ -494,7 +498,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       const o = optsRef.current;
       const active = new Map<string, { clip: TimelineClip; trackVol: number; audible: boolean }>();
       const upcoming: { clip: TimelineClip; asset: MediaAsset }[] = [];
-      for (const clip of proj.clips) {
+      for (const clip of queryClips(t, t + (isPlaying || mobile ? 3 : 0))) {
         if (!clip.assetId) continue;
         const asset = assets.get(clip.assetId);
         if (!asset?.src || asset.missing) continue;
@@ -729,6 +733,21 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       return { active, frameTime };
     };
 
+    const getPrimaryVideo = (clips: Iterable<TimelineClip>) => {
+      let primary: TimelineClip | undefined;
+      let priority = -1;
+      for (const clip of clips) {
+        if (clip.kind !== 'video' || clip.reversed || clip.frozen) continue;
+        const order = trackPriority.get(clip.trackId) ?? -1;
+        const asset = clip.assetId ? assets.get(clip.assetId) : undefined;
+        if (order > priority && asset?.src && !asset.missing) {
+          primary = clip;
+          priority = order;
+        }
+      }
+      return primary;
+    };
+
     const visualSources = (
       active: Map<string, { clip: TimelineClip }>,
       t: number,
@@ -738,6 +757,9 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       const out = new Map<string, MediaSource>();
       let needsRetry = false;
       let waitingForFrame = false;
+      const primaryId = optsRef.current.isClockMaster
+        ? lastVideo
+        : getPrimaryVideo(queryClips(t))?.id;
       for (const [clipId, entry] of active.entries()) {
         if (tracks.get(entry.clip.trackId)?.hidden) continue;
         const el = mediaRef.current.get(clipId);
@@ -754,10 +776,9 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           if (ready && (isPlaying ||
               landedOn(el, target, lastSeekTargetRef.current.get(clipId), useEditorStore.getState().project.fps || 30))) {
             out.set(clipId, el);
-          } else if (isPlaying && clipId !== lastVideo &&
-              now - (waitingSinceRef.current.get(clipId) ?? now) > 300) {
-            // A second layer (masked copy, picture in picture, effect over video) that is still
-            // decoding must not freeze every other layer: draw without it for now.
+          } else if (isPlaying && primaryId && clipId !== primaryId) {
+            // Keep the primary and the already decoded layers moving during secondary preroll.
+            // The decoder's media events mark the preview dirty as soon as the layer can draw.
             continue;
           } else if (!isPlaying && nativeFrames.get(clipId) === target && holdRef.current.has(clipId)) {
             out.set(clipId, holdRef.current.get(clipId)!);
@@ -889,10 +910,14 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         adaptiveScale = 1;
         fastFrameStreak = 0;
       }
+      const drawProbe = performanceStart();
       const { sources, needsRetry, waitingForFrame } = visualSources(active, t, isPlaying, now);
       // Leave the last coherent canvas intact instead of recompositing stale video
       // against the effects and overlays of the new playhead position.
-      if (waitingForFrame) return true;
+      if (waitingForFrame) {
+        recordPreviewPerformance('waiting-for-media', drawProbe, active.size);
+        return true;
+      }
       const scale = previewScale(quality) * (isPlaying ? adaptiveScale : 1);
       const { width, height } = viewportSize.current;
       const fit = width > 0 && height > 0
@@ -921,7 +946,13 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         isPlaying,
         selectedClipId: o.selectedClipId ?? undefined,
         activeStroke: o.activeStrokeRef?.current ?? undefined,
+        candidateClips: queryClips(t, t, true),
       });
+      recordPreviewPerformance('composition', drawProbe, sources.size);
+      if (!isPlaying && !needsRetry && t === st.playhead) {
+        recordPreviewPerformance('seek-to-canvas', seekStarted);
+        seekStarted = undefined;
+      }
       if (isPlaying) {
         const elapsedMs = performance.now() - drawStart;
         emaFrameMs = emaFrameMs * 0.75 + elapsedMs * 0.25;
@@ -947,23 +978,28 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       const o = optsRef.current;
       const st = useEditorStore.getState();
       if (st.project !== indexedProject) {
+        const previousProject = indexedProject;
         indexedProject = st.project;
-        assets = new Map(st.project.assets.map((asset) => [asset.id, asset]));
-        tracks = new Map(st.project.tracks.map((track) => [track.id, track]));
-        clockClips = st.project.tracks.slice().reverse().flatMap((track) =>
-          track.hidden ? [] : st.project.clips.filter((clip) =>
-            clip.trackId === track.id && clip.kind === 'video' && !clip.reversed && !clip.frozen),
-        );
-        soloActive = st.project.tracks.some((track) => track.solo);
-        clipsById = new Map(st.project.clips.map((clip) => [clip.id, clip]));
-        continuations = findContinuations(st.project.clips, st.project.fps || 30);
-        const liveSources = new Set(st.project.assets.map((asset) => asset.src));
-        const stale = parkedRef.current.filter((item) => !liveSources.has(item.src));
-        if (stale.length) {
-          parkedRef.current = parkedRef.current.filter((item) => liveSources.has(item.src));
-          for (const item of stale) window.setTimeout(() => destroyElement(item.element), 300);
+        if (previousProject?.clips !== st.project.clips) queryClips = indexClipIntervals(st.project.clips);
+        if (previousProject?.tracks !== st.project.tracks) {
+          tracks = new Map(st.project.tracks.map((track) => [track.id, track]));
+          trackPriority = new Map(st.project.tracks.flatMap((track, index) => track.hidden ? [] : [[track.id, index]]));
+          soloActive = st.project.tracks.some((track) => track.solo);
         }
-        projectEnd = st.project.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0);
+        if (previousProject?.clips !== st.project.clips || previousProject.fps !== st.project.fps) {
+          clipsById = new Map(st.project.clips.map((clip) => [clip.id, clip]));
+          continuations = findContinuations(st.project.clips, st.project.fps || 30);
+          projectEnd = st.project.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0);
+        }
+        if (previousProject?.assets !== st.project.assets) {
+          assets = new Map(st.project.assets.map((asset) => [asset.id, asset]));
+          const liveSources = new Set(st.project.assets.map((asset) => asset.src));
+          const stale = parkedRef.current.filter((item) => !liveSources.has(item.src));
+          if (stale.length) {
+            parkedRef.current = parkedRef.current.filter((item) => liveSources.has(item.src));
+            for (const item of stale) window.setTimeout(() => destroyElement(item.element), 300);
+          }
+        }
       }
       let t = st.playhead;
       let isPlaying = st.playing;
@@ -971,7 +1007,11 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       let clockHasVideo = false;
       const playbackChanged = isPlaying !== wasPlaying;
       const changed = Math.abs(t - lastPlayhead) > 1e-6;
-      if (changed) lastMoveAt = now;
+      if (changed) {
+        lastMoveAt = now;
+        if (!isPlaying) seekStarted = performanceStart();
+      }
+      if (isPlaying) seekStarted = undefined;
       if ((isPlaying || changed || playbackChanged || dirtyRef.current) &&
           (!isPlaying || playbackChanged || now + 1 >= nextRenderAt)) {
         const fps = st.project.fps || 30;
@@ -982,10 +1022,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         if (isPlaying && o.isClockMaster) {
           const elapsed = playbackChanged ? 0 : Math.min(0.1, Math.max(0, (now - lastAdvanceAt) / 1000));
           const stopAt = st.project.outPoint == null ? projectEnd : Math.min(projectEnd, st.project.outPoint);
-          const primary = o.renderEnabled ? clockClips.find((clip) => {
-            const asset = clip.assetId ? assets.get(clip.assetId) : undefined;
-            return asset?.src && !asset.missing && clip.start <= t && t < clip.start + clip.duration;
-          }) : undefined;
+          const primary = o.renderEnabled ? getPrimaryVideo(queryClips(t)) : undefined;
           const reader = primary ? mediaRef.current.get(primary.id) : undefined;
           const alignVideo = playbackChanged || changed || primary?.id !== lastVideo || reader !== lastVideoReader;
           if (alignVideo) {
@@ -1097,7 +1134,9 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         }
         frameCounter++;
         handOverContinuations(t);
+        const syncStarted = performanceStart();
         const { active, frameTime } = syncMedia(t, isPlaying, st.project, now, waitingForVideo);
+        recordPreviewPerformance('media-sync', syncStarted, active.size);
         if (!isPlaying || !clockHasVideo || playbackChanged || changed || t !== st.playhead || dirtyRef.current) {
           dirtyRef.current = draw(frameTime, active, isPlaying, now) || frameTime !== t;
         }

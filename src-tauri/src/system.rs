@@ -1,7 +1,7 @@
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
@@ -24,6 +24,7 @@ pub struct HardwareInfo {
     pub ffprobe_available: bool,
     pub total_ram_mb: u64,
     pub gpu_name: String,
+    pub gpu_adapters: Vec<String>,
 }
 
 #[tauri::command]
@@ -54,6 +55,7 @@ fn hardware_info_sync() -> HardwareInfo {
         .find(|e| e.starts_with("h264_"))
         .cloned()
         .unwrap_or_else(|| "libx264".to_string());
+    let gpu_adapters = gpu_adapters();
     HardwareInfo {
         cpu_threads,
         gpu_encoders,
@@ -61,7 +63,8 @@ fn hardware_info_sync() -> HardwareInfo {
         ffmpeg_available,
         ffprobe_available,
         total_ram_mb: total_ram_mb(),
-        gpu_name: gpu_name(),
+        gpu_name: gpu_adapters.join(" · "),
+        gpu_adapters,
     }
 }
 
@@ -110,37 +113,70 @@ fn total_ram_mb() -> u64 {
     }
 }
 
-fn gpu_name() -> String {
-    let raw = match std::env::consts::OS {
-        "linux" => {
-            let lspci = command_text("lspci", &[]);
-            lspci
-                .lines()
-                .find(|l| l.contains("VGA") || l.contains("3D controller") || l.contains("Display"))
-                .and_then(|l| l.splitn(2, ": ").nth(1))
-                .unwrap_or("")
-                .to_string()
+fn gpu_vendor(id: &str) -> Option<&'static str> {
+    match id.trim().trim_start_matches("0x") {
+        "1002" => Some("AMD"),
+        "8086" => Some("Intel"),
+        "10de" => Some("NVIDIA"),
+        _ => None,
+    }
+}
+
+fn linux_gpu_adapters(pci_root: &Path, lspci: &str) -> Vec<String> {
+    let mut names = std::collections::BTreeMap::new();
+    for line in lspci.lines() {
+        let Some((address, description)) = line.split_once(' ') else {
+            continue;
+        };
+        if description.starts_with("VGA compatible controller")
+            || description.starts_with("3D controller")
+            || description.starts_with("Display controller")
+        {
+            if let Some((_, model)) = description.split_once(": ") {
+                names.insert(address.to_string(), model.to_string());
+            }
         }
+    }
+    if let Ok(devices) = pci_root.read_dir() {
+        for device in devices.flatten() {
+            let path = device.path();
+            let class = std::fs::read_to_string(path.join("class")).unwrap_or_default();
+            if !class.starts_with("0x03") {
+                continue;
+            }
+            let vendor_id = std::fs::read_to_string(path.join("vendor")).unwrap_or_default();
+            let device_id = std::fs::read_to_string(path.join("device")).unwrap_or_default();
+            if let Some(vendor) = gpu_vendor(&vendor_id) {
+                names.entry(device.file_name().to_string_lossy().into_owned())
+                    .or_insert_with(|| format!("{} (PCI {}:{})", vendor, vendor_id.trim().trim_start_matches("0x"), device_id.trim().trim_start_matches("0x")));
+            }
+        }
+    }
+    names.into_values().collect()
+}
+
+fn gpu_adapters() -> Vec<String> {
+    let mut names = match std::env::consts::OS {
+        "linux" => linux_gpu_adapters(Path::new("/sys/bus/pci/devices"), &command_text("lspci", &["-D", "-nn"])),
         "macos" => command_text("system_profiler", &["SPDisplaysDataType"])
             .lines()
-            .find(|l| l.trim_start().starts_with("Chipset Model:"))
-            .and_then(|l| l.split(':').nth(1))
-            .unwrap_or("")
-            .trim()
-            .to_string(),
+            .filter_map(|line| line.trim().strip_prefix("Chipset Model:").map(str::trim).map(str::to_owned))
+            .collect(),
         "windows" => command_text(
             "powershell",
             &[
                 "-NoProfile",
                 "-Command",
-                "(Get-CimInstance Win32_VideoController | Select-Object -First 1).Name",
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }",
             ],
         )
-        .trim()
-        .to_string(),
-        _ => String::new(),
+        .lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect(),
+        _ => Vec::new(),
     };
-    raw.chars().take(90).collect()
+    if std::env::consts::OS != "linux" {
+        names.dedup();
+    }
+    names
 }
 
 fn detect_linux_package() -> String {
@@ -166,14 +202,37 @@ fn detect_linux_package() -> String {
         "deb".into()
     } else if !exe.is_empty() && ok("rpm", &["-qf", &exe]) {
         "rpm".into()
-    } else if ok("pacman", &["--version"]) {
-        "arch".into()
-    } else if ok("dpkg", &["--version"]) {
-        "deb".into()
-    } else if ok("rpm", &["--version"]) {
-        "rpm".into()
     } else {
         "tar".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_hybrid_graphics_with_and_without_lspci() {
+        let root = std::env::temp_dir().join(format!("gcp-gpu-test-{}", std::process::id()));
+        for (slot, vendor, device, class) in [
+            ("0000:00:02.0", "8086", "4680", "030000"),
+            ("0000:01:00.0", "10de", "2684", "030200"),
+            ("0000:02:00.0", "1002", "73bf", "030000"),
+            ("0000:03:00.0", "1002", "ab28", "040300"),
+        ] {
+            let path = root.join(slot);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("vendor"), format!("0x{vendor}\n")).unwrap();
+            std::fs::write(path.join("device"), format!("0x{device}\n")).unwrap();
+            std::fs::write(path.join("class"), format!("0x{class}\n")).unwrap();
+        }
+        assert_eq!(linux_gpu_adapters(&root, ""), [
+            "Intel (PCI 8086:4680)", "NVIDIA (PCI 10de:2684)", "AMD (PCI 1002:73bf)",
+        ]);
+        assert_eq!(linux_gpu_adapters(&root, "0000:00:02.0 VGA compatible controller [0300]: Intel UHD Graphics [8086:4680]"), [
+            "Intel UHD Graphics [8086:4680]", "NVIDIA (PCI 10de:2684)", "AMD (PCI 1002:73bf)",
+        ]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

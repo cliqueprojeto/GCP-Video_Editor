@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { performanceStart, recordPreviewPerformance } from '../lib/previewPerformance';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FINE_SCRUB_FACTOR, MAX_ZOOM, MIN_ZOOM, formatRulerLabel, frameAt, rulerStep, snapToFrame } from '../lib/frameGrid';
 import { ClipContextMenu, type ClipMenuState } from './ClipContextMenu';
 import { TimelineContextMenu, type TimelineMenuState } from './TimelineContextMenu';
@@ -44,6 +45,47 @@ function groupColor(id: string): string {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
   return GROUP_COLORS[Math.abs(h) % GROUP_COLORS.length];
+}
+
+function trackPointerDrag(pointerId: number, apply: (event: PointerEvent) => void, onEnd?: () => void) {
+  let frame = 0;
+  let pending: PointerEvent | undefined;
+  const flush = () => {
+    frame = 0;
+    const event = pending;
+    pending = undefined;
+    if (event) {
+      const start = performanceStart();
+      apply(event);
+      recordPreviewPerformance('timeline-edit', start);
+    }
+  };
+  const onMove = (event: PointerEvent) => {
+    if (event.pointerId !== pointerId) return;
+    pending = event;
+    if (!frame) frame = requestAnimationFrame(flush);
+  };
+  const stop = () => {
+    if (frame) cancelAnimationFrame(frame);
+    pending = undefined;
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onFinish);
+    window.removeEventListener('pointercancel', onFinish);
+    window.removeEventListener('blur', stop);
+    onEnd?.();
+  };
+  const onFinish = (event: PointerEvent) => {
+    if (event.pointerId !== pointerId) return;
+    if (frame) cancelAnimationFrame(frame);
+    if (event.type === 'pointerup' && pending) pending = event;
+    flush();
+    stop();
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onFinish);
+  window.addEventListener('pointercancel', onFinish);
+  window.addEventListener('blur', stop);
+  return stop;
 }
 
 export const Timeline: React.FC = () => {
@@ -123,6 +165,16 @@ export const Timeline: React.FC = () => {
   const trackHeadersRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [view, setView] = useState({ left: 0, width: 1600 });
+  const clipsByTrack = useMemo(() => {
+    const groups = new Map<string, TimelineClip[]>();
+    for (const clip of project.clips) {
+      const group = groups.get(clip.trackId);
+      if (group) group.push(clip);
+      else groups.set(clip.trackId, [clip]);
+    }
+    return groups;
+  }, [project.clips]);
+  const assetsById = useMemo(() => new Map(project.assets.map((asset) => [asset.id, asset])), [project.assets]);
   const viewFrame = useRef<number | null>(null);
   const updateView = () => {
     if (viewFrame.current !== null) return;
@@ -332,7 +384,7 @@ export const Timeline: React.FC = () => {
             openClipMenu(clip, startX, startY);
           }, 480)
         : 0;
-    const onMove = (ev: PointerEvent) => {
+    const applyMove = (ev: PointerEvent) => {
       if (cancelled || track?.locked) return;
       const dist = Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY);
       if (!moved) {
@@ -357,15 +409,8 @@ export const Timeline: React.FC = () => {
       }
       moveClip(clip.id, Math.max(0, origStart + dx), targetTrack);
     };
-    const cleanup = () => {
-      window.clearTimeout(longPress);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', cleanup);
-      window.removeEventListener('pointercancel', cleanup);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', cleanup);
-    window.addEventListener('pointercancel', cleanup);
+    const stopTracking = trackPointerDrag(e.pointerId, applyMove, () => window.clearTimeout(longPress));
+    const cleanup = () => stopTracking();
   };
 
   const startTrim = (e: React.PointerEvent, clip: TimelineClip, edge: 'left' | 'right') => {
@@ -377,20 +422,14 @@ export const Timeline: React.FC = () => {
     const startX = e.clientX;
     const origStart = clip.start;
     const origEnd = clip.start + clip.duration;
-    const onMove = (ev: PointerEvent) => {
+    trackPointerDrag(e.pointerId, (ev) => {
       const dt = (ev.clientX - startX) / zoom;
       if (edge === 'left') {
         trimClipLeft(clip.id, origStart + dt);
       } else {
         trimClipRight(clip.id, origEnd + dt);
       }
-    };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    });
   };
 
   /** Drag the inner edge of a Transition In/Out pill to prolong or shorten it right on the cut border. */
@@ -408,18 +447,12 @@ export const Timeline: React.FC = () => {
     const startX = e.clientX;
     const origDur = edge === 'in' ? clip.transitionIn.duration : clip.transitionOut.duration;
     const maxDur = Math.max(0.2, Math.min(5, clip.duration * 0.85));
-    const onMove = (ev: PointerEvent) => {
+    trackPointerDrag(e.pointerId, (ev) => {
       const dt = (ev.clientX - startX) / zoom;
       const raw = edge === 'in' ? origDur + dt : origDur - dt;
       const next = Number(Math.max(0.1, Math.min(maxDur, raw)).toFixed(2));
       updateClipTransition(clip.id, edge, { duration: next });
-    };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    });
   };
 
   // Ruler labels adapt down to single frames; only the visible stretch is rendered.
@@ -917,7 +950,9 @@ export const Timeline: React.FC = () => {
             </div>
 
             {project.tracks.map((track) => {
-              const laneClips = project.clips.filter((c) => c.trackId === track.id);
+              const laneClips = clipsByTrack.get(track.id) ?? [];
+              const visibleLeft = view.left - 240;
+              const visibleRight = view.left + view.width + 240;
               return (
                 <div
                   key={track.id}
@@ -940,11 +975,10 @@ export const Timeline: React.FC = () => {
                   }}
                 >
                   {laneClips.map((clip) => {
-                    const asset = clip.assetId
-                      ? project.assets.find((a) => a.id === clip.assetId)
-                      : undefined;
                     const left = clip.start * zoom;
                     const width = Math.max(24, clip.duration * zoom);
+                    if (left > visibleRight || left + width < visibleLeft) return null;
+                    const asset = clip.assetId ? assetsById.get(clip.assetId) : undefined;
                     const wave = asset?.waveform?.slice(0, 36);
                     const hasTransIn = clip.transitionIn.type !== 'none';
                     const hasTransOut = clip.transitionOut.type !== 'none';
