@@ -45,6 +45,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type {
+  AnimatedButtonStyle,
   AspectRatioId,
   IconStyleConfig,
   KeycapTheme,
@@ -55,7 +56,9 @@ import type {
   TimelineClip,
 } from '../types/editor';
 import {
+  ANIMATED_BUTTON_STYLES,
   ASPECT_RATIOS,
+  BUTTON_COLOR_PALETTES,
   COLOR_FILTER_PRESETS,
   CURATED_ICONS,
   KEYCAP_COMBO_PRESETS,
@@ -73,11 +76,14 @@ import {
   type TransitionCategory,
   type VfxCategory,
 } from '../lib/presets';
+import { VIDEO_FRAME_PRESETS, type VideoFrameCategory, type VideoFramePreset } from '../lib/videoFrames';
+import { formatKeycapFromEvent } from '../lib/shortcuts';
 import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore, type AssetTab } from '../store/uiStore';
 import { openUrl, pickMediaFiles, type PickedMediaFile } from '../lib/platform';
 import { playSfx } from '../lib/audioEngine';
-import { clipsToSrt, detectSilences, getNonSilentRanges, parseSrt } from '../lib/silenceDetector';
+import { clipsToSrt, parseSrt } from '../lib/silenceDetector';
+import { analyzeSilencesForProject, type SilenceCutTarget } from '../lib/silenceCutter';
 import { PremiumVfxThumb } from './PremiumVfxThumb';
 import { TEXT_EFFECTS } from '../lib/textEffects';
 import { useT } from '../i18n';
@@ -477,8 +483,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   const detachAudio = useEditorStore((s) => s.detachAudio);
   const reverseClip = useEditorStore((s) => s.reverseClip);
   const splitAtPlayhead = useEditorStore((s) => s.splitAtPlayhead);
-  const splitClipAt = useEditorStore((s) => s.splitClipAt);
-  const deleteClip = useEditorStore((s) => s.deleteClip);
+  const applySilenceCut = useEditorStore((s) => s.applySilenceCut);
   const duplicateClip = useEditorStore((s) => s.duplicateClip);
   const addMarker = useEditorStore((s) => s.addMarker);
   const transcodingAssets = useEditorStore((s) => s.transcodingAssets);
@@ -508,6 +513,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   const [trEdge, setTrEdge] = useState<'in' | 'out' | 'both'>('in');
 
   const [textCat, setTextCat] = useState<'all' | TextTemplateCategory>('all');
+  const [withContextualAudio, setWithContextualAudio] = useState(true);
 
   const [subInput, setSubInput] = useState('');
   const [activeSubStyleId, setActiveSubStyleId] = useState(SUBTITLE_STYLES[0].id);
@@ -528,9 +534,20 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   const [shapeFill, setShapeFill] = useState('rgba(56,189,248,0.22)');
   const [shapeFillTransparent, setShapeFillTransparent] = useState(false);
   const [shapeWidth, setShapeWidth] = useState(4);
+  const [shapeDrawReveal, setShapeDrawReveal] = useState(true);
+  const [shapeDrawSpeed, setShapeDrawSpeed] = useState(1.0);
   const [keycapCombo, setKeycapCombo] = useState('Ctrl+Shift+S');
   const [keycapTheme, setKeycapTheme] = useState<KeycapTheme>('dark-mech');
-  const [buttonLabel, setButtonLabel] = useState('Exportar');
+  const [capturingKeycap, setCapturingKeycap] = useState(false);
+  const [buttonStyle, setButtonStyle] = useState<AnimatedButtonStyle>('youtube-sub');
+  const [buttonLabel, setButtonLabel] = useState('Inscreva-se');
+  const [buttonFill, setButtonFill] = useState('#dc2626');
+  const [buttonAccent, setButtonAccent] = useState('#f97316');
+  const [buttonStroke, setButtonStroke] = useState('#fca5a5');
+  const [buttonTextColor, setButtonTextColor] = useState('#ffffff');
+  const [frameCat, setFrameCat] = useState<'all' | VideoFrameCategory>('all');
+  const [frameLabel, setFrameLabel] = useState('');
+  const [frameSublabel, setFrameSublabel] = useState('');
 
   const [filterCat, setFilterCat] = useState<'all' | ColorFilterPreset['category']>('all');
   const [vfxAsLayer, setVfxAsLayer] = useState(false);
@@ -543,7 +560,37 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   const [markerLabel, setMarkerLabel] = useState('');
   const [silenceDb, setSilenceDb] = useState(-36);
   const [minSilenceSec, setMinSilenceSec] = useState(0.5);
+  const [silenceTarget, setSilenceTarget] = useState<SilenceCutTarget>('audio-only');
+  const [silenceCloseGaps, setSilenceCloseGaps] = useState(true);
   const [analyzingSilence, setAnalyzingSilence] = useState(false);
+
+  // Live keyboard shortcut capture for keycap-combo builder
+  useEffect(() => {
+    if (!capturingKeycap) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        setCapturingKeycap(false);
+        return;
+      }
+      const formatted = formatKeycapFromEvent(e, lang);
+      if (formatted) {
+        setKeycapCombo(formatted);
+        setCapturingKeycap(false);
+        toast(
+          lang === 'en'
+            ? `Captured: ${formatted}`
+            : lang === 'es'
+              ? `Capturado: ${formatted}`
+              : `Atalho capturado: ${formatted}`,
+          'ok'
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [capturingKeycap, lang]);
 
   const visibleTabs = useMemo(
     () => (mode === 'simple' ? ALL_TABS.filter((tab) => tab.simple) : ALL_TABS),
@@ -685,9 +732,22 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
     toast(`${preset.name[lang]} · ${tl('appliedTo')} ${targetVisualClip.name}`, 'ok');
   };
 
+  const triggerContextualSfx = (sfxId: string | undefined, atTime: number) => {
+    if (!withContextualAudio || !sfxId) return;
+    const meta = SFX_PRESETS.find((s) => s.id === sfxId);
+    const label = meta ? meta.name[lang] : sfxId;
+    void addSfxClip(sfxId, `SFX · ${label}`, atTime).catch(() => {
+      /* non-fatal */
+    });
+  };
+
   const handleAddTextTemplate = (tpl: (typeof TEXT_TEMPLATES)[number]) => {
-    const id = addTextClip({ ...tpl.style }, tpl.name[lang], useEditorStore.getState().playhead);
+    const atTime = useEditorStore.getState().playhead;
+    const id = addTextClip({ ...tpl.style }, tpl.name[lang], atTime);
     updateClipTransform(id, { x: tpl.defaultPosition.x, y: tpl.defaultPosition.y });
+    if (tpl.contextualSfx) {
+      triggerContextualSfx(tpl.contextualSfx, atTime);
+    }
     toast(t('toast.clipAdded'), 'ok');
   };
 
@@ -827,73 +887,38 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
   };
 
   const handleAutoRemoveSilences = async () => {
-    const target =
-      selectedClip && ['video', 'audio', 'voiceover'].includes(selectedClip.kind)
-        ? selectedClip
-        : project.clips.find((c) => ['video', 'audio', 'voiceover'].includes(c.kind));
-    if (!target || !target.assetId) {
-      toast(tl('noAudioClip'), 'warn');
-      openModal('ai', true);
-      return;
-    }
-    const asset = project.assets.find((a) => a.id === target.assetId);
-    if (!asset?.src) {
-      toast(tl('noAudioClip'), 'warn');
-      return;
-    }
     setAnalyzingSilence(true);
     try {
-      const res = await fetch(asset.src);
-      const buf = await res.arrayBuffer();
-      const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new Ctor();
-      const decoded = await ctx.decodeAudioData(buf);
-      await ctx.close().catch(() => {});
-
-      const silences = detectSilences(decoded, silenceDb, minSilenceSec);
-      if (silences.length === 0) {
-        toast(t('utilities.noSilences'), 'info');
-        setAnalyzingSilence(false);
-        return;
-      }
-      const keepRanges = getNonSilentRanges(target.duration, silences, 0.08);
-      if (keepRanges.length === 0) {
-        toast(t('utilities.noSilences'), 'info');
-        setAnalyzingSilence(false);
-        return;
-      }
-
-      // Split and trim silent gaps from end to start on timeline
-      const cutPoints = silences
-        .filter((s) => s.start > 0.1 && s.end < target.duration - 0.1)
-        .sort((a, b) => b.start - a.start);
-
-      let removedCount = 0;
-      for (const seg of cutPoints) {
-        const rightTime = target.start + seg.end;
-        const leftTime = target.start + seg.start;
-        const clipsNow = useEditorStore.getState().project.clips;
-        const enclosing = clipsNow.find(
-          (c) => c.trackId === target.trackId && leftTime > c.start + 0.08 && rightTime < c.start + c.duration - 0.08,
-        );
-        if (enclosing) {
-          splitClipAt(enclosing.id, rightTime);
-          const leftSplit = splitClipAt(enclosing.id, leftTime);
-          if (leftSplit) {
-            const afterSplit = useEditorStore.getState().project.clips;
-            const silentPiece = afterSplit.find(
-              (c) => c.trackId === target.trackId && Math.abs(c.start - leftTime) < 0.05,
-            );
-            if (silentPiece) {
-              deleteClip(silentPiece.id);
-              removedCount++;
-            }
-          }
+      const state = useEditorStore.getState();
+      const { plans, skippedVideoWithoutAudio } = await analyzeSilencesForProject(
+        state.project,
+        {
+          target: silenceTarget,
+          selectedClipId: state.selectedClipId,
+          thresholdDb: silenceDb,
+          minSilenceSec,
+          paddingSec: 0.08,
         }
+      );
+      if (plans.length === 0) {
+        if (skippedVideoWithoutAudio > 0) {
+          toast(
+            lang === 'en'
+              ? 'Video clips have detached/muted audio. Switch target to "Audio Track Only".'
+              : lang === 'es'
+                ? 'Los videos tienen audio separado/silenciado. Cambia a "Solo Audio".'
+                : 'Os vídeos estão com áudio separado/mudo. Selecione "Somente Áudio".',
+            'warn'
+          );
+        } else {
+          toast(t('utilities.noSilences'), 'info');
+        }
+        return;
       }
-      toast(t('toast.silenceCut', { count: Math.max(removedCount, silences.length) }), 'ok');
-    } catch {
-      openModal('ai', true);
+      const res = applySilenceCut(plans, silenceCloseGaps);
+      toast(t('toast.silenceCut', { count: res.segmentsRemoved }), 'ok');
+    } catch (err) {
+      toast(t('toast.errorGeneric', { error: String(err) }), 'error');
     } finally {
       setAnalyzingSilence(false);
     }
@@ -1409,7 +1434,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
             <div>
               <button
                 className="btn primary block"
-                style={{ marginBottom: 10 }}
+                style={{ marginBottom: 8 }}
                 onClick={() => {
                   addTextClip(undefined, t('text.addText'), useEditorStore.getState().playhead);
                   toast(t('toast.clipAdded'), 'ok');
@@ -1418,19 +1443,44 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                 <Plus size={14} /> {t('text.addText')}
               </button>
 
+              <label
+                className="vfx-layer-toggle"
+                style={{ marginBottom: 8, fontSize: 11 }}
+              >
+                <input
+                  type="checkbox"
+                  checked={withContextualAudio}
+                  onChange={(e) => setWithContextualAudio(e.target.checked)}
+                />
+                <Volume2 size={12} style={{ color: 'var(--accent)' }} />
+                <span>
+                  {lang === 'en'
+                    ? 'Insert contextual audio (chalk, pen, news, applause…)'
+                    : lang === 'es'
+                      ? 'Insertar audio contextual (tiza, pluma, noticias…)'
+                      : 'Inserir áudio contextual (giz, caneta, plantão, aplausos…)'}
+                </span>
+              </label>
+
               <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 10 }}>
                 {(
                   [
-                    ['all', 'common.all'],
-                    ['lower-third', 'text.catLowerThird'],
-                    ['title', 'text.catTitle'],
-                    ['kinetic', 'text.catKinetic'],
-                    ['cta', 'text.catCta'],
-                    ['premium', 'text.catPremium'],
-                  ] as const
-                ).map(([cat, key]) => (
+                    ['all', t('common.all')],
+                    ['education', lang === 'en' ? 'Chalk / Handwrite' : lang === 'es' ? 'Tiza / Mano' : 'Giz / À Mão'],
+                    ['social', lang === 'en' ? 'Social Media' : lang === 'es' ? 'Redes Sociales' : 'Redes Sociais'],
+                    ['news', lang === 'en' ? 'Journalism' : lang === 'es' ? 'Periodismo' : 'Jornalístico'],
+                    ['sports', lang === 'en' ? 'Sports' : lang === 'es' ? 'Deportes' : 'Esportivo'],
+                    ['party', lang === 'en' ? 'Parties' : lang === 'es' ? 'Fiestas' : 'Festas'],
+                    ['opening', lang === 'en' ? 'Openings' : lang === 'es' ? 'Aperturas' : 'Aberturas'],
+                    ['lower-third', t('text.catLowerThird')],
+                    ['title', t('text.catTitle')],
+                    ['kinetic', t('text.catKinetic')],
+                    ['cta', t('text.catCta')],
+                    ['premium', t('text.catPremium')],
+                  ] as Array<['all' | TextTemplateCategory, string]>
+                ).map(([cat, label]) => (
                   <button key={cat} style={pillStyle(textCat === cat)} onClick={() => setTextCat(cat)}>
-                    {t(key)}
+                    {label}
                   </button>
                 ))}
               </div>
@@ -1902,7 +1952,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
             </div>
           )}
 
-          {/* ===================== 7. SHAPES ===================== */}
+          {/* ===================== 7. SHAPES & VIDEO FRAMES ===================== */}
           {effectiveTab === 'shapes' && (() => {
             const keycapPreset = SHAPE_PRESETS.find((s) => s.id === 'keycap-combo');
             const buttonPreset = SHAPE_PRESETS.find((s) => s.id === 'button-click');
@@ -1914,28 +1964,379 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
             const activeKeycapThemeMeta =
               KEYCAP_THEME_META.find((tm) => tm.id === keycapTheme) ?? KEYCAP_THEME_META[0];
             const tileStyle = getKeycapTileStyle(keycapTheme);
+            const activeBtnPreset =
+              ANIMATED_BUTTON_STYLES.find((b) => b.id === buttonStyle) ?? ANIMATED_BUTTON_STYLES[0];
+            const filteredFrames = VIDEO_FRAME_PRESETS.filter((f) =>
+              frameCat === 'all' ? true : f.category === frameCat
+            );
+
+            const handleInsertFrame = (fp: VideoFramePreset) => {
+              const atTime = useEditorStore.getState().playhead;
+              const lbl = frameLabel.trim() || fp.defaultLabel[lang];
+              const sub = frameSublabel.trim() || fp.defaultSublabel[lang];
+              addShapeClip(
+                'video-frame',
+                {
+                  shape: 'video-frame',
+                  frameStyle: fp.id,
+                  strokeColor: fp.strokeColor,
+                  accentColor: fp.accentColor,
+                  fillColor: fp.fillColor,
+                  textColor: fp.textColor,
+                  strokeWidth: 4,
+                  opacity: 1,
+                  widthPct: 100,
+                  heightPct: 100,
+                  animation: 'fade',
+                  label: lbl,
+                  sublabel: sub,
+                },
+                atTime
+              );
+              triggerContextualSfx(fp.contextualSfx, atTime);
+              toast(`${fp.name[lang]} · ${t('toast.clipAdded')}`, 'ok');
+            };
 
             return (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {/* === SECTION 1: Mouse, Cliques & Teclas de Atalho === */}
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    fontSize: 11,
-                    fontWeight: 800,
-                    textTransform: 'uppercase',
-                    letterSpacing: 0.5,
-                    color: 'var(--accent)',
-                    padding: '2px 2px 0',
-                  }}
-                >
-                  <Keyboard size={13} />
-                  <span>{tl('tutorialSectionTitle')}</span>
+                {/* Contextual Audio Master Toggle */}
+                <label className="vfx-layer-toggle" style={{ fontSize: 11 }}>
+                  <input
+                    type="checkbox"
+                    checked={withContextualAudio}
+                    onChange={(e) => setWithContextualAudio(e.target.checked)}
+                  />
+                  <Volume2 size={12} style={{ color: 'var(--accent)' }} />
+                  <span>
+                    {lang === 'en'
+                      ? 'Auto-add contextual sound (like, bell, click, news…)'
+                      : lang === 'es'
+                        ? 'Añadir audio contextual (like, campana, clic…)'
+                        : 'Inserir áudio contextual (like, sininho, clique, plantão…)'}
+                  </span>
+                </label>
+
+                {/* === SECTION 0: Video Frames / Molduras de Vídeo (18) === */}
+                <div className="prop-group">
+                  <div className="prop-group-title">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Film size={12} style={{ color: 'var(--accent)' }} />
+                      {lang === 'en'
+                        ? 'Video Frames & Overlays'
+                        : lang === 'es'
+                          ? 'Marcos de Video'
+                          : 'Frames & Molduras de Vídeo'}
+                    </span>
+                    <span style={{ fontSize: 10, color: 'var(--gold)', fontWeight: 800 }}>
+                      {filteredFrames.length}
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    {(
+                      [
+                        ['all', t('common.all')],
+                        ['social', lang === 'en' ? 'Social' : lang === 'es' ? 'Redes' : 'Redes Sociais'],
+                        ['news', lang === 'en' ? 'News' : lang === 'es' ? 'Noticias' : 'Jornalístico'],
+                        ['sports', lang === 'en' ? 'Sports' : lang === 'es' ? 'Deportes' : 'Esportivo'],
+                        ['party', lang === 'en' ? 'Party' : lang === 'es' ? 'Fiestas' : 'Festas'],
+                        ['education', lang === 'en' ? 'Education' : lang === 'es' ? 'Educativo' : 'Educativo'],
+                        ['cinema', 'Cinema'],
+                      ] as Array<['all' | VideoFrameCategory, string]>
+                    ).map(([cat, label]) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        style={pillStyle(frameCat === cat)}
+                        onClick={() => setFrameCat(cat)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                    <input
+                      className="input"
+                      style={{ padding: '5px 8px', fontSize: 11 }}
+                      value={frameLabel}
+                      onChange={(e) => setFrameLabel(e.target.value)}
+                      placeholder={lang === 'en' ? 'Custom title (optional)' : lang === 'es' ? 'Título (opcional)' : 'Título (opcional)'}
+                    />
+                    <input
+                      className="input"
+                      style={{ padding: '5px 8px', fontSize: 11 }}
+                      value={frameSublabel}
+                      onChange={(e) => setFrameSublabel(e.target.value)}
+                      placeholder={lang === 'en' ? 'Subtitle / Ticker' : lang === 'es' ? 'Subtítulo' : 'Subtítulo / Legenda'}
+                    />
+                  </div>
+
+                  <div className="card-grid-2">
+                    {filteredFrames.map((fp) => (
+                      <button
+                        key={fp.id}
+                        type="button"
+                        className="fx-card"
+                        onClick={() => handleInsertFrame(fp)}
+                      >
+                        <div
+                          className="fx-thumb"
+                          style={{
+                            position: 'relative',
+                            display: 'grid',
+                            placeItems: 'center',
+                            background: 'radial-gradient(circle at 50% 40%, #1e293b, #090d16 85%)',
+                            padding: 6,
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: '92%',
+                              height: '82%',
+                              borderRadius: fp.id.startsWith('social') || fp.id === 'party-neon' ? 8 : 3,
+                              border: `2px solid ${fp.strokeColor}`,
+                              boxShadow: `inset 0 0 0 1px ${fp.accentColor}66`,
+                              position: 'relative',
+                              overflow: 'hidden',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              justifyContent: 'space-between',
+                            }}
+                          >
+                            <div
+                              style={{
+                                fontSize: 7.5,
+                                fontWeight: 900,
+                                padding: '2px 4px',
+                                background: `${fp.strokeColor}cc`,
+                                color: '#fff',
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                              }}
+                            >
+                              {fp.defaultLabel[lang].slice(0, 18)}
+                            </div>
+                            <div
+                              style={{
+                                height: 6,
+                                background: fp.fillColor,
+                                borderTop: `1.5px solid ${fp.accentColor}`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                        <div className="fx-label">
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {fp.name[lang]}
+                          </span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
-                {/* 1A. Construtor de Teclas Combinadas (keycap-combo) */}
+                {/* === SECTION 1: Botões Animados (Like, Dislike, Inscreva-se, Sininho & CTAs) === */}
+                <div className="prop-group">
+                  <div className="prop-group-title">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <MousePointerClick size={12} style={{ color: 'var(--accent)' }} />
+                      {tl('buttonBuilderTitle')}
+                    </span>
+                    <span style={{ fontSize: 10, color: 'var(--gold)', fontWeight: 800 }}>
+                      {ANIMATED_BUTTON_STYLES.length}
+                    </span>
+                  </div>
+
+                  {/* Live Styled Button Preview */}
+                  <div
+                    style={{
+                      position: 'relative',
+                      height: 60,
+                      borderRadius: 10,
+                      background: 'radial-gradient(circle at 50% 50%, rgba(37,99,235,0.16), #070b14 85%)',
+                      border: '1px solid var(--border)',
+                      display: 'grid',
+                      placeItems: 'center',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div
+                      style={{
+                        position: 'relative',
+                        padding: '7px 18px',
+                        borderRadius:
+                          buttonStyle === 'pill-glow' ||
+                          buttonStyle === 'gradient-cta' ||
+                          buttonStyle === 'outline-pulse' ||
+                          buttonStyle === 'like-btn' ||
+                          buttonStyle === 'dislike-btn' ||
+                          buttonStyle === 'bell-notify' ||
+                          buttonStyle === 'sub-like-bell'
+                            ? 999
+                            : 9,
+                        background:
+                          buttonStyle === 'outline-pulse'
+                            ? `${buttonFill}33`
+                            : buttonStyle === 'neon-cyber'
+                              ? buttonFill
+                              : `linear-gradient(135deg, ${buttonFill}, ${buttonAccent})`,
+                        border: `2px solid ${buttonStroke}`,
+                        color: buttonTextColor,
+                        fontWeight: 800,
+                        fontSize: 12,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        boxShadow: `0 4px 16px ${buttonAccent}55`,
+                      }}
+                    >
+                      {buttonStyle === 'like-btn' && <span>👍</span>}
+                      {buttonStyle === 'dislike-btn' && <span>👎</span>}
+                      {buttonStyle === 'bell-notify' && <span>🔔</span>}
+                      {buttonStyle === 'youtube-sub' && <span>🔔</span>}
+                      {buttonStyle === 'play-cta' && <span>▶</span>}
+                      {buttonStyle === 'sub-like-bell' && <span>▶</span>}
+                      <span>{buttonLabel.trim() || activeBtnPreset.defaultLabel[lang]}</span>
+                      {buttonStyle === 'sub-like-bell' && <span>👍 🔔</span>}
+                    </div>
+                  </div>
+
+                  {/* 12 Animated Button Styles Grid */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                    {ANIMATED_BUTTON_STYLES.map((bs) => {
+                      const active = buttonStyle === bs.id;
+                      return (
+                        <button
+                          key={bs.id}
+                          type="button"
+                          className={`btn sm ${active ? 'primary' : ''}`}
+                          style={{ fontSize: 10, padding: '4px 6px', justifyContent: 'flex-start' }}
+                          onClick={() => {
+                            setButtonStyle(bs.id);
+                            setButtonFill(bs.defaultFill);
+                            setButtonAccent(bs.defaultAccent);
+                            setButtonStroke(bs.defaultStroke);
+                            setButtonTextColor(bs.defaultText);
+                            setButtonLabel(bs.defaultLabel[lang]);
+                          }}
+                        >
+                          <span
+                            style={{
+                              width: 8,
+                              height: 8,
+                              borderRadius: '50%',
+                              background: `linear-gradient(135deg, ${bs.defaultFill}, ${bs.defaultAccent})`,
+                              flexShrink: 0,
+                            }}
+                          />
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {bs.name[lang]}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Quick Color Palettes */}
+                  <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
+                    {BUTTON_COLOR_PALETTES.map((pal) => (
+                      <button
+                        key={pal.id}
+                        type="button"
+                        title={pal.label}
+                        onClick={() => {
+                          setButtonFill(pal.fill);
+                          setButtonAccent(pal.accent);
+                          setButtonStroke(pal.stroke);
+                          setButtonTextColor(pal.text);
+                        }}
+                        style={{
+                          width: 20,
+                          height: 20,
+                          borderRadius: '50%',
+                          background: `linear-gradient(135deg, ${pal.fill}, ${pal.accent})`,
+                          border:
+                            buttonFill.toLowerCase() === pal.fill.toLowerCase()
+                              ? '2px solid #fff'
+                              : '1px solid var(--border-strong)',
+                          cursor: 'pointer',
+                        }}
+                      />
+                    ))}
+                  </div>
+
+                  {/* Custom 4-Color Pickers */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
+                    <label style={{ fontSize: 9.5, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      {lang === 'en' ? 'Fill' : 'Fundo'}
+                      <input type="color" value={buttonFill} onChange={(e) => setButtonFill(e.target.value)} style={{ width: '100%', height: 22, borderRadius: 5, border: '1px solid var(--border)', background: 'transparent' }} />
+                    </label>
+                    <label style={{ fontSize: 9.5, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      {lang === 'en' ? 'Accent' : 'Destaque'}
+                      <input type="color" value={buttonAccent} onChange={(e) => setButtonAccent(e.target.value)} style={{ width: '100%', height: 22, borderRadius: 5, border: '1px solid var(--border)', background: 'transparent' }} />
+                    </label>
+                    <label style={{ fontSize: 9.5, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      {lang === 'en' ? 'Border' : 'Borda'}
+                      <input type="color" value={buttonStroke} onChange={(e) => setButtonStroke(e.target.value)} style={{ width: '100%', height: 22, borderRadius: 5, border: '1px solid var(--border)', background: 'transparent' }} />
+                    </label>
+                    <label style={{ fontSize: 9.5, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      {lang === 'en' ? 'Text' : 'Texto'}
+                      <input type="color" value={buttonTextColor} onChange={(e) => setButtonTextColor(e.target.value)} style={{ width: '100%', height: 22, borderRadius: 5, border: '1px solid var(--border)', background: 'transparent' }} />
+                    </label>
+                  </div>
+
+                  <input
+                    className="input"
+                    style={{ padding: '6px 9px', fontSize: 12 }}
+                    value={buttonLabel}
+                    onChange={(e) => setButtonLabel(e.target.value)}
+                    placeholder={tl('buttonPlaceholder')}
+                  />
+
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    {['Inscreva-se', 'Curtir', 'Não curtir', 'Notificações', 'Compartilhar', ...BUTTON_QUICK_LABELS].map((lbl) => (
+                      <button
+                        key={lbl}
+                        type="button"
+                        style={pillStyle(buttonLabel.trim() === lbl)}
+                        onClick={() => setButtonLabel(lbl)}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn sm primary block"
+                    onClick={() => {
+                      const atTime = useEditorStore.getState().playhead;
+                      const cleanLabel = buttonLabel.trim() || activeBtnPreset.defaultLabel[lang];
+                      addShapeClip(
+                        'button-click',
+                        {
+                          ...(buttonPreset?.defaultConfig ?? {}),
+                          buttonStyle,
+                          fillColor: buttonFill,
+                          accentColor: buttonAccent,
+                          strokeColor: buttonStroke,
+                          textColor: buttonTextColor,
+                          label: cleanLabel,
+                          clickRipple: true,
+                        },
+                        atTime,
+                      );
+                      triggerContextualSfx(activeBtnPreset.contextualSfx, atTime);
+                      toast(`${cleanLabel} · ${t('toast.clipAdded')}`, 'ok');
+                    }}
+                  >
+                    {tl('insertButton')}
+                  </button>
+                </div>
+
+                {/* === SECTION 2: Teclas de Atalho 3D + Captura Ao Vivo === */}
                 <div className="prop-group">
                   <div className="prop-group-title">
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
@@ -1948,15 +2349,15 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                   {/* Live 3D Visual Keycap Preview */}
                   <div
                     style={{
-                      minHeight: 68,
-                      padding: '12px 10px',
+                      minHeight: 62,
+                      padding: '10px 8px',
                       borderRadius: 10,
                       background:
                         keycapTheme === 'apple-light'
                           ? 'radial-gradient(circle at 50% 35%, #334155, #0f172a 85%)'
                           : keycapTheme === 'neon-cyber'
-                          ? 'radial-gradient(circle at 50% 50%, rgba(34,211,238,0.18), #040712 85%)'
-                          : 'radial-gradient(circle at 50% 30%, rgba(99,102,241,0.18), #070b14 85%)',
+                            ? 'radial-gradient(circle at 50% 50%, rgba(34,211,238,0.18), #040712 85%)'
+                            : 'radial-gradient(circle at 50% 30%, rgba(99,102,241,0.18), #070b14 85%)',
                       border: '1px solid var(--border)',
                       display: 'flex',
                       alignItems: 'center',
@@ -2001,16 +2402,50 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                     ))}
                   </div>
 
-                  {/* Editable Combo Input */}
-                  <input
-                    className="input"
-                    style={{ padding: '6px 9px', fontSize: 12, fontFamily: 'JetBrains Mono, monospace', fontWeight: 700 }}
-                    value={keycapCombo}
-                    onChange={(e) => setKeycapCombo(e.target.value)}
-                    placeholder={tl('keycapPlaceholder')}
-                  />
+                  {/* Editable Combo Input + Live Keyboard Capture Button */}
+                  <div style={{ display: 'flex', gap: 5 }}>
+                    <input
+                      className="input"
+                      style={{
+                        flex: 1,
+                        padding: '6px 9px',
+                        fontSize: 12,
+                        fontFamily: 'JetBrains Mono, monospace',
+                        fontWeight: 700,
+                        borderColor: capturingKeycap ? 'var(--gold)' : undefined,
+                      }}
+                      value={keycapCombo}
+                      onChange={(e) => setKeycapCombo(e.target.value)}
+                      placeholder={tl('keycapPlaceholder')}
+                    />
+                    <button
+                      type="button"
+                      className={`btn sm ${capturingKeycap ? 'gold' : ''}`}
+                      onClick={() => setCapturingKeycap((v) => !v)}
+                      title={
+                        lang === 'en'
+                          ? 'Click and press any key combination on your keyboard'
+                          : lang === 'es'
+                            ? 'Haz clic y presiona cualquier combinación de teclas'
+                            : 'Clique e pressione a combinação de teclas no teclado'
+                      }
+                    >
+                      <Keyboard size={12} />
+                      {capturingKeycap
+                        ? lang === 'en'
+                          ? 'Press keys…'
+                          : lang === 'es'
+                            ? 'Presiona…'
+                            : 'Pressione…'
+                        : lang === 'en'
+                          ? 'Capture'
+                          : lang === 'es'
+                            ? 'Capturar'
+                            : 'Capturar'}
+                    </button>
+                  </div>
 
-                  {/* Quick Combo Pills (12 KEYCAP_COMBO_PRESETS) */}
+                  {/* Quick Combo Pills */}
                   <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                     {KEYCAP_COMBO_PRESETS.map((kp) => (
                       <button
@@ -2048,11 +2483,11 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                     })}
                   </div>
 
-                  {/* Insert Keycaps CTA */}
                   <button
                     type="button"
                     className="btn sm primary block"
                     onClick={() => {
+                      const atTime = useEditorStore.getState().playhead;
                       const cleanLabel = keycapCombo.trim() || 'Ctrl+C';
                       addShapeClip(
                         'keycap-combo',
@@ -2063,8 +2498,9 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                           strokeColor: activeKeycapThemeMeta.strokeColor,
                           fillColor: activeKeycapThemeMeta.fillColor,
                         },
-                        useEditorStore.getState().playhead,
+                        atTime,
                       );
+                      triggerContextualSfx('keyboard-type', atTime);
                       toast(`${cleanLabel} · ${t('toast.clipAdded')}`, 'ok');
                     }}
                   >
@@ -2072,105 +2508,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                   </button>
                 </div>
 
-                {/* 1B. Construtor de Clique em Botão (button-click) */}
-                <div className="prop-group">
-                  <div className="prop-group-title">
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                      <MousePointerClick size={12} style={{ color: 'var(--accent)' }} />
-                      {tl('buttonBuilderTitle')}
-                    </span>
-                  </div>
-
-                  {/* Live Animated Button Click Preview */}
-                  <div
-                    style={{
-                      position: 'relative',
-                      height: 58,
-                      borderRadius: 10,
-                      background: 'radial-gradient(circle at 50% 50%, rgba(37,99,235,0.16), #070b14 85%)',
-                      border: '1px solid var(--border)',
-                      display: 'grid',
-                      placeItems: 'center',
-                      overflow: 'hidden',
-                    }}
-                  >
-                    <div
-                      style={{
-                        position: 'relative',
-                        padding: '6px 18px',
-                        borderRadius: 9,
-                        background: 'linear-gradient(135deg, #2563eb, #38bdf8)',
-                        color: '#ffffff',
-                        fontWeight: 800,
-                        fontSize: 12,
-                        boxShadow: '0 4px 14px rgba(37,99,235,0.45)',
-                      }}
-                    >
-                      {buttonLabel.trim() || 'Exportar'}
-                      <svg
-                        viewBox="0 0 48 48"
-                        width="28"
-                        height="28"
-                        style={{ position: 'absolute', right: -12, bottom: -13, pointerEvents: 'none' }}
-                      >
-                        <circle cx="14" cy="14" r="5" fill="none" stroke="#fde047" strokeWidth="2.2">
-                          <animate attributeName="r" values="4;14" dur="1.3s" repeatCount="indefinite" />
-                          <animate attributeName="opacity" values="0.95;0" dur="1.3s" repeatCount="indefinite" />
-                        </circle>
-                        <path
-                          d="M 14 14 L 14 38 L 21 31 L 26 41 L 30 39 L 25 29 L 34 29 Z"
-                          fill="#ffffff"
-                          stroke="#0f172a"
-                          strokeWidth="2.2"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    </div>
-                  </div>
-
-                  <input
-                    className="input"
-                    style={{ padding: '6px 9px', fontSize: 12 }}
-                    value={buttonLabel}
-                    onChange={(e) => setButtonLabel(e.target.value)}
-                    placeholder={tl('buttonPlaceholder')}
-                  />
-
-                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                    {BUTTON_QUICK_LABELS.map((lbl) => (
-                      <button
-                        key={lbl}
-                        type="button"
-                        style={pillStyle(buttonLabel.trim() === lbl)}
-                        onClick={() => setButtonLabel(lbl)}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
-                  </div>
-
-                  <button
-                    type="button"
-                    className="btn sm primary block"
-                    onClick={() => {
-                      const cleanLabel = buttonLabel.trim() || 'Exportar';
-                      addShapeClip(
-                        'button-click',
-                        {
-                          ...(buttonPreset?.defaultConfig ?? {}),
-                          label: cleanLabel,
-                          clickRipple: true,
-                        },
-                        useEditorStore.getState().playhead,
-                      );
-                      toast(`${cleanLabel} · ${t('toast.clipAdded')}`, 'ok');
-                    }}
-                  >
-                    {tl('insertButton')}
-                  </button>
-                </div>
-
-                {/* 1C. Ponteiros e Cliques de Mouse */}
+                {/* === SECTION 3: Ponteiros e Cliques de Mouse === */}
                 <div className="prop-group">
                   <div className="prop-group-title">
                     <span>{tl('mousePointersTitle')}</span>
@@ -2183,7 +2521,10 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                         type="button"
                         className="fx-card"
                         onClick={() => {
-                          addShapeClip(sh.id, { ...sh.defaultConfig }, useEditorStore.getState().playhead);
+                          const atTime = useEditorStore.getState().playhead;
+                          addShapeClip(sh.id, { ...sh.defaultConfig }, atTime);
+                          if (sh.id === 'mouse-double-click') triggerContextualSfx('double-click', atTime);
+                          else if (sh.id === 'mouse-click-left' || sh.id === 'mouse-click-right') triggerContextualSfx('mouse-click', atTime);
                           toast(`${sh.name[lang]} · ${t('toast.clipAdded')}`, 'ok');
                         }}
                       >
@@ -2205,7 +2546,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                   </div>
                 </div>
 
-                {/* === SECTION 2: Classic 10 Geometric Shapes === */}
+                {/* === SECTION 4: Formas Geométricas (com Desenho Progressivo + Velocidade) === */}
                 <div
                   style={{
                     display: 'flex',
@@ -2277,6 +2618,45 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                       onChange={(e) => setShapeWidth(Number(e.target.value))}
                     />
                   </div>
+
+                  {/* Draw-on-screen animation toggle + speed */}
+                  <label className="vfx-layer-toggle" style={{ fontSize: 11, marginTop: 2 }}>
+                    <input
+                      type="checkbox"
+                      checked={shapeDrawReveal}
+                      onChange={(e) => setShapeDrawReveal(e.target.checked)}
+                    />
+                    <span>
+                      {lang === 'en'
+                        ? 'Animate drawing progressively on screen'
+                        : lang === 'es'
+                          ? 'Animar dibujando poco a poco en pantalla'
+                          : 'Animar desenhando aos poucos na tela'}
+                    </span>
+                  </label>
+
+                  {shapeDrawReveal && (
+                    <div className="slider-row">
+                      <div className="slider-head">
+                        <span>
+                          {lang === 'en'
+                            ? 'Drawing speed'
+                            : lang === 'es'
+                              ? 'Velocidad del dibujo'
+                              : 'Velocidade do desenho'}
+                        </span>
+                        <span>{shapeDrawSpeed.toFixed(2)}×</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.25}
+                        max={4.0}
+                        step={0.05}
+                        value={shapeDrawSpeed}
+                        onChange={(e) => setShapeDrawSpeed(Number(e.target.value))}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {/* 10 Classic Vector Shape Cards */}
@@ -2285,20 +2665,26 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                     const effectiveFill = shapeFillTransparent
                       ? 'transparent'
                       : sh.id === 'arrow' || sh.id === 'curved-arrow' || sh.id === 'highlight-frame'
-                      ? 'transparent'
-                      : shapeFill;
+                        ? 'transparent'
+                        : shapeFill;
                     return (
                       <button
                         key={sh.id}
                         className="fx-card"
                         onClick={() => {
+                          const atTime = useEditorStore.getState().playhead;
                           const stylePatch: Partial<ShapeStyleConfig> = {
                             ...sh.defaultConfig,
                             strokeColor: shapeStroke,
                             fillColor: shapeFillTransparent ? 'transparent' : effectiveFill,
                             strokeWidth: shapeWidth,
+                            drawReveal: sh.id !== 'blur-censor' ? shapeDrawReveal : false,
+                            drawSpeed: shapeDrawSpeed,
                           };
-                          addShapeClip(sh.id, stylePatch, useEditorStore.getState().playhead);
+                          addShapeClip(sh.id, stylePatch, atTime);
+                          if (shapeDrawReveal && sh.id !== 'blur-censor') {
+                            triggerContextualSfx('pen-write', atTime);
+                          }
                           toast(`${sh.name[lang]} · ${t('toast.clipAdded')}`, 'ok');
                         }}
                       >
@@ -2826,8 +3212,9 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                   </button>
                   <button
                     className="btn sm"
+                    disabled={selectedClip?.kind !== 'video' || Boolean(selectedClip?.audioDetached)}
                     onClick={() => {
-                      if (selectedClip?.kind !== 'video') {
+                      if (selectedClip?.kind !== 'video' || selectedClip.audioDetached) {
                         toast(tl('noAudioClip'), 'warn');
                         return;
                       }
@@ -2878,7 +3265,7 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                 </div>
               </div>
 
-              {/* Silence Detector & AI Cut */}
+              {/* Silence Detector & Cut (Audio-only / Video+Audio / Selected) */}
               <div className="prop-group">
                 <div className="prop-group-title">
                   <span>{t('utilities.silenceTitle')}</span>
@@ -2887,6 +3274,26 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                 <p style={{ margin: 0, fontSize: 11, color: 'var(--text-muted)' }}>
                   {t('utilities.silenceDesc')}
                 </p>
+
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                  {(
+                    [
+                      ['audio-only', lang === 'en' ? 'Audio Track Only' : lang === 'es' ? 'Solo Audio' : 'Somente Áudio'],
+                      ['video-audio', lang === 'en' ? 'Video + Audio' : lang === 'es' ? 'Video + Audio' : 'Vídeo + Áudio'],
+                      ['selected', lang === 'en' ? 'Selected Clip' : lang === 'es' ? 'Clip Seleccionado' : 'Selecionado'],
+                    ] as Array<[SilenceCutTarget, string]>
+                  ).map(([modeId, lbl]) => (
+                    <button
+                      key={modeId}
+                      type="button"
+                      style={pillStyle(silenceTarget === modeId)}
+                      onClick={() => setSilenceTarget(modeId)}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+
                 <div className="slider-row">
                   <div className="slider-head">
                     <span>{t('utilities.silenceThreshold')}</span>
@@ -2914,6 +3321,20 @@ export const AssetPanel: React.FC<AssetPanelProps> = ({ compact = false }) => {
                     onChange={(e) => setMinSilenceSec(Number(e.target.value))}
                   />
                 </div>
+                <label className="vfx-layer-toggle" style={{ fontSize: 11 }}>
+                  <input
+                    type="checkbox"
+                    checked={silenceCloseGaps}
+                    onChange={(e) => setSilenceCloseGaps(e.target.checked)}
+                  />
+                  <span>
+                    {lang === 'en'
+                      ? 'Close silent gaps (ripple)'
+                      : lang === 'es'
+                        ? 'Cerrar espacios vacíos (ripple)'
+                        : 'Fechar espaços vazios (Ripple)'}
+                  </span>
+                </label>
                 <button
                   className="btn sm ai-glow block"
                   disabled={analyzingSilence}

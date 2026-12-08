@@ -5,6 +5,17 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.13.0]
+
+- **Narração ao vivo com visualização do vídeo + barra estratégica:** painel flutuante não-bloqueante para configurar microfone/interface USB e barra suspensa destacada ao gravar com **Pausar / Retomar** (sincronizado com a prévia), **Parar**, medidor VU ao vivo e descarte rápido.
+- **Filtros e Efeitos (VFX) fiéis em todos os sistemas:** novo motor de color grading por pixel independente do `ctx.filter` garantindo fidelidade total nos 24 filtros (Noir P&B, Sépia, Teal & Orange, Cyberpunk, Bleach Bypass, Matte etc.) e VFX (aberração cromática real, neon bloom, halftone, VHS e efeitos premium) no Linux, Windows, macOS e Android.
+- **Texto escrito à mão (Giz, Pincel, Caneta, Marca-Texto) + 20 novos Textos Animados Temáticos:** animação progressiva estilo aula educativa com ferramenta animada acompanhando a escrita e controle de velocidade, além de modelos prontos para Jornalístico, Esportivo, Festas, Aberturas, Educativo e Redes Sociais.
+- **18 Frames & Molduras de Vídeo:** molduras prontas e editáveis para Redes Sociais (Reels/TikTok/Shorts, Feed, YouTube/Podcast, Live), Jornalístico (Plantão com ticker, Telejornal), Esportivo (Placar, Streamer/Gamer), Festas (Balada Neon, Casamento Dourado, Aniversário), Educativo (Quadro Negro, Quadro Branco, Corporativo) e Cinema (2.39:1, Visor REC 4K, Polaroid, PiP).
+- **12 Botões Animados (Like, Dislike, Inscreva-se, Sininho & Combo Creator) + Cores + Captura de Atalhos + Desenho Progressivo nas Formas + Áudio Contextual:** botões com cores e paletas personalizáveis, captura ao vivo de teclas pelo teclado, opção de animar formas desenhando aos poucos na tela com controle de velocidade e 7 novos efeitos sonoros contextuais inseridos automaticamente em sincronia.
+- **Sincronizar Áudio, Separar Áudio e Marcadores:** alinhamento A/V por correlação normalizada de espectro (inclusive em clipes curtos e áudio separado do mesmo vídeo), remoção da onda/espectro do clipe de vídeo ao separar o áudio e faixa dedicada para rótulos de marcadores acima das trilhas.
+- **Auto-Ducking e Normalizar Volume (-14 LUFS) ativos no preview e na exportação FFmpeg.**
+- **Estúdio de IA aprimorado + Corte de Silêncio separado na trilha de áudio:** novo painel dedicado para remover silêncios somente na trilha de Áudio/Narração (mantendo o vídeo intacto) ou em Vídeo + Áudio preservando vídeos sem som/separados, comandos de sincronização/separação de áudio e rastreamento de objetos com extração nativa FFmpeg e detecção honesta de objetos ausentes.
+
 ## [1.12.0]
 
 - Prévia sem tela preta quando o decodificador atrasa; prévia encaixada e janela destacada ao mesmo tempo, com decodificadores separados por janela; cópia de edição automática para vídeos acima de 1080p ou 30 fps.

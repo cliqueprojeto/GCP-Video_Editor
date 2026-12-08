@@ -144,6 +144,51 @@ export function eventToCombo(e: KeyboardEvent): string {
   return parts.join('+');
 }
 
+/**
+ * Converts a live KeyboardEvent into a human-friendly keycap combo string
+ * suitable for the on-screen Keycap Builder (e.g. "Ctrl+Shift+S", "Espaço", "Alt+Tab", "↑").
+ */
+export function formatKeycapFromEvent(e: KeyboardEvent, lang: 'pt' | 'en' | 'es' = 'pt'): string {
+  if (MODIFIER_KEYS.has(e.key)) return '';
+  const parts: string[] = [];
+  if (e.ctrlKey) parts.push('Ctrl');
+  if (e.metaKey) parts.push(isMacPlatform() ? '⌘' : 'Win');
+  if (e.altKey) parts.push('Alt');
+  if (e.shiftKey) parts.push('Shift');
+
+  let keyLabel = '';
+  const raw = e.key;
+  if (raw === ' ' || raw === 'Spacebar') {
+    keyLabel = lang === 'en' ? 'Space' : lang === 'es' ? 'Espacio' : 'Espaço';
+  } else if (raw === 'Escape' || raw === 'Esc') {
+    keyLabel = 'Esc';
+  } else if (raw === 'Enter') {
+    keyLabel = 'Enter';
+  } else if (raw === 'Tab') {
+    keyLabel = 'Tab';
+  } else if (raw === 'Backspace') {
+    keyLabel = 'Backspace';
+  } else if (raw === 'Delete' || raw === 'Del') {
+    keyLabel = 'Del';
+  } else if (raw === 'ArrowUp' || raw === 'Up') {
+    keyLabel = '↑';
+  } else if (raw === 'ArrowDown' || raw === 'Down') {
+    keyLabel = '↓';
+  } else if (raw === 'ArrowLeft' || raw === 'Left') {
+    keyLabel = '←';
+  } else if (raw === 'ArrowRight' || raw === 'Right') {
+    keyLabel = '→';
+  } else if (raw.length === 1) {
+    keyLabel = raw.toUpperCase();
+  } else {
+    keyLabel = raw;
+  }
+
+  if (!keyLabel) return '';
+  parts.push(keyLabel);
+  return parts.join('+');
+}
+
 function isMacPlatform(): boolean {
   if (typeof navigator === 'undefined') return false;
   return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);

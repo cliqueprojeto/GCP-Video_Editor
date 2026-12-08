@@ -9,7 +9,14 @@ import { indexClipIntervals } from './clipIntervals';
 import { useEffect, useRef } from 'react';
 import type { DrawingStroke, MediaAsset, ProjectData, TimelineClip } from '../types/editor';
 import { renderFrame, type MediaSource } from './compositor';
-import { audioEngine } from './audioEngine';
+import { audioEngine, computeClipGainEnvelope } from './audioEngine';
+import {
+  computeAutoDuckingMultiplier,
+  estimateClipNormalizeGain,
+  getCachedDynamicsEnvelope,
+  getDynamicsEnvelopeMap,
+  prefetchDynamicsEnvelope,
+} from './audioDynamics';
 import { useEditorStore } from '../store/editorStore';
 import {
   previewScale,
@@ -628,8 +635,17 @@ ${target.toFixed(6)}`;
         const track = tracks.get(clip.trackId);
         const visual = (clip.kind === 'video' || clip.kind === 'image') && !track?.hidden && o.renderEnabled;
         const audible = Boolean(
-          asset.hasAudio && o.withAudio && track && !track.muted && (!soloActive || track.solo) && !clip.audio.muted,
+          asset.hasAudio &&
+          o.withAudio &&
+          track &&
+          !track.muted &&
+          (!soloActive || track.solo) &&
+          !clip.audio.muted &&
+          !clip.audioDetached,
         );
+        if (audible && (clip.audio.normalizeLufs || clip.audio.autoDucking || clip.kind === 'voiceover')) {
+          prefetchDynamicsEnvelope(asset);
+        }
         if (!visual && !audible) continue;
         const isActive = t >= clip.start && t < clip.start + clip.duration;
         // Native engine: the picture comes from the frame server; a reader exists only for sound.
@@ -868,10 +884,27 @@ ${target.toFixed(6)}`;
         if (Math.abs(el.playbackRate - rate) > 0.01) el.playbackRate = rate;
 
         const forceMuted = mutedFallbackRef.current.has(clipId);
+        const clipAsset = clip.assetId ? assets.get(clip.assetId) : undefined;
+        const localClipTime = Math.max(0, t - clip.start);
+        const envMult = computeClipGainEnvelope(clip, localClipTime);
+        const duckMult = audible
+          ? computeAutoDuckingMultiplier(proj, clip, t, getDynamicsEnvelopeMap())
+          : 1;
+        const lufsGain = audible
+          ? estimateClipNormalizeGain(clip, clipAsset, getCachedDynamicsEnvelope(clip.assetId))
+          : 1;
+        if (audible && clip.audio.autoDucking) {
+          // Ensure voice trigger clips also prefetch their envelopes for precise ducking
+          for (const other of proj.clips) {
+            if (other.id !== clip.id && other.assetId && !other.audio.muted && !other.audio.autoDucking) {
+              prefetchDynamicsEnvelope(assets.get(other.assetId));
+            }
+          }
+        }
         el.muted = !audible || forceMuted;
-        el.volume = audible ? Math.max(0, Math.min(1, (clip.audio.volume ?? 1) * trackVol)) : 0;
         const audio = audioSettings.get(el);
-        if ((isPlaying || mobile) && audible && !forceMuted &&
+        const wantsWebAudio = (isPlaying || mobile) && audible && !forceMuted;
+        if (wantsWebAudio &&
             (!audio || audio.clipId !== clip.id || audio.dsp !== clip.audio || audio.volume !== trackVol)) {
           try {
             audioEngine.attachMediaElement(clip.id, el, clip.audio, trackVol);
@@ -879,6 +912,14 @@ ${target.toFixed(6)}`;
           } catch {
             /* native volume fallback */
           }
+        }
+        if (wantsWebAudio && audioEngine.hasClip(clip.id)) {
+          audioEngine.updateClipDsp(clip.id, clip.audio, trackVol, false, envMult, duckMult, lufsGain);
+          el.volume = 1;
+        } else {
+          el.volume = audible
+            ? Math.max(0, Math.min(1, (clip.audio.volume ?? 1) * trackVol * envMult * duckMult * lufsGain))
+            : 0;
         }
 
         const shouldPlay = isPlaying && !clip.frozen && !clip.reversed && !atMediaEnd(el, clip, t, fps);

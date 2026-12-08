@@ -1020,7 +1020,7 @@ export const Timeline: React.FC = () => {
         {isMobile && <div className="timeline-touch-zoom">{zoomButtons}{waveformControls}</div>}
       </div>
 
-      <div className="timeline-body">
+      <div className={`timeline-body ${project.markers.length > 0 ? 'has-markers' : ''}`}>
         <div
           className="track-headers"
           ref={trackHeadersRef}
@@ -1039,8 +1039,16 @@ export const Timeline: React.FC = () => {
             title="Clique para selecionar todas as trilhas (Ctrl+A)"
             style={{ cursor: 'pointer' }}
           >
-            <span>{t('timeline.tracks')}</span>
-            <span>{project.tracks.length}</span>
+            <div className="ruler-corner-row">
+              <span>{t('timeline.tracks')}</span>
+              <span>{project.tracks.length}</span>
+            </div>
+            {project.markers.length > 0 && (
+              <div className="ruler-corner-markers">
+                <span><Bookmark size={10} /> {t('utilities.markersTitle').split(' ')[0]}</span>
+                <span>{project.markers.length}</span>
+              </div>
+            )}
           </div>
           <div className="track-header-list" ref={headerListRef}>
             {project.tracks.map((track) => {
@@ -1222,6 +1230,37 @@ export const Timeline: React.FC = () => {
               ))}
             </div>
 
+            {project.markers.length > 0 && (
+              <div className="marker-lane" aria-label={t('utilities.markersTitle')}>
+                {project.markers.map((marker) => (
+                  <button
+                    key={marker.id}
+                    type="button"
+                    className="marker-lane-chip"
+                    style={{ left: marker.time * zoom, background: marker.color }}
+                    title={`${marker.label} (${formatRulerLabel(marker.time, fps, 0)})`}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPlayhead(marker.time);
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      setEditingMarker({ id: marker.id, x: e.clientX, y: e.clientY });
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setMenu(null);
+                      setTimelineMenu({ kind: 'marker', markerId: marker.id, x: e.clientX, y: e.clientY });
+                    }}
+                  >
+                    {marker.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {gridLayers.length > 0 && (
               <div
                 className="timeline-grid"
@@ -1260,7 +1299,7 @@ export const Timeline: React.FC = () => {
                     const width = Math.max(24, clip.duration * zoom);
                     if (left > visibleRight || left + width < visibleLeft) return null;
                     const asset = clip.assetId ? assetsById.get(clip.assetId) : undefined;
-                    const wave = asset?.waveform;
+                    const wave = clip.audioDetached ? undefined : asset?.waveform;
                     const hasTransIn = clip.transitionIn.type !== 'none';
                     const hasTransOut = clip.transitionOut.type !== 'none';
                     const transInW = hasTransIn
@@ -1500,9 +1539,7 @@ export const Timeline: React.FC = () => {
 
             {project.markers.map((marker) => (
               <div key={marker.id} className="timeline-marker-guide" aria-hidden="true"
-                style={{ left: marker.time * zoom, borderColor: marker.color }}>
-                <span className="timeline-marker-name" style={{ background: marker.color }}>{marker.label}</span>
-              </div>
+                style={{ left: marker.time * zoom, borderColor: marker.color }} />
             ))}
 
             {snapGuide !== null && (

@@ -145,6 +145,20 @@ export type AiTimelineAction =
       bgColor?: string;
     }
   | {
+      type: 'cut_silences';
+      target?: 'audio-only' | 'video-audio' | 'selected';
+      thresholdDb?: number;
+      minSilenceSec?: number;
+      closeGaps?: boolean;
+    }
+  | {
+      type: 'sync_audio';
+    }
+  | {
+      type: 'detach_audio';
+      clipId?: string;
+    }
+  | {
       type: 'set_metadata';
       title?: string;
       description?: string;
@@ -189,6 +203,9 @@ const VALID_SHAPES = new Set<ShapeKind>([
   'highlight-frame',
   'blur-censor',
   'progress-bar',
+  'button-click',
+  'keycap-combo',
+  'video-frame',
 ]);
 
 const VALID_TRANSITIONS = new Set<TransitionType>(TRANSITION_PRESETS.map((t) => t.id));
@@ -234,6 +251,10 @@ const VALID_TEXT_ANIMS = new Set<TextAnimationType>([
   'slide-right',
   'bounce',
   'typewriter',
+  'chalk-write',
+  'brush-write',
+  'handwrite',
+  'marker-write',
   'glitch',
   'zoom',
   'spin',
@@ -532,6 +553,32 @@ function sanitizeAction(raw: unknown): AiTimelineAction | null {
         time: Math.max(0, toFiniteNumber(obj.time, 0)),
         label,
         color: typeof obj.color === 'string' ? obj.color : '#22d3ee',
+      };
+    }
+
+    case 'cut_silences': {
+      const rawTarget = String(obj.target ?? 'audio-only');
+      const target: 'audio-only' | 'video-audio' | 'selected' =
+        rawTarget === 'video-audio' || rawTarget === 'selected' ? rawTarget : 'audio-only';
+      return {
+        type: 'cut_silences',
+        target,
+        thresholdDb:
+          typeof obj.thresholdDb === 'number' ? clamp(obj.thresholdDb, -55, -15) : -36,
+        minSilenceSec:
+          typeof obj.minSilenceSec === 'number' ? clamp(obj.minSilenceSec, 0.2, 3) : 0.45,
+        closeGaps: typeof obj.closeGaps === 'boolean' ? obj.closeGaps : true,
+      };
+    }
+
+    case 'sync_audio': {
+      return { type: 'sync_audio' };
+    }
+
+    case 'detach_audio': {
+      return {
+        type: 'detach_audio',
+        clipId: typeof obj.clipId === 'string' ? obj.clipId : undefined,
       };
     }
 
@@ -1099,6 +1146,74 @@ export function generateLocalSmartActions(
   // Free-prompt intelligent keyword matcher
   const actions: AiTimelineAction[] = [];
 
+  if (/(sil[eê]nc|pausa|mudo|silence|quiet|mute\s*gap)/i.test(lower)) {
+    const wantsVideo = /(v[ií]deo|clipes?\s*de\s*v[ií]deo|video\s*\+\s*[áa]udio)/i.test(lower) && !/(somente|s[oó]|apenas)\s*(o\s*)?[áa]udio/i.test(lower);
+    const target: 'audio-only' | 'video-audio' = wantsVideo ? 'video-audio' : 'audio-only';
+    actions.push({
+      type: 'cut_silences',
+      target,
+      thresholdDb: -36,
+      minSilenceSec: 0.45,
+      closeGaps: true,
+    });
+    return {
+      summary:
+        lang === 'en'
+          ? target === 'audio-only'
+            ? 'Silence cutter prepared for the Audio / Voiceover track separately (video stays untouched).'
+            : 'Silence cutter prepared for Video + Audio clips (detached/silent videos are preserved).'
+          : target === 'audio-only'
+            ? 'Corte de silêncios preparado somente na trilha de Áudio / Narração (mantendo o vídeo intacto).'
+            : 'Corte de silêncios preparado para Vídeo + Áudio (vídeos com áudio separado são preservados).',
+      actions,
+      usedLocalFallback: true,
+    };
+  }
+
+  if (/(sincroniz|alinhar\s*[áa]udio|sync\s*audio|align\s*audio)/i.test(lower)) {
+    actions.push({ type: 'sync_audio' });
+    return {
+      summary:
+        lang === 'en'
+          ? 'Automatic audio waveform synchronization ready to align your audio and video tracks.'
+          : 'Sincronização automática de áudio por correlação de espectro pronta para alinhar áudio e vídeo.',
+      actions,
+      usedLocalFallback: true,
+    };
+  }
+
+  if (/(separar\s*[áa]udio|extrair\s*[áa]udio|detach\s*audio)/i.test(lower)) {
+    actions.push({ type: 'detach_audio' });
+    return {
+      summary:
+        lang === 'en'
+          ? 'Will detach audio from video to a separate audio track and clear the video clip waveform.'
+          : 'Separar o áudio do vídeo para a trilha de áudio, removendo o espectro do clipe de vídeo.',
+      actions,
+      usedLocalFallback: true,
+    };
+  }
+
+  if (/(duck|abaixar\s*m[uú]sica|normaliz|lufs)/i.test(lower)) {
+    const duck = /(duck|abaixar\s*m[uú]sica)/i.test(lower);
+    const norm = /(normaliz|lufs)/i.test(lower);
+    actions.push({
+      type: 'apply_audio_dsp',
+      audio: {
+        ...(duck ? { autoDucking: true } : {}),
+        ...(norm ? { normalizeLufs: true } : {}),
+      },
+    });
+    return {
+      summary:
+        lang === 'en'
+          ? `Audio dynamics ready (${[duck && 'Auto-Ducking', norm && 'Normalize -14 LUFS'].filter(Boolean).join(' + ')}).`
+          : `Dinâmica de áudio pronta (${[duck && 'Auto-Ducking', norm && 'Normalizar -14 LUFS'].filter(Boolean).join(' + ')}).`,
+      actions,
+      usedLocalFallback: true,
+    };
+  }
+
   if (/(legenda|subtit|caption|karaoke)/i.test(lower)) {
     return generateLocalSmartActions(project, prompt, 'auto-subtitles', lang);
   }
@@ -1301,13 +1416,16 @@ Supported action types inside "actions":
 9. { "type": "apply_filter", "clipId": "<optional>", "color": { "exposure": 5, "contrast": 14, "saturation": 10, "temperature": 8, "vignette": 20 } }
 10. { "type": "apply_vfx", "clipId": "<optional>", "vfxType": "${[...VALID_VFX].filter((v) => v !== 'none').join('|')}", "intensity": 55, "speed": 1 }
 11. { "type": "apply_transition", "clipId": "<optional>", "edge": "in|out|both", "transitionType": "${[...VALID_TRANSITIONS].filter((v) => v !== 'none').join('|')}", "duration": 0.6 }
-12. { "type": "apply_audio_dsp", "clipId": "<optional>", "audio": { "noiseReduction": 45, "voiceIsolation": true, "highPassHz": 85, "compressor": true, "eqBands": [-2, -1, 1, 3, 2], "reverbPreset": "none|room|studio|hall|plate|cathedral", "reverbMix": 15, "normalizeLufs": true } }
+12. { "type": "apply_audio_dsp", "clipId": "<optional>", "audio": { "noiseReduction": 45, "voiceIsolation": true, "highPassHz": 85, "compressor": true, "eqBands": [-2, -1, 1, 3, 2], "reverbPreset": "none|room|studio|hall|plate|cathedral", "reverbMix": 15, "autoDucking": false, "normalizeLufs": true } }
 13. { "type": "add_marker", "time": 5, "label": "Highlight", "color": "#22d3ee" }
 14. { "type": "set_metadata", "title": "...", "description": "...", "chapters": [{"time":0,"timestamp":"00:00","label":"Intro"}], "hashtags": ["#video"] }
 15. { "type": "add_effect_layer", "vfxType": "explosion|fire|lightning|electric-sparks|hacker-terminal|confetti|... (any apply_vfx id)", "start": 2, "duration": 3, "intensity": 80 }  — an effect over everything (explosions, lightning, short circuit, hacker terminal, snowstorm, confetti…)
 16. { "type": "apply_motion", "clipId": "<optional, default = all text clips>", "in": "${[...VALID_MOTION.in].join('|')}", "loop": "${[...VALID_MOTION.loop].join('|')}", "path": "${[...VALID_MOTION.path].join('|')}", "out": "${[...VALID_MOTION.out].join('|')}" }
 17. { "type": "chroma_key", "clipId": "<optional>", "mode": "chroma|color|luma-dark|luma-light", "color": "#00ff00", "bgMode": "transparent|color|blur", "bgColor": "#0f172a" }  — removes a green screen or a selected background color (omit color to auto-detect)
-Text styles may also use "fontFamily": "${FONT_LIBRARY.map((f) => f.family).join('|')}" and "effect": "${[...VALID_TEXT_EFFECTS].filter((v) => v !== 'none').join('|')}" with "effectColor".
+18. { "type": "cut_silences", "target": "audio-only|video-audio|selected", "thresholdDb": -36, "minSilenceSec": 0.45, "closeGaps": true }  — detects and removes silent pauses (use "audio-only" to cut only the audio/voiceover track without touching video!)
+19. { "type": "sync_audio" }  — aligns audio and video tracks automatically by waveform correlation
+20. { "type": "detach_audio", "clipId": "<optional>" }  — detaches audio from video onto a separate audio track and clears the video waveform
+Text styles may also use "fontFamily": "${FONT_LIBRARY.map((f) => f.family).join('|')}", "animationIn": "pop|fade|typewriter|chalk-write|brush-write|handwrite|marker-write|karaoke|...", and "effect": "${[...VALID_TEXT_EFFECTS].filter((v) => v !== 'none').join('|')}" with "effectColor".
 
 Mode focus (${mode}): ${modeInstructions[mode]}
 Do NOT wrap with explanations outside JSON.`;
