@@ -1,6 +1,7 @@
 #[cfg(target_os = "linux")]
 mod linux_media;
 mod media;
+mod preview;
 mod system;
 
 use std::sync::Mutex;
@@ -63,6 +64,7 @@ pub fn run() {
         )))
         .manage(media::RenderState(Mutex::new(None)))
         .manage(media::DecoderState::default())
+        .manage(preview::PreviewFrames::default())
         .setup(|app| {
             if let Ok(dir) = app.path().app_local_data_dir() {
                 let _ = std::fs::create_dir_all(&dir);
@@ -137,6 +139,10 @@ pub fn run() {
             media::export_decoder_prepare,
             media::export_decoder_frame,
             media::export_decoder_close,
+            media::prepare_audio,
+            media::probe_keyframes,
+            preview::preview_frame,
+            preview::preview_release,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao construir o GCP-Video Editor")

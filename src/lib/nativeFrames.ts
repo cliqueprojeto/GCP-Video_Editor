@@ -1,0 +1,232 @@
+/**
+ * Client of the native preview frame server (`preview_frame` in src-tauri/src/preview.rs).
+ *
+ * Each video source of the timeline is decoded by its own FFmpeg in a native thread. This client
+ * asks for frame indices (media time × rate), turns the JPEG answers into ImageBitmaps off the main
+ * thread (createImageBitmap) and keeps a small window of decoded bitmaps around the needle.
+ *
+ * Paused / scrubbing: one request in flight per source and the newest position always wins.
+ * Playing: a few frames ahead stay in flight so the compositor never waits on IPC.
+ */
+
+export interface NativeSpec {
+  /** Decoder lane: clips that continue the same file share one, others get their own. */
+  lane: string;
+  path: string;
+  width: number;
+  height: number;
+  rate: number;
+}
+
+interface SourceState {
+  spec: NativeSpec;
+  frames: Map<number, ImageBitmap>;
+  inflight: Set<number>;
+  /** Newest index asked while the single scrub request was busy. */
+  pending?: number;
+  missAt: Map<number, number>;
+  errors: number;
+  failed: boolean;
+  lastWant: number;
+  usedAt: number;
+}
+
+export interface WantOptions {
+  playing: boolean;
+  /** Frames the native decoder keeps ready after `index`. */
+  ahead: number;
+}
+
+type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+
+let invokeFn: Invoke | null = null;
+async function getInvoke(): Promise<Invoke> {
+  if (!invokeFn) invokeFn = (await import('@tauri-apps/api/core')).invoke as Invoke;
+  return invokeFn;
+}
+
+export function specKey(spec: NativeSpec): string {
+  return `${spec.lane}\u001f${spec.path}\u001f${spec.width}x${spec.height}@${spec.rate}`;
+}
+
+/** Frame index shown at `mediaTime` (seconds of the source file). */
+export function frameIndex(mediaTime: number, rate: number): number {
+  return Math.max(0, Math.floor(mediaTime * rate + 1e-3));
+}
+
+export class NativeFrameClient {
+  private sources = new Map<string, SourceState>();
+  private failedPaths = new Set<string>();
+  private lastRelease = 0;
+  presented = 0;
+
+  constructor(private readonly onFrame: () => void) {}
+
+  hasFailed(path: string): boolean {
+    return this.failedPaths.has(path);
+  }
+
+  private state(spec: NativeSpec): SourceState {
+    const key = specKey(spec);
+    let s = this.sources.get(key);
+    if (!s) {
+      s = {
+        spec, frames: new Map(), inflight: new Set(), missAt: new Map(),
+        errors: 0, failed: false, lastWant: -1, usedAt: performance.now(),
+      };
+      this.sources.set(key, s);
+    }
+    return s;
+  }
+
+  /** Bitmap of exactly `index`, when already decoded. */
+  get(spec: NativeSpec, index: number): ImageBitmap | undefined {
+    return this.sources.get(specKey(spec))?.frames.get(index);
+  }
+
+  /** Closest decoded bitmap at or before `index` (`before`) or on either side, within `range`. */
+  nearest(spec: NativeSpec, index: number, range: number, before = false): ImageBitmap | undefined {
+    const s = this.sources.get(specKey(spec));
+    if (!s) return undefined;
+    let best: ImageBitmap | undefined;
+    let bestDistance = Infinity;
+    for (const [i, bitmap] of s.frames) {
+      const d = before ? index - i : Math.abs(index - i);
+      if (d >= 0 && d <= range && d < bestDistance) {
+        best = bitmap;
+        bestDistance = d;
+      }
+    }
+    return best;
+  }
+
+  /** Requests `index` (and, while playing, the next frames) for display. */
+  want(spec: NativeSpec, index: number, opts: WantOptions): void {
+    const s = this.state(spec);
+    if (s.failed) return;
+    s.usedAt = performance.now();
+    s.lastWant = index;
+    this.evict(s, index, opts.playing);
+    if (opts.playing) {
+      const window = Math.max(3, Math.min(8, Math.round(spec.rate / 8)));
+      // Requests left behind by a jump of the needle must not hold the slots of the new position.
+      let busy = 0;
+      for (const i of s.inflight) if (i >= index && i <= index + window) busy++;
+      for (let i = index; i <= index + window; i++) {
+        if (s.frames.has(i) || s.inflight.has(i) || this.recentlyMissed(s, i)) continue;
+        if (i !== index && busy >= window) break;
+        busy++;
+        this.fetch(s, i, opts.ahead, 2500);
+      }
+      return;
+    }
+    if (s.frames.has(index)) {
+      // Keep the native decoder positioned for the next arrow step or for play.
+      if (!s.inflight.size && !s.frames.has(index + 1) && !this.recentlyMissed(s, index + 1)) {
+        this.fetch(s, index + 1, opts.ahead, 2500);
+      }
+      return;
+    }
+    if (s.inflight.has(index)) return;
+    if (s.inflight.size) {
+      s.pending = index;
+      return;
+    }
+    if (!this.recentlyMissed(s, index)) this.fetch(s, index, opts.ahead, 6000);
+  }
+
+  private recentlyMissed(s: SourceState, index: number): boolean {
+    const at = s.missAt.get(index);
+    return at !== undefined && performance.now() - at < 250;
+  }
+
+  private fetch(s: SourceState, index: number, ahead: number, waitMs: number): void {
+    s.inflight.add(index);
+    const { spec } = s;
+    void getInvoke()
+      .then((invoke) => invoke<ArrayBuffer>('preview_frame', {
+        lane: spec.lane,
+        path: spec.path,
+        maxWidth: spec.width,
+        maxHeight: spec.height,
+        rate: spec.rate,
+        index,
+        ahead,
+        waitMs,
+      }))
+      .then(async (bytes) => {
+        s.errors = 0;
+        if (!bytes || bytes.byteLength < 128) {
+          s.missAt.set(index, performance.now());
+          return;
+        }
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+        if (this.sources.get(specKey(spec)) !== s) {
+          bitmap.close();
+          return;
+        }
+        s.frames.get(index)?.close();
+        s.frames.set(index, bitmap);
+        s.missAt.delete(index);
+        this.onFrame();
+      })
+      .catch(() => {
+        s.errors += 1;
+        s.missAt.set(index, performance.now());
+        if (s.errors >= 2) {
+          s.failed = true;
+          this.failedPaths.add(spec.path);
+          this.onFrame();
+        }
+      })
+      .finally(() => {
+        s.inflight.delete(index);
+        const pending = s.pending;
+        if (pending !== undefined && !s.inflight.size) {
+          s.pending = undefined;
+          if (!s.frames.has(pending) && !s.failed) this.fetch(s, pending, ahead, 6000);
+        }
+      });
+  }
+
+  /** Keeps a window of bitmaps around the needle; the native cache holds the rest as JPEG. */
+  private evict(s: SourceState, index: number, playing: boolean): void {
+    const behind = playing ? 2 : 24;
+    const ahead = playing ? 16 : 24;
+    const max = playing ? 20 : 32;
+    for (const [i, bitmap] of s.frames) {
+      if (i < index - behind || i > index + ahead) {
+        bitmap.close();
+        s.frames.delete(i);
+      }
+    }
+    if (s.frames.size > max) {
+      const order = [...s.frames.keys()].sort((a, b) => Math.abs(b - index) - Math.abs(a - index));
+      for (const i of order.slice(0, s.frames.size - max)) {
+        s.frames.get(i)?.close();
+        s.frames.delete(i);
+      }
+    }
+  }
+
+  /** Drops sources no longer near the needle and tells the native side which lanes to keep. */
+  retain(keepKeys: Set<string>, now: number): void {
+    for (const [key, s] of this.sources) {
+      if (keepKeys.has(key) || now - s.usedAt < 8000 || s.inflight.size) continue;
+      for (const bitmap of s.frames.values()) bitmap.close();
+      this.sources.delete(key);
+    }
+    if (now - this.lastRelease < 5000) return;
+    this.lastRelease = now;
+    const lanes = [...new Set([...this.sources.values()].map((s) => s.spec.lane))];
+    void getInvoke().then((invoke) => invoke('preview_release', { keep: lanes })).catch(() => {});
+  }
+
+  dispose(): void {
+    for (const s of this.sources.values()) {
+      for (const bitmap of s.frames.values()) bitmap.close();
+    }
+    this.sources.clear();
+    void getInvoke().then((invoke) => invoke('preview_release', { keep: [] })).catch(() => {});
+  }
+}

@@ -20,6 +20,8 @@ import {
 import { setChromaKeyQuality } from './chromaKey';
 import { isAndroid, isTauri } from './platform';
 import { FRAME_SEEK_EPSILON } from './frameGrid';
+import { diskPathToUrl } from './mediaResolver';
+import { NativeFrameClient, frameIndex, specKey, type NativeSpec } from './nativeFrames';
 
 type MediaEl = HTMLVideoElement | HTMLImageElement | HTMLAudioElement;
 
@@ -40,6 +42,10 @@ export interface PlaybackEngineOptions {
   activeStrokeRef?: React.RefObject<DrawingStroke | null>;
   /** Report media that cannot be decoded (editor window converts it automatically). */
   onUndecodable?: (assetId: string) => void;
+  /** Asks for the audio-only copy of a video (native engine plays sound from it). */
+  onNeedAudio?: (assetId: string) => void;
+  /** A native source is read from its original file: the editor may build an editing copy. */
+  onNeedOptimize?: (assetId: string) => void;
   maxCanvasEdge?: number;
 }
 
@@ -365,6 +371,80 @@ ${target.toFixed(6)}`;
     let continuations = new Map<string, string>();
     let clipsById = new Map<string, TimelineClip>();
 
+    // ---- native frame engine (desktop + FFmpeg): video pictures come from native decoder threads
+    const native = new NativeFrameClient(() => {
+      dirtyRef.current = true;
+    });
+    /** Decoder lane of each clip: a split keeps the lane (and the running decoder) of its origin. */
+    let lanes = new Map<string, string>();
+    /** Native video clips active at the last sync, with the spec of their source. */
+    let nativeNow = new Map<string, NativeSpec>();
+    let nativeKeys = new Set<string>();
+    let lastRetainAt = 0;
+    const audioUrls = new Map<string, string | null>();
+    const audioRequested = new Set<string>();
+    const optimizeRequested = new Set<string>();
+    let gateClipId: string | undefined;
+    const soundBias = new WeakMap<HTMLMediaElement, { since: number; samples: number[]; value?: number }>();
+    /** A paused sound reader still has to reach the needle: keep the loop running. */
+    let syncAgain = false;
+    /** Audio copies whose playback stalled in this WebView: the clip sounds from its video file. */
+    const brokenCopies = new Set<string>();
+    let playStartedAt = 0;
+    let gateStartedAt = 0;
+    let masterClipId: string | undefined;
+    let masterTime = -1;
+    let masterProgressAt = 0;
+    const debug = { mode: 'webview' as 'native' | 'webview', presented: 0, waiting: 0, native };
+    (window as unknown as { __gcpPreview?: typeof debug }).__gcpPreview = debug;
+
+    const nativeEnabled = () => {
+      if (mobile || !isTauri()) return false;
+      const state = useEditorStore.getState();
+      return state.hardwareDetected.ffmpegAvailable && state.settings.hardware.previewEngine !== 'webview';
+    };
+
+    /** Native source of a visible video clip, or undefined when the WebView path is used. */
+    const nativeSpecFor = (clip: TimelineClip, asset: MediaAsset | undefined): NativeSpec | undefined => {
+      if (!asset || asset.kind !== 'video' || clip.kind !== 'video' || asset.missing) return undefined;
+      const path = asset.proxyPath || asset.localPath;
+      if (!path || native.hasFailed(path) || !nativeEnabled()) return undefined;
+      if (!asset.proxyPath && !optimizeRequested.has(asset.id)) {
+        optimizeRequested.add(asset.id);
+        optsRef.current.onNeedOptimize?.(asset.id);
+      }
+      const state = useEditorStore.getState();
+      const quality = state.settings.hardware.previewQuality;
+      // Decode at the size the preview really has on screen (in steps, so a small resize does not
+      // restart the decoders): smaller frames decode, travel and draw faster.
+      const { width, height } = viewportSize.current;
+      const screenEdge = Math.max(width, height) * Math.min(2, window.devicePixelRatio || 1);
+      const cap = quality === 'quarter' ? 480 : quality === 'half' ? 854 : 1920;
+      const edge = Math.min(cap, [480, 640, 854, 1280, 1920].find((step) => step >= screenEdge * 0.9) ?? 1920);
+      const rate = Math.max(1, Math.min(60, Math.round(state.project.fps || 30)));
+      return { lane: lanes.get(clip.id) ?? clip.id, path, width: edge, height: edge, rate };
+    };
+
+    /** URL of the audio-only copy (null while it is resolved or built). */
+    const audioSourceFor = (asset: MediaAsset): string | undefined => {
+      if (asset.audioPath && brokenCopies.has(asset.audioPath)) return undefined;
+      if (asset.audioPath) {
+        const known = audioUrls.get(asset.audioPath);
+        if (known !== undefined) return known ?? undefined;
+        audioUrls.set(asset.audioPath, null);
+        void diskPathToUrl(asset.audioPath).then((url) => {
+          audioUrls.set(asset.audioPath!, url);
+          dirtyRef.current = true;
+        });
+        return undefined;
+      }
+      if (!audioRequested.has(asset.id)) {
+        audioRequested.add(asset.id);
+        optsRef.current.onNeedAudio?.(asset.id);
+      }
+      return undefined;
+    };
+
     const lowSpecNow = () =>
       isLowSpecMachine({ ...useEditorStore.getState().hardwareDetected, isAndroid: isAndroid() });
 
@@ -448,13 +528,17 @@ ${target.toFixed(6)}`;
         .finally(() => { nativeBusy = false; });
     };
 
-    const ensureReader = (clipId: string, asset: MediaAsset) => {
+    const ensureReader = (clipId: string, asset: MediaAsset, soundOnly?: { src: string; keepSrc?: string }) => {
       const current = mediaRef.current.get(clipId);
-      if (current?.getAttribute('data-src') === asset.src) return;
+      const src = soundOnly?.src ?? asset.src;
+      const tag = soundOnly ? 'audio' : asset.kind === 'image' ? 'img' : asset.kind === 'video' ? 'video' : 'audio';
+      if (current?.getAttribute('data-src') === src && current.localName === tag) return;
+      // While playing, a reader already sounding the clip is not swapped for the audio copy.
+      if (current && current.localName === tag && soundOnly?.keepSrc &&
+          current.getAttribute('data-src') === soundOnly.keepSrc) return;
       if (current) discardReader(clipId, current);
-      const tag = asset.kind === 'image' ? 'img' : asset.kind === 'video' ? 'video' : 'audio';
       const parkedIndex = parkedRef.current.findIndex(
-        (item) => item.src === asset.src && item.element.localName === tag && !item.element.error,
+        (item) => item.src === src && item.element.localName === tag && !item.element.error,
       );
       if (parkedIndex >= 0) {
         const [parked] = parkedRef.current.splice(parkedIndex, 1);
@@ -496,9 +580,9 @@ ${target.toFixed(6)}`;
         }
         getHiddenMediaHost().appendChild(element);
       }
-      element.setAttribute('data-src', asset.src);
+      element.setAttribute('data-src', src);
       mediaRef.current.set(clipId, element);
-      element.src = asset.src;
+      element.src = src;
     };
 
     const discardReader = (clipId: string, element: MediaEl) => {
@@ -512,7 +596,8 @@ ${target.toFixed(6)}`;
       }
       const src = element.getAttribute('data-src');
       const reusable = element instanceof HTMLMediaElement && !element.error && src &&
-        [...assets.values()].some((asset) => asset.src === src && !asset.missing);
+        [...assets.values()].some((asset) => !asset.missing &&
+          (asset.src === src || (asset.audioPath !== undefined && audioUrls.get(asset.audioPath) === src)));
       if (reusable && element instanceof HTMLMediaElement) {
         if (!element.paused) element.pause();
         element.muted = true;
@@ -528,8 +613,14 @@ ${target.toFixed(6)}`;
 
     const syncMedia = (t: number, isPlaying: boolean, proj: ProjectData, now: number) => {
       const o = optsRef.current;
+      syncAgain = false;
       const active = new Map<string, { clip: TimelineClip; trackVol: number; audible: boolean }>();
       const upcoming: { clip: TimelineClip; asset: MediaAsset }[] = [];
+      const nativeActive = new Map<string, NativeSpec>();
+      const nativeAudible = new Set<string>();
+      const keys = new Set<string>();
+      const activeLanes = new Set<string>();
+      let prewarmed = 0;
       for (const clip of queryClips(t, t + (isPlaying ? 5 : 3))) {
         if (!clip.assetId) continue;
         const asset = assets.get(clip.assetId);
@@ -540,7 +631,40 @@ ${target.toFixed(6)}`;
           asset.hasAudio && o.withAudio && track && !track.muted && (!soloActive || track.solo) && !clip.audio.muted,
         );
         if (!visual && !audible) continue;
-        if (t >= clip.start && t < clip.start + clip.duration) {
+        const isActive = t >= clip.start && t < clip.start + clip.duration;
+        // Native engine: the picture comes from the frame server; a reader exists only for sound.
+        const spec = (visual || audible) && clip.kind === 'video' && nativeEnabled() ? nativeSpecFor(clip, asset) : undefined;
+        if (spec) {
+          const mediaIndex = frameIndex(mediaTimeFor(clip, isActive ? t : clip.start), spec.rate);
+          if (isActive) {
+            if (visual) {
+              nativeActive.set(clip.id, spec);
+              keys.add(specKey(spec));
+              activeLanes.add(spec.lane);
+              native.want(spec, mediaIndex, { playing: isPlaying, ahead: isPlaying ? spec.rate : 10 });
+            }
+            if (audible) nativeAudible.add(clip.id);
+            active.set(clip.id, { clip, trackVol: track?.volume ?? 1, audible });
+            continue;
+          }
+          if (clip.start <= t) continue;
+          if (visual && isPlaying && clip.start - t < 1.5 && prewarmed < 2 && !activeLanes.has(spec.lane)) {
+            // The next cut's decoder starts before the needle gets there: its first frame is shown
+            // at once and the following ones wait, already decoded, in the native cache.
+            prewarmed++;
+            keys.add(specKey(spec));
+            native.want(spec, mediaIndex, { playing: false, ahead: Math.round(spec.rate / 2) });
+          }
+          if (!audible || !(isPlaying || mobile)) continue;
+          const previous = continuations.get(clip.id);
+          const previousClip = previous ? clipsById.get(previous) : undefined;
+          if (previous && (mediaRef.current.has(previous) ||
+              previousClip && previousClip.start <= t && t < previousClip.start + previousClip.duration)) continue;
+          nativeAudible.add(clip.id);
+          upcoming.push({ clip, asset });
+          continue;
+        }
+        if (isActive) {
           active.set(clip.id, { clip, trackVol: track?.volume ?? 1, audible });
         } else if (clip.start > t && (isPlaying || mobile || visual && clip.kind === 'video')) {
           // A split of the playing file needs no second decoder: it inherits the running one.
@@ -561,13 +685,24 @@ ${target.toFixed(6)}`;
           if (!keep.has(clipId) && clipId !== upcoming[0]?.clip.id) discardReader(clipId, element);
         }
       }
-      for (const { clip } of active.values()) {
+      const soundFor = (asset: MediaAsset) => {
+        const copy = audioSourceFor(asset);
+        return { src: copy ?? asset.src, keepSrc: isPlaying && copy ? asset.src : undefined };
+      };
+      for (const { clip, audible } of active.values()) {
         const asset = clip.assetId ? assets.get(clip.assetId) : undefined;
-        if (asset) ensureReader(clip.id, asset);
+        if (!asset) continue;
+        if (nativeActive.has(clip.id) || nativeAudible.has(clip.id)) {
+          if (audible) ensureReader(clip.id, asset, soundFor(asset));
+          else keep.delete(clip.id);
+          continue;
+        }
+        ensureReader(clip.id, asset);
       }
       for (const { clip, asset } of upcoming.slice(0, isPlaying || mobile ? 2 : 1)) {
         keep.add(clip.id);
-        ensureReader(clip.id, asset);
+        if (nativeAudible.has(clip.id)) ensureReader(clip.id, asset, soundFor(asset));
+        else ensureReader(clip.id, asset);
         const reader = mediaRef.current.get(clip.id);
         const start = mediaTimeFor(clip, clip.start);
         if (reader instanceof HTMLMediaElement && reader.readyState >= 1 && !reader.seeking &&
@@ -617,8 +752,51 @@ ${target.toFixed(6)}`;
         const { clip, trackVol, audible } = entry;
         const target = seekTarget(el, clip, t, mobile);
         const fps = proj.fps || 30;
+        const nativeSound = nativeAudible.has(clipId) || nativeActive.has(clipId);
 
-        if (isPlaying) {
+        if (isPlaying && nativeSound) {
+          // Sound of a native clip follows the wall clock. Its reported time carries a constant
+          // bias (the WebView's audio buffer), measured right after each start or seek; only the
+          // drift beyond that bias realigns the reader, at most once per 1.5 s.
+          const lastSeek = lastSeekAtRef.current.get(clipId) ?? 0;
+          const since = Math.max(lastSeek, playRequestedAt.get(el) ?? 0);
+          let bias = soundBias.get(el);
+          if (!bias || bias.since !== since) {
+            bias = { since, samples: [] };
+            soundBias.set(el, bias);
+          }
+          const raw = el.currentTime - target;
+          if (!el.paused && !el.seeking && el.readyState >= 2 && bias.value === undefined &&
+              now - since > 450 && Math.abs(raw) < 3) {
+            bias.samples.push(raw);
+            if (bias.samples.length >= 6) {
+              const sorted = [...bias.samples].sort((x, y) => x - y);
+              bias.value = sorted[Math.floor(sorted.length / 2)];
+            }
+          }
+          const drift = bias.value === undefined ? (Math.abs(raw) > 3 ? raw : 0) : raw - bias.value;
+          if (!el.seeking && el.readyState >= 1 && now - lastSeek > 1500 && Math.abs(drift) > 0.2) {
+            try {
+              el.currentTime = target;
+              lastSeekAtRef.current.set(clipId, now);
+            } catch {
+              /* metadata not ready */
+            }
+          }
+        } else if (nativeSound) {
+          if (!el.paused) el.pause();
+          // Audio follows the needle once a drag settles; frames come from the native server.
+          const offTarget = Math.abs(el.currentTime - target) > 0.02;
+          if (offTarget) syncAgain = true;
+          if (offTarget && now - lastMoveAt > 150 && !el.seeking && el.readyState >= 1) {
+            try {
+              el.currentTime = target;
+              lastSeekAtRef.current.set(clipId, now);
+            } catch {
+              /* metadata not ready */
+            }
+          }
+        } else if (isPlaying) {
           // While playing, tolerate small drift (Android MediaCodec / GStreamer stutter on frequent seeks).
           const aligningPrimary = clip.id === lastVideo && alignPrimary;
           // At a cut reached by playing, the next decoder is already parked on its first frame:
@@ -755,7 +933,7 @@ ${target.toFixed(6)}`;
         }
 
         // Detect stalled / undecodable video tracks (no `error` event fired) and trigger compat transcoder.
-        if (el instanceof HTMLVideoElement) {
+        if (el instanceof HTMLVideoElement && !nativeSound) {
           const undecodableNow = el.readyState < 2 || el.videoWidth === 0 || (!mobile && el.seeking);
           const offTarget = !mobile && !isPlaying &&
             !landedOn(el, target, lastSeekTargetRef.current.get(clipId), fps);
@@ -778,6 +956,14 @@ ${target.toFixed(6)}`;
           }
         }
       }
+      nativeNow = nativeActive;
+      for (const key of keys) nativeKeys.add(key);
+      if (now - lastRetainAt > 1000) {
+        lastRetainAt = now;
+        native.retain(nativeKeys, now);
+        nativeKeys = new Set(keys);
+      }
+      debug.mode = nativeActive.size ? 'native' : active.size ? 'webview' : debug.mode;
       return { active, frameTime };
     };
 
@@ -790,6 +976,8 @@ ${target.toFixed(6)}`;
         const order = trackPriority.get(clip.trackId) ?? -1;
         const asset = clip.assetId ? assets.get(clip.assetId) : undefined;
         if (order < 0 || !asset?.src || asset.missing) continue;
+        // Native clips have no video reader: their clock is the sound or the wall clock.
+        if (nativeSpecFor(clip, asset)) continue;
         const reader = mediaRef.current.get(clip.id);
         const hasFrame = reader instanceof HTMLVideoElement && reader.readyState >= 2 && !reader.seeking;
         // Keep a running clock when a layer starts above it. A cold upper layer would stall
@@ -818,6 +1006,34 @@ ${target.toFixed(6)}`;
         : getPrimaryVideo(queryClips(t))?.id;
       for (const [clipId, entry] of active.entries()) {
         if (tracks.get(entry.clip.trackId)?.hidden) continue;
+        const spec = nativeNow.get(clipId);
+        if (spec) {
+          // Exact frame of the needle, decoded by the native server. While playing, a late frame is
+          // replaced by the newest one already decoded; while paused, the previous composition
+          // stays until the exact frame arrives (a drag shows the nearest decoded frame meanwhile).
+          const index = frameIndex(mediaTimeFor(entry.clip, t), spec.rate);
+          const exact = native.get(spec, index);
+          if (exact) {
+            out.set(clipId, exact);
+            debug.presented++;
+            continue;
+          }
+          const moved = now - lastMoveAt < 250;
+          const near = isPlaying && !moved
+            ? native.nearest(spec, index, Math.round(spec.rate * 0.75), true)
+            : moved ? native.nearest(spec, index, Math.round(spec.rate * 2)) : undefined;
+          if (near) {
+            out.set(clipId, near);
+            needsRetry = true;
+          } else if (isPlaying && now - gateStartedAt > 900) {
+            // A layer that cannot decode in time is left out instead of freezing the picture.
+            needsRetry = true;
+          } else {
+            debug.waiting++;
+            waitingForFrame = true;
+          }
+          continue;
+        }
         const el = mediaRef.current.get(clipId);
         if (!el) continue;
         if (el instanceof HTMLImageElement) {
@@ -1040,6 +1256,84 @@ ${target.toFixed(6)}`;
 
     let nextRenderAt = 0;
 
+    /**
+     * Clock of the native engine: the wall clock. A media element's `currentTime` is not what is
+     * heard (WebKitGTK reports the Web Audio buffer, about a second ahead), so it never drives the
+     * needle. At play start the needle waits for the sound to start, and at a cut to a source whose
+     * first frame is not decoded yet it waits for that frame (at most 0.9 s) instead of running
+     * ahead of the picture. Returns undefined when no native clip is on screen.
+     */
+    const nativeClockAdvance = (t: number, elapsed: number, now: number, restarted: boolean): number | undefined => {
+      if (!optsRef.current.renderEnabled || !nativeEnabled()) return undefined;
+      let top: TimelineClip | undefined;
+      let topSpec: NativeSpec | undefined;
+      let topOrder = -1;
+      let anyNative = false;
+      for (const clip of queryClips(t)) {
+        if (clip.kind !== 'video' || !clip.assetId) continue;
+        const spec = nativeSpecFor(clip, assets.get(clip.assetId));
+        if (!spec || tracks.get(clip.trackId)?.hidden) continue;
+        anyNative = true;
+        const order = trackPriority.get(clip.trackId) ?? -1;
+        if (order > topOrder) {
+          top = clip;
+          topSpec = spec;
+          topOrder = order;
+        }
+      }
+      if (!anyNative || !top || !topSpec) return undefined;
+      if (restarted) {
+        playStartedAt = now;
+        gateClipId = undefined;
+        masterClipId = undefined;
+        masterTime = -1;
+        masterProgressAt = 0;
+      }
+      if (top.id !== gateClipId) {
+        gateClipId = top.id;
+        gateStartedAt = now;
+      }
+      const index = frameIndex(mediaTimeFor(top, t), topSpec.rate);
+      const pictureReady = Boolean(native.get(topSpec, index) || native.nearest(topSpec, index, 2, true));
+      if (!pictureReady && now - gateStartedAt < 900) return t;
+
+      // Master sound: the clip on screen when it is audible, else any audible active clip.
+      const audibleReader = (clip: TimelineClip | undefined) => {
+        const el = clip ? mediaRef.current.get(clip.id) : undefined;
+        return el instanceof HTMLMediaElement && !el.muted && !el.error && !clip?.reversed && !clip?.frozen ? el : undefined;
+      };
+      let masterClip = masterClipId ? clipsById.get(masterClipId) : undefined;
+      if (!masterClip || t < masterClip.start || t >= masterClip.start + masterClip.duration || !audibleReader(masterClip)) {
+        masterClip = audibleReader(top) ? top : queryClips(t).find((clip) => audibleReader(clip));
+        if (masterClip?.id !== masterClipId) {
+          masterClipId = masterClip?.id;
+          masterTime = -1;
+          masterProgressAt = 0;
+        }
+      }
+      const next = t + elapsed;
+      const master = audibleReader(masterClip);
+      if (master && masterClip) {
+        if (Math.abs(master.currentTime - masterTime) > 1e-4) {
+          if (masterTime >= 0 && !master.paused && !master.seeking) masterProgressAt = now;
+          masterTime = master.currentTime;
+        }
+        // The sound output is still starting: the picture waits for it (at most 0.5 s).
+        if (masterProgressAt === 0 && now - playStartedAt < 500) return t;
+        // An audio copy that this WebView cannot play (the reader sits still while playing) is
+        // dropped: the clip sounds from its own file again.
+        const asset = masterClip.assetId ? assets.get(masterClip.assetId) : undefined;
+        const copyUrl = asset?.audioPath ? audioUrls.get(asset.audioPath) : undefined;
+        if (asset?.audioPath && copyUrl && master.getAttribute('data-src') === copyUrl && !master.paused &&
+            !master.seeking && now - Math.max(masterProgressAt, playStartedAt) > 1200 &&
+            now - (lastSeekAtRef.current.get(masterClip.id) ?? 0) > 1200) {
+          brokenCopies.add(asset.audioPath);
+          dirtyRef.current = true;
+        }
+      }
+      return Math.max(t, Math.min(next, top.start + top.duration + 1));
+    };
+
     const tick = (now: number) => {
       const o = optsRef.current;
       const st = useEditorStore.getState();
@@ -1055,11 +1349,22 @@ ${target.toFixed(6)}`;
         if (previousProject?.clips !== st.project.clips || previousProject.fps !== st.project.fps) {
           clipsById = new Map(st.project.clips.map((clip) => [clip.id, clip]));
           continuations = findContinuations(st.project.clips, st.project.fps || 30);
+          lanes = new Map();
+          for (const clip of st.project.clips) {
+            let root = clip.id;
+            for (let hops = 0, prev = continuations.get(root); prev && hops < 10000; hops++, prev = continuations.get(root)) {
+              root = prev;
+            }
+            lanes.set(clip.id, root);
+          }
           projectEnd = st.project.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0);
         }
         if (previousProject?.assets !== st.project.assets) {
           assets = new Map(st.project.assets.map((asset) => [asset.id, asset]));
-          const liveSources = new Set(st.project.assets.map((asset) => asset.src));
+          const liveSources = new Set(st.project.assets.flatMap((asset) => {
+            const copy = asset.audioPath ? audioUrls.get(asset.audioPath) : undefined;
+            return copy ? [asset.src, copy] : [asset.src];
+          }));
           const stale = parkedRef.current.filter((item) => !liveSources.has(item.src));
           if (stale.length) {
             parkedRef.current = parkedRef.current.filter((item) => liveSources.has(item.src));
@@ -1107,7 +1412,12 @@ ${target.toFixed(6)}`;
           }
 
           let next = t + elapsed;
-          if (primary) {
+          const nativeClock = nativeClockAdvance(t, elapsed, now, playbackChanged || changed);
+          if (nativeClock !== undefined) {
+            clockHasVideo = true;
+            next = nativeClock;
+            lastVideo = undefined;
+          } else if (primary) {
             clockHasVideo = true;
             next = t;
             const video = reader;
@@ -1221,7 +1531,9 @@ ${target.toFixed(6)}`;
         const { active, frameTime } = syncMedia(t, isPlaying, st.project, now);
         recordPreviewPerformance('media-sync', syncStarted, active.size);
         if (!isPlaying || !clockHasVideo || playbackChanged || changed || t !== st.playhead || dirtyRef.current) {
-          dirtyRef.current = draw(frameTime, active, isPlaying, now) || frameTime !== t;
+          dirtyRef.current = draw(frameTime, active, isPlaying, now) || frameTime !== t || syncAgain;
+        } else if (syncAgain) {
+          dirtyRef.current = true;
         }
         if (o.isClockMaster && t !== st.playhead) st.setPlayhead(t);
         lastAdvanceAt = now;
@@ -1236,6 +1548,7 @@ ${target.toFixed(6)}`;
     return () => {
       disposed = true;
       cancelAnimationFrame(raf);
+      native.dispose();
     };
   }, []);
 
