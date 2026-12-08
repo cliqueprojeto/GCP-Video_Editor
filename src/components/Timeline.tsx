@@ -456,31 +456,7 @@ export const Timeline: React.FC = () => {
     if (snapped !== useEditorStore.getState().playhead) setPlayhead(snapped);
   };
 
-  const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || !e.isPrimary) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const editor = useEditorStore.getState();
-    scrubOrigin.current = scrollRef.current?.getBoundingClientRect().left ?? null;
-    resumeAfterScrub.current = editor.playing;
-    if (editor.playing) editor.setPlaying(false);
-    scrubAnchor.current = null;
-    scrubFine.current = e.shiftKey;
-    setScrubbing(true);
-    // Shift-click on the needle head starts a precision drag from the current position.
-    if (!e.shiftKey) scrubFromClientX(e.clientX);
-    else scrubAnchor.current = { clientX: e.clientX, time: editor.playhead };
-  };
-
-  const handleRulerPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-    scrubX.current = event.clientX;
-    scrubFine.current = event.shiftKey;
-    if (scrubFrame.current !== null) return;
-    scrubFrame.current = requestAnimationFrame(() => {
-      scrubFrame.current = null;
-      scrubFromClientX(scrubX.current, scrubFine.current);
-    });
-  };
+  const cleanupScrubListenersRef = useRef<(() => void) | null>(null);
 
   const cancelScrubFrame = (resume = false) => {
     if (scrubFrame.current !== null) cancelAnimationFrame(scrubFrame.current);
@@ -495,23 +471,65 @@ export const Timeline: React.FC = () => {
     resumeAfterScrub.current = false;
   };
 
-  const handleRulerPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-    const fine = event.shiftKey;
-    if (scrubFrame.current !== null) cancelAnimationFrame(scrubFrame.current);
-    scrubFrame.current = null;
-    scrubFromClientX(event.clientX, fine);
-    cancelScrubFrame(true);
+  const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !e.isPrimary) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cleanupScrubListenersRef.current?.();
+    const editor = useEditorStore.getState();
+    scrubOrigin.current = scrollRef.current?.getBoundingClientRect().left ?? null;
+    resumeAfterScrub.current = editor.playing;
+    if (editor.playing) editor.setPlaying(false);
+    scrubAnchor.current = null;
+    scrubFine.current = e.shiftKey;
+    setScrubbing(true);
+    // Shift-click on the needle head starts a precision drag from the current position.
+    if (!e.shiftKey) scrubFromClientX(e.clientX);
+    else scrubAnchor.current = { clientX: e.clientX, time: editor.playhead };
+
+    const onMove = (event: PointerEvent) => {
+      scrubX.current = event.clientX;
+      scrubFine.current = event.shiftKey;
+      if (scrubFrame.current !== null) return;
+      scrubFrame.current = requestAnimationFrame(() => {
+        scrubFrame.current = null;
+        scrubFromClientX(scrubX.current, scrubFine.current);
+      });
+    };
+
+    const detach = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      cleanupScrubListenersRef.current = null;
+    };
+
+    const onUp = (event: PointerEvent) => {
+      detach();
+      if (scrubFrame.current !== null) cancelAnimationFrame(scrubFrame.current);
+      scrubFrame.current = null;
+      scrubFromClientX(event.clientX, event.shiftKey);
+      cancelScrubFrame(true);
+    };
+
+    const onCancel = () => {
+      detach();
+      cancelScrubFrame(true);
+    };
+
+    cleanupScrubListenersRef.current = detach;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
   };
 
-  useLayoutEffect(() => () => cancelScrubFrame(), []);
+  useLayoutEffect(() => () => {
+    cleanupScrubListenersRef.current?.();
+    cancelScrubFrame();
+  }, []);
 
   const scrubHandlers = {
     onPointerDown: handleRulerPointerDown,
-    onPointerMove: handleRulerPointerMove,
-    onPointerUp: handleRulerPointerUp,
-    onPointerCancel: () => cancelScrubFrame(true),
-    onLostPointerCapture: () => cancelScrubFrame(true),
   };
 
   const openClipMenu = (clip: TimelineClip, x: number, y: number) => {

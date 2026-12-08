@@ -122,7 +122,7 @@ export class NativeFrameClient {
     s.lastWant = index;
     this.evict(s, index, opts.playing);
     if (opts.playing) {
-      const window = Math.max(3, Math.min(8, Math.round(spec.rate / 8)));
+      const window = Math.max(4, Math.min(8, Math.round(spec.rate / 5)));
       // Requests left behind by a jump of the needle must not hold the slots of the new position.
       let busy = 0;
       for (const i of s.inflight) if (i >= index && i <= index + window) busy++;
@@ -130,14 +130,15 @@ export class NativeFrameClient {
         if (s.frames.has(i) || s.inflight.has(i) || this.recentlyMissed(s, i)) continue;
         if (i !== index && busy >= window) break;
         busy++;
-        this.fetch(s, i, opts.ahead, 2500);
+        // Pass `index` as anchor so parallel lookahead fetches never move the native worker past the needle.
+        this.fetch(s, i, opts.ahead, 2500, index);
       }
       return;
     }
     if (s.frames.has(index)) {
       // Keep the native decoder positioned for the next arrow step or for play.
       if (!s.inflight.size && !s.frames.has(index + 1) && !this.recentlyMissed(s, index + 1)) {
-        this.fetch(s, index + 1, opts.ahead, 2500);
+        this.fetch(s, index + 1, opts.ahead, 2500, index);
       }
       return;
     }
@@ -149,12 +150,24 @@ export class NativeFrameClient {
     if (!this.recentlyMissed(s, index)) this.fetch(s, index, opts.ahead, 6000);
   }
 
-  private recentlyMissed(s: SourceState, index: number): boolean {
-    const at = s.missAt.get(index);
-    return at !== undefined && performance.now() - at < 250;
+  /** Pre-warms an upcoming cut by decoding its first `count` ImageBitmaps before the needle arrives. */
+  prewarm(spec: NativeSpec, index: number, count: number, ahead: number): void {
+    const s = this.state(spec);
+    if (s.failed) return;
+    s.usedAt = performance.now();
+    const limit = Math.max(1, Math.min(6, count));
+    for (let i = index; i < index + limit; i++) {
+      if (s.frames.has(i) || s.inflight.has(i) || this.recentlyMissed(s, i)) continue;
+      this.fetch(s, i, ahead, 4000, index);
+    }
   }
 
-  private fetch(s: SourceState, index: number, ahead: number, waitMs: number): void {
+  private recentlyMissed(s: SourceState, index: number): boolean {
+    const at = s.missAt.get(index);
+    return at !== undefined && performance.now() - at < 220;
+  }
+
+  private fetch(s: SourceState, index: number, ahead: number, waitMs: number, anchor?: number): void {
     s.inflight.add(index);
     const { spec } = s;
     void getInvoke()
@@ -165,6 +178,7 @@ export class NativeFrameClient {
         maxHeight: spec.height,
         rate: spec.rate,
         index,
+        anchor: anchor ?? null,
         ahead,
         waitMs,
       }))
@@ -187,7 +201,7 @@ export class NativeFrameClient {
       .catch(() => {
         s.errors += 1;
         s.missAt.set(index, performance.now());
-        if (s.errors >= 2) {
+        if (s.errors >= 3) {
           s.failed = true;
           this.failedPaths.add(spec.path);
           this.onFrame();

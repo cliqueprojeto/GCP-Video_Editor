@@ -5,6 +5,14 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.13.1]
+
+- **Motor nativo de prévia estável:** pedidos antecipados de quadros ancorados na agulha (sem reiniciar o FFmpeg em loop), JPEG mais leve, decodificação limitada em telas HiDPI e compatibilidade com FFmpeg 4–8.
+- **Cortes entre vídeos diferentes sem pulos:** preparação do próximo clipe 4,5 s antes com vários quadros, primeiro quadro sem `ffprobe` extra e recuperação automática se um quadro atrasar.
+- **Áudio sincronizado:** clipes sem efeitos tocam direto pelo leitor do sistema, imagem nativa presa ao áudio em reprodução, remoção do desvio fixo de áudio e tolerância de ~90 ms nas trilhas secundárias.
+- **Agulha precisa:** arraste da régua e da agulha com acompanhamento global do ponteiro e buscas encadeadas concluídas na posição final.
+- **Mídia local no Linux:** servidor responde a `HEAD`/`OPTIONS` com CORS e intervalos, aceita discos montados e links simbólicos.
+
 ## [1.13.0]
 
 - **Narração ao vivo com visualização do vídeo + barra estratégica:** painel flutuante não-bloqueante para configurar microfone/interface USB e barra suspensa destacada ao gravar com **Pausar / Retomar** (sincronizado com a prévia), **Parar**, medidor VU ao vivo e descarte rápido.

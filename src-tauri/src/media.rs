@@ -197,10 +197,14 @@ pub(crate) fn video_start_offset(path: &str) -> f64 {
 /// Argumentos de busca e de filtro que fazem o quadro `j` da saída ser o quadro do tempo
 /// `origin + j / rate` do fluxo de vídeo, sem quadro repetido no começo.
 pub(crate) fn exact_frame_args(path: &str, origin: f64, rate: f64) -> (Option<String>, String) {
+    let timing = format!("setpts=PTS-STARTPTS,fps={rate:.6}");
+    if origin <= 0.0005 {
+        return (None, timing);
+    }
     let offset = video_start_offset(path);
     let seek = origin + offset - 0.25 / rate.max(1.0);
-    let seek = (origin > 0.0005 && seek > 0.0).then(|| format!("{seek:.6}"));
-    (seek, format!("setpts=PTS-STARTPTS,fps={rate:.6}"))
+    let seek = (seek > 0.0).then(|| format!("{seek:.6}"));
+    (seek, timing)
 }
 
 pub fn has_ffprobe() -> bool {

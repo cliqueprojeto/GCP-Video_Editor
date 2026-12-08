@@ -7,7 +7,7 @@ import { indexClipIntervals } from './clipIntervals';
  * the decoder delivers the requested position. Android retains its texture recovery path.
  */
 import { useEffect, useRef } from 'react';
-import type { DrawingStroke, MediaAsset, ProjectData, TimelineClip } from '../types/editor';
+import type { AudioDspConfig, DrawingStroke, MediaAsset, ProjectData, TimelineClip } from '../types/editor';
 import { renderFrame, type MediaSource } from './compositor';
 import { audioEngine, computeClipGainEnvelope } from './audioEngine';
 import {
@@ -93,6 +93,30 @@ export function needsCrossOrigin(src: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * True only when the clip requires WebAudio DSP processing (or >100% gain boost).
+ * Plain clips (including volume <= 100%, fadeIn/fadeOut, and auto-ducking attenuation)
+ * play directly via native hardware `<video>`/`<audio>`, eliminating WebKitGTK/GStreamer
+ * WebAudio buffer latency (~0.5–1.0s) and A/V clock deadlocks.
+ */
+export function hasActiveAudioDsp(dsp?: AudioDspConfig, effectiveGain = 1): boolean {
+  if (effectiveGain > 1.01) return true;
+  if (!dsp) return false;
+  if ((dsp.volume ?? 1) > 1.01) return true;
+  if (Math.abs(dsp.pan ?? 0) > 0.02) return true;
+  if (Math.abs(dsp.pitch ?? 0) > 0.05) return true;
+  if ((dsp.noiseReduction ?? 0) > 0.5) return true;
+  if (dsp.voiceIsolation) return true;
+  if ((dsp.highPassHz ?? 0) > 5) return true;
+  if ((dsp.lowPassHz ?? 20000) < 19500) return true;
+  if (dsp.eqPreset && dsp.eqPreset !== 'flat') return true;
+  if (Array.isArray(dsp.eqBands) && dsp.eqBands.some((band) => Math.abs(band) > 0.1)) return true;
+  if (dsp.reverbPreset && dsp.reverbPreset !== 'none' && (dsp.reverbMix ?? 0) > 0.5) return true;
+  if (dsp.compressor) return true;
+  if ((dsp.echoMix ?? 0) > 0.5) return true;
+  return false;
 }
 
 let probeCanvas: HTMLCanvasElement | null = null;
@@ -226,6 +250,8 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
   const reportedRef = useRef<Set<string>>(new Set());
   const lastSeekTargetRef = useRef<Map<string, number>>(new Map());
   const lastSeekAtRef = useRef<Map<string, number>>(new Map());
+  const pendingSeekRef = useRef<WeakMap<HTMLMediaElement, number>>(new WeakMap());
+  const dspElementsRef = useRef<WeakSet<HTMLMediaElement>>(new WeakSet());
   const waitingSinceRef = useRef<Map<string, number>>(new Map());
   const blackSinceRef = useRef<Map<string, number>>(new Map());
   const ffmpegFetchKeyRef = useRef<Map<string, string>>(new Map());
@@ -392,7 +418,6 @@ ${target.toFixed(6)}`;
     const audioRequested = new Set<string>();
     const optimizeRequested = new Set<string>();
     let gateClipId: string | undefined;
-    const soundBias = new WeakMap<HTMLMediaElement, { since: number; samples: number[]; value?: number }>();
     /** A paused sound reader still has to reach the needle: keep the loop running. */
     let syncAgain = false;
     /** Audio copies whose playback stalled in this WebView: the clip sounds from its video file. */
@@ -422,12 +447,14 @@ ${target.toFixed(6)}`;
       }
       const state = useEditorStore.getState();
       const quality = state.settings.hardware.previewQuality;
-      // Decode at the size the preview really has on screen (in steps, so a small resize does not
-      // restart the decoders): smaller frames decode, travel and draw faster.
+      // Decode at a crisp preview size (capped at 1280px, or 960px on low-spec hardware) so
+      // FFmpeg MJPEG + IPC + ImageBitmap decode stay comfortably faster than real-time even on
+      // HiDPI monitors and multi-video timelines. Export always uses full original resolution.
       const { width, height } = viewportSize.current;
-      const screenEdge = Math.max(width, height) * Math.min(2, window.devicePixelRatio || 1);
-      const cap = quality === 'quarter' ? 480 : quality === 'half' ? 854 : 1920;
-      const edge = Math.min(cap, [480, 640, 854, 1280, 1920].find((step) => step >= screenEdge * 0.9) ?? 1920);
+      const screenEdge = Math.max(width, height) * Math.min(1.5, window.devicePixelRatio || 1);
+      const lowSpec = lowSpecNow();
+      const cap = quality === 'quarter' ? 480 : quality === 'half' ? 720 : lowSpec ? 960 : 1280;
+      const edge = Math.min(cap, [480, 640, 720, 960, 1280].find((step) => step >= screenEdge * 0.85) ?? cap);
       const rate = Math.max(1, Math.min(60, Math.round(state.project.fps || 30)));
       return { lane: lanes.get(clip.id) ?? clip.id, path, width: edge, height: edge, rate };
     };
@@ -550,12 +577,13 @@ ${target.toFixed(6)}`;
       if (parkedIndex >= 0) {
         const [parked] = parkedRef.current.splice(parkedIndex, 1);
         if (parked.element instanceof HTMLVideoElement) presentedFrames.current.delete(parked.element);
+        parked.element.setAttribute('data-clip-id', clipId);
         mediaRef.current.set(clipId, parked.element);
         dirtyRef.current = true;
         return;
       }
       const element = document.createElement(tag);
-      if (needsCrossOrigin(asset.src)) element.crossOrigin = 'anonymous';
+      if (needsCrossOrigin(src)) element.crossOrigin = 'anonymous';
       const markDirty = () => {
         if (element.isConnected || element instanceof HTMLImageElement) dirtyRef.current = true;
       };
@@ -582,12 +610,39 @@ ${target.toFixed(6)}`;
           video.requestVideoFrameCallback?.(frame);
           element.addEventListener('seeking', () => presentedFrames.current.delete(video));
         }
-        for (const event of ['loadedmetadata', 'loadeddata', 'seeked', 'canplay', 'playing', 'resize', 'error']) {
+        // Precision final seek: if the user dragged further while an earlier seek was in flight,
+        // execute the queued target immediately when `seeked` completes so scrubbing always lands accurately.
+        element.addEventListener('seeked', () => {
+          markDirty();
+          if (useEditorStore.getState().playing) {
+            pendingSeekRef.current.delete(element);
+            return;
+          }
+          const pending = pendingSeekRef.current.get(element);
+          if (pending !== undefined) {
+            pendingSeekRef.current.delete(element);
+            if (Math.abs(element.currentTime - pending) > 0.008) {
+              try {
+                if (element instanceof HTMLVideoElement) presentedFrames.current.delete(element);
+                element.currentTime = pending;
+                const cid = element.getAttribute('data-clip-id');
+                if (cid) {
+                  lastSeekTargetRef.current.set(cid, pending);
+                  lastSeekAtRef.current.set(cid, performance.now());
+                }
+              } catch {
+                /* ignore */
+              }
+            }
+          }
+        });
+        for (const event of ['loadedmetadata', 'loadeddata', 'canplay', 'playing', 'resize', 'error']) {
           element.addEventListener(event, markDirty);
         }
         getHiddenMediaHost().appendChild(element);
       }
       element.setAttribute('data-src', src);
+      element.setAttribute('data-clip-id', clipId);
       mediaRef.current.set(clipId, element);
       element.src = src;
     };
@@ -595,7 +650,10 @@ ${target.toFixed(6)}`;
     const discardReader = (clipId: string, element: MediaEl) => {
       mediaRef.current.delete(clipId);
       audioEngine.detachClip(clipId);
-      if (element instanceof HTMLMediaElement) audioSettings.delete(element);
+      if (element instanceof HTMLMediaElement) {
+        audioSettings.delete(element);
+        pendingSeekRef.current.delete(element);
+      }
       clearClipState(clipId);
       if (!mobile) {
         holdRef.current.delete(clipId);
@@ -609,8 +667,8 @@ ${target.toFixed(6)}`;
         if (!element.paused) element.pause();
         element.muted = true;
         parkedRef.current.push({ src, element });
-        // Hardware decoders are scarce on phones: keep a single spare there.
-        trimParked(isAndroid() ? 1 : lowSpecNow() ? 2 : 3);
+        // Hardware decoders are scarce on phones; desktop keeps up to 6 hot readers for multi-video timelines.
+        trimParked(isAndroid() ? 1 : lowSpecNow() ? 4 : 6);
       } else if (element instanceof HTMLMediaElement) {
         window.setTimeout(() => destroyElement(element), 300);
       } else {
@@ -664,12 +722,12 @@ ${target.toFixed(6)}`;
             continue;
           }
           if (clip.start <= t) continue;
-          if (visual && isPlaying && clip.start - t < 1.5 && prewarmed < 2 && !activeLanes.has(spec.lane)) {
-            // The next cut's decoder starts before the needle gets there: its first frame is shown
-            // at once and the following ones wait, already decoded, in the native cache.
+          if (visual && isPlaying && clip.start - t < 4.5 && prewarmed < 2 && !activeLanes.has(spec.lane)) {
+            // Pre-warm the next cut 4.5 s ahead with 5 ImageBitmaps already decoded in RAM/GPU
+            // so crossing between two different videos never freezes, skips, or flashes black.
             prewarmed++;
             keys.add(specKey(spec));
-            native.want(spec, mediaIndex, { playing: false, ahead: Math.round(spec.rate / 2) });
+            native.prewarm(spec, mediaIndex, 5, Math.round(spec.rate));
           }
           if (!audible || !(isPlaying || mobile)) continue;
           const previous = continuations.get(clip.id);
@@ -761,37 +819,31 @@ ${target.toFixed(6)}`;
         if (!(el instanceof HTMLMediaElement)) continue;
         const entry = active.get(clipId);
         if (!entry) {
+          el.dataset.active = 'false';
           if (!el.paused) el.pause();
           waitingSinceRef.current.delete(clipId);
           continue;
         }
+        el.dataset.active = 'true';
         const { clip, trackVol, audible } = entry;
         const target = seekTarget(el, clip, t, mobile);
         const fps = proj.fps || 30;
         const nativeSound = nativeAudible.has(clipId) || nativeActive.has(clipId);
 
         if (isPlaying && nativeSound) {
-          // Sound of a native clip follows the wall clock. Its reported time carries a constant
-          // bias (the WebView's audio buffer), measured right after each start or seek; only the
-          // drift beyond that bias realigns the reader, at most once per 1.5 s.
+          // Master hardware audio drives the native video clock directly (0ms lip-sync drift).
+          // Secondary tracks (and any WebAudio-DSP track) stay tightly synced to the clock without
+          // permanently memorizing startup offsets.
+          const isHardwareMaster = clipId === masterClipId && !dspElementsRef.current.has(el);
           const lastSeek = lastSeekAtRef.current.get(clipId) ?? 0;
-          const since = Math.max(lastSeek, playRequestedAt.get(el) ?? 0);
-          let bias = soundBias.get(el);
-          if (!bias || bias.since !== since) {
-            bias = { since, samples: [] };
-            soundBias.set(el, bias);
-          }
-          const raw = el.currentTime - target;
-          if (!el.paused && !el.seeking && el.readyState >= 2 && bias.value === undefined &&
-              now - since > 450 && Math.abs(raw) < 3) {
-            bias.samples.push(raw);
-            if (bias.samples.length >= 6) {
-              const sorted = [...bias.samples].sort((x, y) => x - y);
-              bias.value = sorted[Math.floor(sorted.length / 2)];
-            }
-          }
-          const drift = bias.value === undefined ? (Math.abs(raw) > 3 ? raw : 0) : raw - bias.value;
-          if (!el.seeking && el.readyState >= 1 && now - lastSeek > 1500 && Math.abs(drift) > 0.2) {
+          const drift = Math.abs(el.currentTime - target);
+          const tolerance = isHardwareMaster
+            ? 0.25
+            : dspElementsRef.current.has(el)
+              ? 0.22
+              : 0.09;
+          const cooldown = isHardwareMaster ? 900 : dspElementsRef.current.has(el) ? 1200 : 650;
+          if (!el.seeking && el.readyState >= 1 && now - lastSeek > cooldown && drift > tolerance) {
             try {
               el.currentTime = target;
               lastSeekAtRef.current.set(clipId, now);
@@ -804,7 +856,7 @@ ${target.toFixed(6)}`;
           // Audio follows the needle once a drag settles; frames come from the native server.
           const offTarget = Math.abs(el.currentTime - target) > 0.02;
           if (offTarget) syncAgain = true;
-          if (offTarget && now - lastMoveAt > 150 && !el.seeking && el.readyState >= 1) {
+          if (offTarget && now - lastMoveAt > 120 && !el.seeking && el.readyState >= 1) {
             try {
               el.currentTime = target;
               lastSeekAtRef.current.set(clipId, now);
@@ -813,23 +865,26 @@ ${target.toFixed(6)}`;
             }
           }
         } else if (isPlaying) {
-          // While playing, tolerate small drift (Android MediaCodec / GStreamer stutter on frequent seeks).
+          // Tight A/V sync on secondary audio/video tracks (85ms) with cooldown so clips lock without stutter-seeking.
           const aligningPrimary = clip.id === lastVideo && alignPrimary;
-          // At a cut reached by playing, the next decoder is already parked on its first frame:
-          // seeking it again would flush the pipeline exactly where the picture must not stop.
-          const tolerance = aligningPrimary ? (naturalCut ? 0.15 : 0.5 / fps) : clip.reversed ? 2 / fps : isAndroid() ? 0.45 : 0.35;
+          const lastSeek = lastSeekAtRef.current.get(clipId) ?? 0;
+          const tolerance = aligningPrimary
+            ? (naturalCut ? 0.14 : 0.5 / fps)
+            : clip.reversed
+              ? 2 / fps
+              : isAndroid()
+                ? 0.18
+                : 0.085;
           const canCorrect = clip.id !== lastVideo || aligningPrimary || clip.reversed;
           const forced = forceAlignPrimary && clip.id === lastVideo;
           if (canCorrect && !el.seeking && el.readyState >= 1) {
-            if (forced || Math.abs(el.currentTime - target) > tolerance) {
+            if (forced || (Math.abs(el.currentTime - target) > tolerance && (aligningPrimary || now - lastSeek > 450))) {
               try {
                 if (el instanceof HTMLVideoElement) presentedFrames.current.delete(el);
                 el.currentTime = target;
                 lastSeekTargetRef.current.set(clipId, target);
                 lastSeekAtRef.current.set(clipId, now);
                 if (forced) forceAlignPrimary = false;
-                // WebKit sets seeking synchronously. Clear alignment when the request is accepted
-                // so the first decoded frame doesn't immediately trigger another seek.
                 if (aligningPrimary) alignPrimary = false;
               } catch {
                 /* metadata not ready */
@@ -839,8 +894,8 @@ ${target.toFixed(6)}`;
             }
           }
         } else {
-          // Reuse the paused frame for inspector updates. A decoder that completed a seek
-          // outside the requested frame gets one retry before the native frame fallback.
+          // Reuse the paused frame for inspector updates. While a seek is in flight during fast scrubbing,
+          // queue the latest target so `seeked` snaps immediately to the resting needle position.
           if (!el.paused) el.pause();
           const prevTarget = lastSeekTargetRef.current.get(clipId);
           const targetChanged = prevTarget === undefined || Math.abs(prevTarget - target) > (mobile ? 0.005 : 0.0005);
@@ -850,9 +905,6 @@ ${target.toFixed(6)}`;
             pausedRetry.get(el) !== prevTarget && !el.error &&
             now - (lastSeekAtRef.current.get(clipId) ?? 0) > 120 &&
             !landedOn(el, target, prevTarget, fps);
-          // Present a completed seek before requesting the newest position during a
-          // continuous drag. Otherwise every completed seek can be replaced before
-          // it reaches the canvas. Compose at its own time so effects match the frame.
           if (singleVideo && el instanceof HTMLVideoElement && !clip.frozen && !clip.reversed &&
               prevTarget !== undefined && paintedSeek.get(el) !== prevTarget &&
               el.readyState >= 2 && !el.seeking && !el.error && now - lastMoveAt < 80 &&
@@ -860,6 +912,8 @@ ${target.toFixed(6)}`;
                 : landedOn(el, prevTarget, prevTarget, fps))) {
             paintedSeek.set(el, prevTarget);
             frameTime = clip.start + (prevTarget - clip.trimStart) / (clip.speed || 1);
+          } else if (targetChanged && el.seeking && el.readyState >= 1) {
+            pendingSeekRef.current.set(el, target);
           } else if (
             (targetChanged || shouldRetry) &&
             !el.seeking &&
@@ -869,6 +923,7 @@ ${target.toFixed(6)}`;
             try {
               if (el instanceof HTMLVideoElement) presentedFrames.current.delete(el);
               if (shouldRetry) pausedRetry.set(el, target);
+              pendingSeekRef.current.delete(el);
               el.currentTime = target;
               lastSeekTargetRef.current.set(clipId, target);
               lastSeekAtRef.current.set(clipId, now);
@@ -876,6 +931,7 @@ ${target.toFixed(6)}`;
               /* metadata not ready */
             }
           } else if (targetChanged && !el.seeking && el.readyState >= 1) {
+            pendingSeekRef.current.delete(el);
             lastSeekTargetRef.current.set(clipId, target);
           }
         }
@@ -902,12 +958,20 @@ ${target.toFixed(6)}`;
           }
         }
         el.muted = !audible || forceMuted;
+        const effectiveGain = (clip.audio.volume ?? 1) * trackVol * envMult * duckMult * lufsGain;
         const audio = audioSettings.get(el);
-        const wantsWebAudio = (isPlaying || mobile) && audible && !forceMuted;
+        // Native hardware audio bypass: only attach WebAudio graph when real DSP or >100% gain boost is active
+        // (or if this DOM element was already routed through createMediaElementSource).
+        const wantsWebAudio =
+          (isPlaying || mobile) &&
+          audible &&
+          !forceMuted &&
+          (dspElementsRef.current.has(el) || hasActiveAudioDsp(clip.audio, effectiveGain));
         if (wantsWebAudio &&
             (!audio || audio.clipId !== clip.id || audio.dsp !== clip.audio || audio.volume !== trackVol)) {
           try {
             audioEngine.attachMediaElement(clip.id, el, clip.audio, trackVol);
+            dspElementsRef.current.add(el);
             audioSettings.set(el, { clipId: clip.id, dsp: clip.audio, volume: trackVol });
           } catch {
             /* native volume fallback */
@@ -917,9 +981,7 @@ ${target.toFixed(6)}`;
           audioEngine.updateClipDsp(clip.id, clip.audio, trackVol, false, envMult, duckMult, lufsGain);
           el.volume = 1;
         } else {
-          el.volume = audible
-            ? Math.max(0, Math.min(1, (clip.audio.volume ?? 1) * trackVol * envMult * duckMult * lufsGain))
-            : 0;
+          el.volume = audible ? Math.max(0, Math.min(1, effectiveGain)) : 0;
         }
 
         const shouldPlay = isPlaying && !clip.frozen && !clip.reversed && !atMediaEnd(el, clip, t, fps);
@@ -1068,6 +1130,10 @@ ${target.toFixed(6)}`;
           const fallback = near ?? (isPlaying ? native.held(spec) : undefined);
           if (fallback) {
             out.set(clipId, fallback);
+            needsRetry = true;
+          } else if (isPlaying && now - gateStartedAt > 450) {
+            // Never freeze the entire canvas indefinitely after a cut if one native layer is still warming up.
+            debug.waiting++;
             needsRetry = true;
           } else {
             debug.waiting++;
@@ -1336,7 +1402,7 @@ ${target.toFixed(6)}`;
       }
       const index = frameIndex(mediaTimeFor(top, t), topSpec.rate);
       const pictureReady = Boolean(native.get(topSpec, index) || native.nearest(topSpec, index, 2, true));
-      if (!pictureReady && now - gateStartedAt < 900) return t;
+      if (!pictureReady && now - gateStartedAt < 450) return t;
 
       // Master sound: the clip on screen when it is audible, else any audible active clip.
       const audibleReader = (clip: TimelineClip | undefined) => {
@@ -1360,7 +1426,7 @@ ${target.toFixed(6)}`;
           masterTime = master.currentTime;
         }
         // The sound output is still starting: the picture waits for it (at most 0.5 s).
-        if (masterProgressAt === 0 && now - playStartedAt < 500) return t;
+        if (masterProgressAt === 0 && now - playStartedAt < 350) return t;
         // An audio copy that this WebView cannot play (the reader sits still while playing) is
         // dropped: the clip sounds from its own file again.
         const asset = masterClip.assetId ? assets.get(masterClip.assetId) : undefined;
@@ -1370,6 +1436,17 @@ ${target.toFixed(6)}`;
             now - (lastSeekAtRef.current.get(masterClip.id) ?? 0) > 1200) {
           brokenCopies.add(asset.audioPath);
           dirtyRef.current = true;
+        }
+        // Hardware audio (no WebAudio graph) is the master clock: the picture follows the
+        // sound the user hears, so lip-sync does not drift. Big gaps (a seek still landing)
+        // and WebAudio-routed readers keep the wall clock.
+        if (!dspElementsRef.current.has(master) && !master.paused && !master.seeking &&
+            master.readyState >= 2 && masterProgressAt > 0) {
+          const heard = masterClip.start + (master.currentTime - (masterClip.trimStart || 0)) / (masterClip.speed || 1);
+          if (Math.abs(heard - t) < 0.3) {
+            const locked = Math.max(t, Math.min(heard, t + Math.max(0.05, elapsed * 2)));
+            return Math.min(locked, top.start + top.duration + 1);
+          }
         }
       }
       return Math.max(t, Math.min(next, top.start + top.duration + 1));
