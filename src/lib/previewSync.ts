@@ -3,13 +3,14 @@
  * (second monitor). Both windows share the same origin, so a BroadcastChannel is enough;
  * the editor stays the playback clock and audio source, the external window only draws.
  */
-import type { ProjectData } from '../types/editor';
+import type { ProjectData, HardwareSettings } from '../types/editor';
 import { getGcpNative, isAndroid, isTauri } from './platform';
 
 export type PreviewMessage =
   | { type: 'hello' }
   | { type: 'project'; project: ProjectData }
   | { type: 'clock'; playhead: number; playing: boolean }
+  | { type: 'engine'; ffmpegAvailable: boolean; hardware: Partial<HardwareSettings> }
   | { type: 'command'; cmd: 'togglePlay' | 'dock' | 'step' | 'seek'; value?: number }
   | { type: 'closed' };
 

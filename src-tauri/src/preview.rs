@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 type R<T> = Result<T, String>;
 
 /// Fontes abertas ao mesmo tempo (cada uma é um fio e, quando ativa, um FFmpeg).
-const MAX_SOURCES: usize = 8;
+const MAX_SOURCES: usize = 12;
 /// Limite do cache de JPEGs por fonte.
 const CACHE_BYTES: usize = 64 << 20;
 /// Uma fonte sem pedidos por este tempo encerra o FFmpeg e o fio.
@@ -387,6 +387,7 @@ fn request(src: &Source, index: i64, ahead: i64, wait: Duration) -> R<Vec<u8>> {
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn preview_frame(
+    webview: tauri::Webview,
     state: tauri::State<'_, PreviewFrames>,
     lane: String,
     path: String,
@@ -398,6 +399,9 @@ pub async fn preview_frame(
     wait_ms: Option<u64>,
 ) -> R<tauri::ipc::Response> {
     let rate = if rate.is_finite() { rate.clamp(1.0, 120.0) } else { 30.0 };
+    // Cada janela (editor e prévia destacada no outro monitor) tem os próprios decodificadores:
+    // tamanhos diferentes não se substituem e a liberação de uma não encerra os da outra.
+    let lane = window_lane(webview.label(), &lane);
     let src = state.source(&lane, &path, max_width, max_height, rate)?;
     let wait = Duration::from_millis(wait_ms.unwrap_or(4000).min(15000));
     let bytes = tauri::async_runtime::spawn_blocking(move || request(&src, index, ahead.unwrap_or(6), wait))
@@ -406,12 +410,18 @@ pub async fn preview_frame(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+fn window_lane(window: &str, lane: &str) -> String {
+    format!("{window}\u{1e}{lane}")
+}
+
 /// Encerra as fontes cujas pistas não estão mais na timeline visível.
 #[tauri::command]
-pub fn preview_release(state: tauri::State<'_, PreviewFrames>, keep: Vec<String>) {
+pub fn preview_release(webview: tauri::Webview, state: tauri::State<'_, PreviewFrames>, keep: Vec<String>) {
+    let prefix = window_lane(webview.label(), "");
+    let keep: Vec<String> = keep.iter().map(|k| window_lane(webview.label(), k)).collect();
     let mut sources = lock(&state.sources);
     sources.retain(|_, s| {
-        let alive = keep.iter().any(|k| *k == s.lane);
+        let alive = !s.lane.starts_with(&prefix) || keep.iter().any(|k| *k == s.lane);
         if !alive {
             close(s);
         }

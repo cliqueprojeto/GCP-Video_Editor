@@ -398,6 +398,8 @@ export interface PanZoomConfig {
 }
 
 export interface TimelineClip {
+  /** Blurred, enlarged copy of the picture behind it where it does not cover the frame. */
+  backdrop?: 'blur';
   id: string;
   trackId: string;
   assetId?: string;
@@ -460,6 +462,8 @@ export interface ProjectData {
   version: string;
   updatedAt: number;
   aspectRatio: AspectRatioId;
+  /** How full-frame clips adapt when the aspect ratio changes (default: smart). */
+  reframe?: 'smart' | 'fill' | 'fit' | 'blur' | 'keep';
   width: number;
   height: number;
   fps: number;
@@ -489,6 +493,8 @@ export type ShortcutAction =
   | 'fitTimeline'
   | 'toggleSnap'
   | 'addMarker'
+  | 'prevMarker'
+  | 'nextMarker'
   | 'toggleMute'
   | 'toggleSolo'
   | 'recordVoiceover'

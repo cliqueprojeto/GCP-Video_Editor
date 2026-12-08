@@ -2,7 +2,11 @@ import { TimelineWaveform } from './TimelineWaveform';
 import { formatShortcut } from '../lib/shortcuts';
 import { performanceStart, recordPreviewPerformance } from '../lib/previewPerformance';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { FINE_SCRUB_FACTOR, MAX_ZOOM, MIN_ZOOM, formatRulerLabel, frameAt, rulerStep, snapToFrame } from '../lib/frameGrid';
+import { snapEdge, snapMove, snapTargets } from '../lib/timelineSnap';
+import {
+  FINE_SCRUB_FACTOR, MAX_ZOOM, MIN_ZOOM, formatRulerLabel, formatRulerTime, frameAt, rulerStep, rulerSubdivisions, snapToFrame,
+} from '../lib/frameGrid';
+import type { GridDensity, RulerFormat } from '../lib/frameGrid';
 import { ClipContextMenu, type ClipMenuState } from './ClipContextMenu';
 import { TimelineContextMenu, type TimelineMenuState } from './TimelineContextMenu';
 import { SplitHandle } from './SplitHandle';
@@ -35,6 +39,9 @@ import {
   X,
   ZoomIn,
   ZoomOut,
+  Grid3x3,
+  ChevronsLeft,
+  ChevronsRight,
 } from 'lucide-react';
 import { useEditorStore } from '../store/editorStore';
 import { useUiStore, toast } from '../store/uiStore';
@@ -89,6 +96,103 @@ function trackPointerDrag(pointerId: number, apply: (event: PointerEvent) => voi
   window.addEventListener('blur', stop);
   return stop;
 }
+
+const VIEW_KEY = 'gcp-timeline-view-v1';
+
+/** Ruler format and grid density, remembered between sessions. */
+function useTimelineView() {
+  const [view, setView] = useState<{ format: RulerFormat; grid: GridDensity }>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(VIEW_KEY) || '{}');
+      return {
+        format: ['timecode', 'smpte', 'seconds', 'frames'].includes(saved.format) ? saved.format : 'timecode',
+        grid: ['off', 'normal', 'fine', 'frames'].includes(saved.grid) ? saved.grid : 'normal',
+      };
+    } catch {
+      return { format: 'timecode', grid: 'normal' };
+    }
+  });
+  const update = (patch: Partial<typeof view>) => setView((current) => {
+    const next = { ...current, ...patch };
+    try { localStorage.setItem(VIEW_KEY, JSON.stringify(next)); } catch { /* private mode */ }
+    return next;
+  });
+  return [view, update] as const;
+}
+
+const MARKER_COLORS = ['#f59e0b', '#ef4444', '#ec4899', '#a855f7', '#3b82f6', '#22d3ee', '#10b981', '#84cc16', '#ffffff'];
+
+/** Popover to rename and recolor a marker (double click or right click › Edit). */
+const MarkerEditor: React.FC<{ markerId: string; x: number; y: number; onClose: () => void }> = ({
+  markerId, x, y, onClose,
+}) => {
+  const { t } = useT();
+  const marker = useEditorStore((s) => s.project.markers.find((m) => m.id === markerId));
+  const updateMarker = useEditorStore((s) => s.updateMarker);
+  const removeMarker = useEditorStore((s) => s.removeMarker);
+  const [label, setLabel] = useState(marker?.label ?? '');
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+    const onDown = (e: PointerEvent) => {
+      if (!(e.target instanceof Element) || !e.target.closest('.marker-editor')) onClose();
+    };
+    window.addEventListener('pointerdown', onDown, true);
+    return () => window.removeEventListener('pointerdown', onDown, true);
+  }, [onClose]);
+  if (!marker) return null;
+  const commit = () => {
+    updateMarker(marker.id, { label });
+    onClose();
+  };
+  return (
+    <div
+      className="marker-editor"
+      style={{ left: Math.min(x, window.innerWidth - 250), top: Math.max(8, y - 130) }}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') commit();
+        if (e.key === 'Escape') onClose();
+      }}
+    >
+      <input
+        ref={inputRef}
+        value={label}
+        maxLength={60}
+        aria-label={t('marker.name')}
+        placeholder={t('marker.name')}
+        onChange={(e) => setLabel(e.target.value)}
+      />
+      <div className="marker-editor-colors" role="radiogroup" aria-label={t('marker.color')}>
+        {MARKER_COLORS.map((color) => (
+          <button
+            key={color}
+            type="button"
+            role="radio"
+            aria-checked={marker.color === color}
+            className={marker.color === color ? 'active' : ''}
+            style={{ background: color }}
+            title={color}
+            onClick={() => updateMarker(marker.id, { color })}
+          />
+        ))}
+        <input
+          type="color"
+          value={marker.color}
+          aria-label={t('marker.color')}
+          onChange={(e) => updateMarker(marker.id, { color: e.target.value })}
+        />
+      </div>
+      <div className="marker-editor-actions">
+        <button type="button" className="btn sm danger" onClick={() => { removeMarker(marker.id); onClose(); }}>
+          {t('marker.remove')}
+        </button>
+        <button type="button" className="btn sm primary" onClick={commit}>{t('marker.done')}</button>
+      </div>
+    </div>
+  );
+};
 
 export const Timeline: React.FC = () => {
   const { t, lang } = useT();
@@ -223,6 +327,12 @@ export const Timeline: React.FC = () => {
       viewFrame.current = null;
     };
   }, []);
+  /** Time of the edge the dragged clip is aligned to (vertical guide across all tracks). */
+  const [snapGuide, setSnapGuide] = useState<number | null>(null);
+  const [timelineView, setTimelineView] = useTimelineView();
+  const [editingMarker, setEditingMarker] = useState<{ id: string; x: number; y: number } | null>(null);
+  const closeMarkerEditor = useCallback(() => setEditingMarker(null), []);
+  const goToMarker = useEditorStore((s) => s.goToMarker);
   const needleRef = useRef<HTMLDivElement | null>(null);
   const needleLabelRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
@@ -434,6 +544,10 @@ export const Timeline: React.FC = () => {
     const origStart = clip.start;
     let moved = false;
     let cancelled = false;
+    // Edges of every other clip, the needle, markers and In/Out: computed once per drag.
+    const dragState = useEditorStore.getState();
+    const linked = new Set(dragState.linkedClipIds(clip.id));
+    const targets = snapTargets(dragState.project, dragState.playhead, linked);
     // Touch: press and hold opens the quick-actions menu.
     const longPress =
       e.pointerType !== 'mouse'
@@ -467,9 +581,20 @@ export const Timeline: React.FC = () => {
           targetTrack = laneId;
         }
       }
-      moveClip(clip.id, Math.max(0, origStart + dx), targetTrack);
+      const raw = Math.max(0, origStart + dx);
+      if (useEditorStore.getState().snapEnabled && !ev.altKey) {
+        const snap = snapMove(raw, clip.duration, targets, zoom, fps);
+        setSnapGuide(snap.guide);
+        moveClip(clip.id, snap.time, targetTrack, true);
+      } else {
+        setSnapGuide(null);
+        moveClip(clip.id, raw, targetTrack, true);
+      }
     };
-    const stopTracking = trackPointerDrag(e.pointerId, applyMove, () => window.clearTimeout(longPress));
+    const stopTracking = trackPointerDrag(e.pointerId, applyMove, () => {
+      window.clearTimeout(longPress);
+      setSnapGuide(null);
+    });
     const cleanup = () => stopTracking();
   };
 
@@ -482,14 +607,21 @@ export const Timeline: React.FC = () => {
     const startX = e.clientX;
     const origStart = clip.start;
     const origEnd = clip.start + clip.duration;
+    const trimState = useEditorStore.getState();
+    const targets = snapTargets(trimState.project, trimState.playhead, new Set([clip.id]));
     trackPointerDrag(e.pointerId, (ev) => {
       const dt = (ev.clientX - startX) / zoom;
+      const raw = (edge === 'left' ? origStart : origEnd) + dt;
+      const snap = useEditorStore.getState().snapEnabled && !ev.altKey
+        ? snapEdge(raw, targets, zoom, fps)
+        : { time: raw, guide: null };
+      setSnapGuide(snap.guide);
       if (edge === 'left') {
-        trimClipLeft(clip.id, origStart + dt);
+        trimClipLeft(clip.id, snap.time);
       } else {
-        trimClipRight(clip.id, origEnd + dt);
+        trimClipRight(clip.id, snap.time);
       }
-    });
+    }, () => setSnapGuide(null));
   };
 
   /** Drag the inner edge of a Transition In/Out pill to prolong or shorten it right on the cut border. */
@@ -524,6 +656,54 @@ export const Timeline: React.FC = () => {
     for (let i = from; i <= to; i++) ticks.push(Math.round(i * stepSec * 1e6) / 1e6);
   }
   const framePx = zoom / fps;
+  const subdivisions = rulerSubdivisions(stepSec, zoom, fps);
+  const majorPx = stepSec * zoom;
+  const minorPx = majorPx / subdivisions;
+  // Grid across the tracks: label lines, their subdivisions, or every frame when wide enough.
+  const gridLayers: string[] = [];
+  const gridSizes: string[] = [];
+  if (timelineView.grid !== 'off') {
+    gridLayers.push('linear-gradient(to right, var(--timeline-grid-major) 1px, transparent 1px)');
+    gridSizes.push(`${majorPx}px 100%`);
+    if (timelineView.grid === 'fine' && subdivisions > 1) {
+      gridLayers.push('linear-gradient(to right, var(--timeline-grid-minor) 1px, transparent 1px)');
+      gridSizes.push(`${minorPx}px 100%`);
+    }
+    if (timelineView.grid === 'frames' && framePx >= 4) {
+      gridLayers.push('linear-gradient(to right, var(--timeline-grid-minor) 1px, transparent 1px)');
+      gridSizes.push(`${framePx}px 100%`);
+    } else if (timelineView.grid === 'frames' && subdivisions > 1) {
+      gridLayers.push('linear-gradient(to right, var(--timeline-grid-minor) 1px, transparent 1px)');
+      gridSizes.push(`${minorPx}px 100%`);
+    }
+  }
+  const rulerMinorPx = framePx >= 6 && timelineView.grid === 'frames' ? framePx : minorPx;
+
+  const viewControls = (
+    <label className="timeline-view-select" title={t('timeline.viewTitle')}>
+      <Grid3x3 size={13} aria-hidden="true" />
+      <select
+        value={timelineView.grid}
+        onChange={(e) => setTimelineView({ grid: e.target.value as GridDensity })}
+        aria-label={t('timeline.grid')}
+      >
+        <option value="off">{t('timeline.gridOff')}</option>
+        <option value="normal">{t('timeline.gridNormal')}</option>
+        <option value="fine">{t('timeline.gridFine')}</option>
+        <option value="frames">{t('timeline.gridFrames')}</option>
+      </select>
+      <select
+        value={timelineView.format}
+        onChange={(e) => setTimelineView({ format: e.target.value as RulerFormat })}
+        aria-label={t('timeline.rulerFormat')}
+      >
+        <option value="timecode">mm:ss:ff</option>
+        <option value="smpte">hh:mm:ss:ff</option>
+        <option value="seconds">{t('timeline.formatSeconds')}</option>
+        <option value="frames">{t('timeline.formatFrames')}</option>
+      </select>
+    </label>
+  );
 
   const trackIcon = (kind: TrackKind) => {
     if (kind === 'video') return <Film size={12} color="#38bdf8" />;
@@ -773,6 +953,26 @@ export const Timeline: React.FC = () => {
             >
               <Bookmark size={13} color="var(--gold)" />
             </button>
+            {project.markers.length > 0 && (
+              <>
+                <button
+                  className="tl-tool-btn hide-sm"
+                  onClick={() => { if (!goToMarker(-1)) toast(t('toast.noMarker'), 'info'); }}
+                  title={t('timeline.prevMarker')}
+                  aria-label={t('timeline.prevMarker')}
+                >
+                  <ChevronsLeft size={13} />
+                </button>
+                <button
+                  className="tl-tool-btn hide-sm"
+                  onClick={() => { if (!goToMarker(1)) toast(t('toast.noMarker'), 'info'); }}
+                  title={t('timeline.nextMarker')}
+                  aria-label={t('timeline.nextMarker')}
+                >
+                  <ChevronsRight size={13} />
+                </button>
+              </>
+            )}
 
             <button
               className="tl-tool-btn rec-btn"
@@ -803,6 +1003,7 @@ export const Timeline: React.FC = () => {
               </>
             )}
 
+            {!isMobile && viewControls}
             {!isMobile && waveformControls}
             {!isMobile && zoomButtons}
             <button
@@ -978,8 +1179,8 @@ export const Timeline: React.FC = () => {
         >
           <div className="timeline-canvas" style={{ width: canvasWidth }}>
             <div
-              className={`time-ruler ${framePx >= 6 ? 'frame-ticks' : ''}`}
-              style={framePx >= 6 ? ({ '--frame-px': `${framePx}px` } as React.CSSProperties) : undefined}
+              className={`time-ruler ${rulerMinorPx >= 4 && rulerMinorPx < majorPx ? 'frame-ticks' : ''}`}
+              style={rulerMinorPx >= 4 ? ({ '--frame-px': `${rulerMinorPx}px` } as React.CSSProperties) : undefined}
               title={t('timeline.scrubHint')}
               {...scrubHandlers}
               onContextMenu={(e) => {
@@ -990,7 +1191,7 @@ export const Timeline: React.FC = () => {
             >
               {ticks.map((sec) => (
                 <div key={sec} className="ruler-tick" style={{ left: sec * zoom }}>
-                  {formatRulerLabel(sec, fps, stepSec)}
+                  {formatRulerTime(sec, fps, stepSec, timelineView.format)}
                 </div>
               ))}
               {project.markers.map((m) => (
@@ -1011,7 +1212,7 @@ export const Timeline: React.FC = () => {
                   }}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
-                    removeMarker(m.id);
+                    setEditingMarker({ id: m.id, x: e.clientX, y: e.clientY });
                   }}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -1020,6 +1221,14 @@ export const Timeline: React.FC = () => {
                 />
               ))}
             </div>
+
+            {gridLayers.length > 0 && (
+              <div
+                className="timeline-grid"
+                aria-hidden="true"
+                style={{ backgroundImage: gridLayers.join(', '), backgroundSize: gridSizes.join(', ') }}
+              />
+            )}
 
             {project.tracks.map((track) => {
               const laneClips = clipsByTrack.get(track.id) ?? [];
@@ -1291,8 +1500,16 @@ export const Timeline: React.FC = () => {
 
             {project.markers.map((marker) => (
               <div key={marker.id} className="timeline-marker-guide" aria-hidden="true"
-                style={{ left: marker.time * zoom, borderColor: marker.color }} />
+                style={{ left: marker.time * zoom, borderColor: marker.color }}>
+                <span className="timeline-marker-name" style={{ background: marker.color }}>{marker.label}</span>
+              </div>
             ))}
+
+            {snapGuide !== null && (
+              <div className="timeline-snap-guide" aria-hidden="true" style={{ left: snapGuide * zoom }}>
+                <span>{formatRulerLabel(snapGuide, fps, 0)}</span>
+              </div>
+            )}
 
             {/* Agulha de corte (Playhead Needle) */}
             <div className={`playhead-needle ${scrubbing ? 'scrubbing' : ''}`} ref={needleRef}>
@@ -1309,6 +1526,15 @@ export const Timeline: React.FC = () => {
           onClose={closeTimelineMenu}
           onRename={setRenamingTrackId}
           onFit={fitToView}
+          onEditMarker={(id, x, y) => setEditingMarker({ id, x, y })}
+        />
+      )}
+      {editingMarker && (
+        <MarkerEditor
+          markerId={editingMarker.id}
+          x={editingMarker.x}
+          y={editingMarker.y}
+          onClose={closeMarkerEditor}
         />
       )}
     </section>

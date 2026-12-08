@@ -54,7 +54,8 @@ export const TimelineContextMenu: React.FC<{
   onClose: () => void;
   onRename: (trackId: string) => void;
   onFit: () => void;
-}> = ({ state, onClose, onRename, onFit }) => {
+  onEditMarker?: (markerId: string, x: number, y: number) => void;
+}> = ({ state, onClose, onRename, onFit, onEditMarker }) => {
   const { t } = useT();
   const ref = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState({ left: state.x, top: state.y });
@@ -144,6 +145,9 @@ export const TimelineContextMenu: React.FC<{
     items = [
       { icon: <MousePointer2 size={14} />, label: t('tctx.playheadHere', { time: formatRulerLabel(marker.time, fps, 0) }),
         onClick: run(() => store.setPlayhead(marker.time)) },
+      ...(onEditMarker
+        ? [{ icon: <Pencil size={14} />, label: t('marker.edit'), onClick: run(() => onEditMarker(marker.id, state.x, state.y)) }]
+        : []),
       { icon: <Trash2 size={14} />, label: t('tctx.removeMarker'), danger: true,
         onClick: run(() => store.removeMarker(marker.id)) },
     ];

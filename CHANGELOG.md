@@ -5,6 +5,14 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.12.0]
+
+- Prévia sem tela preta quando o decodificador atrasa; prévia encaixada e janela destacada ao mesmo tempo, com decodificadores separados por janela; cópia de edição automática para vídeos acima de 1080p ou 30 fps.
+- Troca de proporção com reenquadramento automático: Inteligente (centraliza no assunto), Preencher, Encaixar, Fundo desfocado ou Manter.
+- Guias verticais de alinhamento e magnetismo por pixels entre bordas de clipes, agulha, marcadores e pontos de entrada e saída, também ao aparar (Alt desativa).
+- Grade da timeline (sem grade, normal, fina, por quadro) e formatos de tempo (mm:ss:ff, hh:mm:ss:ff, segundos, quadros).
+- Marcadores com nome e cor editáveis e navegação da agulha entre marcadores (Alt + ← / →).
+
 ## [1.11.0]
 
 - Novo motor de prévia nativo: um decodificador FFmpeg por vídeo, cada um em sua própria thread, entrega o quadro exato da agulha no tamanho da prévia. Arrastar com o play rodando, voltar e atravessar cortes entre arquivos diferentes não congela mais a imagem, com qualquer quantidade de clipes.
