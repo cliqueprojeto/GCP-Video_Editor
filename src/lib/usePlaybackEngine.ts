@@ -592,20 +592,24 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           const tolerance = aligningPrimary ? (naturalCut ? 0.15 : 0.5 / fps) : clip.reversed ? 2 / fps : isAndroid() ? 0.45 : 0.35;
           const canCorrect = clip.id !== lastVideo || aligningPrimary || clip.reversed;
           const forced = forceAlignPrimary && clip.id === lastVideo;
-          if (forced && !el.seeking && el.readyState >= 1) forceAlignPrimary = false;
-          if (canCorrect && !el.seeking && el.readyState >= 1 &&
-              (forced || Math.abs(el.currentTime - target) > tolerance)) {
-            try {
-              if (el instanceof HTMLVideoElement) presentedFrames.current.delete(el);
-              el.currentTime = target;
-              lastSeekTargetRef.current.set(clipId, target);
-              lastSeekAtRef.current.set(clipId, now);
-            } catch {
-              /* metadata not ready */
+          if (canCorrect && !el.seeking && el.readyState >= 1) {
+            if (forced || Math.abs(el.currentTime - target) > tolerance) {
+              try {
+                if (el instanceof HTMLVideoElement) presentedFrames.current.delete(el);
+                el.currentTime = target;
+                lastSeekTargetRef.current.set(clipId, target);
+                lastSeekAtRef.current.set(clipId, now);
+                if (forced) forceAlignPrimary = false;
+                // WebKit sets seeking synchronously. Clear alignment when the request is accepted
+                // so the first decoded frame doesn't immediately trigger another seek.
+                if (aligningPrimary) alignPrimary = false;
+              } catch {
+                /* metadata not ready */
+              }
+            } else if (aligningPrimary) {
+              alignPrimary = false;
             }
           }
-          // A single seek per user move or cut lets the decoder advance until its first callback.
-          if (aligningPrimary && el.readyState >= 1 && !el.seeking) alignPrimary = false;
         } else {
           // Paused: ONLY seek when the playhead target actually moved!
           // Touching sliders, colors, masks, or clicking clips never re-seeks the video.
@@ -733,16 +737,24 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
       return { active, frameTime };
     };
 
-    const getPrimaryVideo = (clips: Iterable<TimelineClip>) => {
+    const getPrimaryVideo = (clips: Iterable<TimelineClip>, currentId?: string) => {
       let primary: TimelineClip | undefined;
       let priority = -1;
+      let ready = false;
       for (const clip of clips) {
         if (clip.kind !== 'video' || clip.reversed || clip.frozen) continue;
         const order = trackPriority.get(clip.trackId) ?? -1;
         const asset = clip.assetId ? assets.get(clip.assetId) : undefined;
-        if (order > priority && asset?.src && !asset.missing) {
+        if (order < 0 || !asset?.src || asset.missing) continue;
+        const reader = mediaRef.current.get(clip.id);
+        const hasFrame = reader instanceof HTMLVideoElement && reader.readyState >= 2 && !reader.seeking;
+        // Keep a running clock when a layer starts above it. A cold upper layer would stall
+        // both the playhead and other readers if it became the clock before its first frame.
+        if (clip.id === currentId && reader instanceof HTMLVideoElement && !reader.error) return clip;
+        if ((hasFrame && !ready) || (hasFrame === ready && order > priority)) {
           primary = clip;
           priority = order;
+          ready = hasFrame;
         }
       }
       return primary;
@@ -1022,12 +1034,13 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         if (isPlaying && o.isClockMaster) {
           const elapsed = playbackChanged ? 0 : Math.min(0.1, Math.max(0, (now - lastAdvanceAt) / 1000));
           const stopAt = st.project.outPoint == null ? projectEnd : Math.min(projectEnd, st.project.outPoint);
-          const primary = o.renderEnabled ? getPrimaryVideo(queryClips(t)) : undefined;
+          const primary = o.renderEnabled ? getPrimaryVideo(queryClips(t), lastVideo) : undefined;
           const reader = primary ? mediaRef.current.get(primary.id) : undefined;
           const alignVideo = playbackChanged || changed || primary?.id !== lastVideo || reader !== lastVideoReader;
           if (alignVideo) {
             naturalCut = !playbackChanged && !changed;
             alignPrimary = true;
+            forceAlignPrimary = false;
             fallbackAt = undefined;
             lastVideo = primary?.id;
             lastVideoReader = reader;
