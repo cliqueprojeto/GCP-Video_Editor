@@ -480,6 +480,18 @@ export class AudioEngine {
     }
   }
 
+  /** Seconds rendered by the graph but still queued before the output device. */
+  getOutputDelay(now: number): number | undefined {
+    const ctx = this.ctx;
+    if (ctx?.state !== 'running') return undefined;
+    const stamp = ctx.getOutputTimestamp?.();
+    if (stamp?.contextTime !== undefined && stamp.performanceTime && now - stamp.performanceTime < 500) {
+      return Math.max(0, ctx.currentTime - stamp.contextTime - (now - stamp.performanceTime) / 1000);
+    }
+    if (ctx.outputLatency > 0) return (ctx.baseLatency || 0) + ctx.outputLatency;
+    return undefined;
+  }
+
   setMasterVolume(volume: number): void {
     const ctx = this.getContext();
     if (!ctx || !this.masterGain) return;

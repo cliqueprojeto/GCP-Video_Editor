@@ -1309,7 +1309,7 @@ dependencies = [
 
 [[package]]
 name = "gcp-video-editor"
-version = "1.13.1"
+version = "1.13.2"
 dependencies = [
  "axum",
  "base64 0.22.1",

@@ -3365,23 +3365,6 @@ textarea::placeholder {
   margin-bottom: 12px;
 }
 
-.preview-detached-badge {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 6;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--accent);
-  background: rgba(10, 14, 22, 0.78);
-  color: var(--accent);
-  font-size: 11px;
-  cursor: pointer;
-}
-
 /* Vertical alignment guide while a clip is dragged or trimmed (magnetism). */
 .timeline-snap-guide {
   position: absolute;

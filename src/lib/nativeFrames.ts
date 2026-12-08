@@ -60,7 +60,6 @@ export class NativeFrameClient {
   private sources = new Map<string, SourceState>();
   private failedPaths = new Set<string>();
   private lastRelease = 0;
-  presented = 0;
 
   constructor(private readonly onFrame: () => void) {}
 
@@ -87,27 +86,23 @@ export class NativeFrameClient {
   }
 
   /** Records the bitmap now on screen for `spec`, kept until another one replaces it. */
-  markShown(spec: NativeSpec, index: number): void {
+  markShown(spec: NativeSpec, index: number): boolean {
     const s = this.sources.get(specKey(spec));
-    if (s?.frames.has(index)) s.shown = index;
-  }
-
-  /** The last bitmap shown for `spec`, while the decoder catches up with the needle. */
-  held(spec: NativeSpec): ImageBitmap | undefined {
-    const s = this.sources.get(specKey(spec));
-    return s?.shown === undefined ? undefined : s.frames.get(s.shown);
+    if (!s || s.shown === index || !s.frames.has(index)) return false;
+    s.shown = index;
+    return true;
   }
 
   /** Closest decoded bitmap at or before `index` (`before`) or on either side, within `range`. */
-  nearest(spec: NativeSpec, index: number, range: number, before = false): ImageBitmap | undefined {
+  nearest(spec: NativeSpec, index: number, range: number, before = false): [number, ImageBitmap] | undefined {
     const s = this.sources.get(specKey(spec));
     if (!s) return undefined;
-    let best: ImageBitmap | undefined;
+    let best: [number, ImageBitmap] | undefined;
     let bestDistance = Infinity;
     for (const [i, bitmap] of s.frames) {
       const d = before ? index - i : Math.abs(index - i);
       if (d >= 0 && d <= range && d < bestDistance) {
-        best = bitmap;
+        best = [i, bitmap];
         bestDistance = d;
       }
     }

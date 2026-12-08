@@ -1,7 +1,7 @@
 import { performanceStart, recordPreviewPerformance } from './previewPerformance';
 import { indexClipIntervals } from './clipIntervals';
 /**
- * Real-time preview engine shared by the editor preview and the detached (second monitor) preview.
+ * Real-time transport and compositor for the editor and its external display.
  *
  * Desktop scrubbing coalesces seeks and keeps the last composition visible until
  * the decoder delivers the requested position. Android retains its texture recovery path.
@@ -40,11 +40,8 @@ type VideoWithVfc = HTMLVideoElement & {
 export interface PlaybackEngineOptions {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   viewportRef: React.RefObject<HTMLElement | null>;
-  /** Advances the playhead and plays audio (editor window). The detached window only draws. */
-  isClockMaster: boolean;
-  withAudio: boolean;
-  /** When false the canvas is not drawn (preview detached to another window). */
-  renderEnabled: boolean;
+  onFrame?: (canvas: HTMLCanvasElement) => void;
+  keepRendering?: boolean;
   selectedClipId?: string | null;
   activeStrokeRef?: React.RefObject<DrawingStroke | null>;
   /** Report media that cannot be decoded (editor window converts it automatically). */
@@ -53,7 +50,6 @@ export interface PlaybackEngineOptions {
   onNeedAudio?: (assetId: string) => void;
   /** A native source is read from its original file: the editor may build an editing copy. */
   onNeedOptimize?: (assetId: string) => void;
-  maxCanvasEdge?: number;
 }
 
 let hiddenHost: HTMLDivElement | null = null;
@@ -259,6 +255,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
   const lastCallbackAt = useRef(new WeakMap<HTMLVideoElement, number>());
   const viewportSize = useRef({ width: 0, height: 0 });
   const dirtyRef = useRef(true);
+  const watchdogTick = useRef<((now: number) => void) | null>(null);
   const mutedFallbackRef = useRef<Set<string>>(new Set());
   /** Idle decoders kept open so the next clip of the same file only needs a seek. */
   const parkedRef = useRef<{ src: string; element: HTMLMediaElement }[]>([]);
@@ -284,6 +281,12 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
   const previewQuality = useEditorStore((s) => s.settings.hardware.previewQuality);
 
   useEffect(() => {
+    if (!opts.keepRendering) return;
+    const timer = window.setInterval(() => watchdogTick.current?.(performance.now()), 1000 / 60);
+    return () => window.clearInterval(timer);
+  }, [opts.keepRendering]);
+
+  useEffect(() => {
     const viewport = opts.viewportRef.current;
     if (!viewport) return;
     const observer = new ResizeObserver(([entry]) => {
@@ -292,7 +295,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
     });
     observer.observe(viewport);
     return () => observer.disconnect();
-  }, [opts.viewportRef, opts.renderEnabled]);
+  }, [opts.viewportRef]);
 
   // Media is opened by the playback loop for active clips and the next cuts.
   useEffect(() => {
@@ -308,7 +311,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
   // Anything that changes the picture marks the frame dirty
   useEffect(() => {
     dirtyRef.current = true;
-  }, [project, previewQuality, opts.selectedClipId, opts.renderEnabled]);
+  }, [project, previewQuality, opts.selectedClipId]);
 
   // Resume Web Audio when playback starts (user gesture just happened) and pause sidebar CSS animations
   const playing = useEditorStore((s) => s.playing);
@@ -316,7 +319,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
     if (typeof document !== 'undefined') {
       document.documentElement.classList.toggle('is-playing', playing);
     }
-    if (playing && opts.withAudio) void audioEngine.resume();
+    if (playing) void audioEngine.resume();
     if (!playing) {
       for (const el of mediaRef.current.values()) {
         if (el instanceof HTMLMediaElement && !el.paused) el.pause();
@@ -329,7 +332,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
         document.documentElement.classList.remove('is-playing');
       }
     };
-  }, [playing, opts.withAudio]);
+  }, [playing]);
 
   // Keep chroma-key preview processing width aligned with preview quality (export sets 1920)
   useEffect(() => {
@@ -417,16 +420,17 @@ ${target.toFixed(6)}`;
     const audioUrls = new Map<string, string | null>();
     const audioRequested = new Set<string>();
     const optimizeRequested = new Set<string>();
-    let gateClipId: string | undefined;
     /** A paused sound reader still has to reach the needle: keep the loop running. */
     let syncAgain = false;
     /** Audio copies whose playback stalled in this WebView: the clip sounds from its video file. */
     const brokenCopies = new Set<string>();
     let playStartedAt = 0;
-    let gateStartedAt = 0;
     let masterClipId: string | undefined;
+    let masterReader: HTMLMediaElement | undefined;
     let masterTime = -1;
     let masterProgressAt = 0;
+    let masterLocked = false;
+    let reanchorAudio = false;
     const debug = { mode: 'webview' as 'native' | 'webview', presented: 0, waiting: 0, native };
     (window as unknown as { __gcpPreview?: typeof debug }).__gcpPreview = debug;
 
@@ -676,8 +680,13 @@ ${target.toFixed(6)}`;
       }
     };
 
+    const isAudible = (clip: TimelineClip, asset: MediaAsset) => {
+      const track = tracks.get(clip.trackId);
+      return Boolean(asset.hasAudio && track &&
+        !track.muted && (!soloActive || track.solo) && !clip.audio.muted && !clip.audioDetached);
+    };
+
     const syncMedia = (t: number, isPlaying: boolean, proj: ProjectData, now: number) => {
-      const o = optsRef.current;
       syncAgain = false;
       const active = new Map<string, { clip: TimelineClip; trackVol: number; audible: boolean }>();
       const upcoming: { clip: TimelineClip; asset: MediaAsset }[] = [];
@@ -691,16 +700,8 @@ ${target.toFixed(6)}`;
         const asset = assets.get(clip.assetId);
         if (!asset?.src || asset.missing) continue;
         const track = tracks.get(clip.trackId);
-        const visual = (clip.kind === 'video' || clip.kind === 'image') && !track?.hidden && o.renderEnabled;
-        const audible = Boolean(
-          asset.hasAudio &&
-          o.withAudio &&
-          track &&
-          !track.muted &&
-          (!soloActive || track.solo) &&
-          !clip.audio.muted &&
-          !clip.audioDetached,
-        );
+        const visual = (clip.kind === 'video' || clip.kind === 'image') && !track?.hidden;
+        const audible = isAudible(clip, asset);
         if (audible && (clip.audio.normalizeLufs || clip.audio.autoDucking || clip.kind === 'voiceover')) {
           prefetchDynamicsEnvelope(asset);
         }
@@ -830,20 +831,13 @@ ${target.toFixed(6)}`;
         const fps = proj.fps || 30;
         const nativeSound = nativeAudible.has(clipId) || nativeActive.has(clipId);
 
-        if (isPlaying && nativeSound) {
-          // Master hardware audio drives the native video clock directly (0ms lip-sync drift).
-          // Secondary tracks (and any WebAudio-DSP track) stay tightly synced to the clock without
-          // permanently memorizing startup offsets.
-          const isHardwareMaster = clipId === masterClipId && !dspElementsRef.current.has(el);
+        if (isPlaying && (nativeSound || clip.kind !== 'video' && nativeEnabled())) {
+          const followsOutput = masterLocked && el === masterReader;
           const lastSeek = lastSeekAtRef.current.get(clipId) ?? 0;
           const drift = Math.abs(el.currentTime - target);
-          const tolerance = isHardwareMaster
-            ? 0.25
-            : dspElementsRef.current.has(el)
-              ? 0.22
-              : 0.09;
-          const cooldown = isHardwareMaster ? 900 : dspElementsRef.current.has(el) ? 1200 : 650;
-          if (!el.seeking && el.readyState >= 1 && now - lastSeek > cooldown && drift > tolerance) {
+          const tolerance = reanchorAudio ? 0.5 / fps : 0.09;
+          if ((!followsOutput || reanchorAudio) && !el.seeking && el.readyState >= 1 &&
+              (reanchorAudio || now - lastSeek > 650) && drift > tolerance) {
             try {
               el.currentTime = target;
               lastSeekAtRef.current.set(clipId, now);
@@ -1104,9 +1098,7 @@ ${target.toFixed(6)}`;
       const out = new Map<string, MediaSource>();
       let needsRetry = false;
       let waitingForFrame = false;
-      const primaryId = optsRef.current.isClockMaster
-        ? lastVideo
-        : getPrimaryVideo(queryClips(t))?.id;
+      const primaryId = lastVideo;
       for (const [clipId, entry] of active.entries()) {
         if (tracks.get(entry.clip.trackId)?.hidden) continue;
         const spec = nativeNow.get(clipId);
@@ -1118,24 +1110,19 @@ ${target.toFixed(6)}`;
           const exact = native.get(spec, index);
           if (exact) {
             out.set(clipId, exact);
-            native.markShown(spec, index);
-            debug.presented++;
+            if (native.markShown(spec, index)) debug.presented++;
             continue;
           }
           const moved = now - lastMoveAt < 250;
-          const range = isPlaying && !moved ? Math.round(spec.rate * 0.75) : Math.round(spec.rate * 2);
-          const near = isPlaying || moved ? native.nearest(spec, index, range, isPlaying && !moved) : undefined;
-          // A decoder that falls behind (heavy file, busy machine) keeps showing its newest
-          // picture: the layer is never dropped to black while the next frame is on its way.
-          const fallback = near ?? (isPlaying ? native.held(spec) : undefined);
-          if (fallback) {
-            out.set(clipId, fallback);
-            needsRetry = true;
-          } else if (isPlaying && now - gateStartedAt > 450) {
-            // Never freeze the entire canvas indefinitely after a cut if one native layer is still warming up.
-            debug.waiting++;
+          const near = isPlaying || moved
+            ? native.nearest(spec, index, isPlaying ? 2 : Math.round(spec.rate * 2), isPlaying)
+            : undefined;
+          if (near) {
+            out.set(clipId, near[1]);
+            if (native.markShown(spec, near[0])) debug.presented++;
             needsRetry = true;
           } else {
+            // Hold the last composition while decoding catches up with the audio clock.
             debug.waiting++;
             waitingForFrame = true;
           }
@@ -1291,7 +1278,7 @@ ${target.toFixed(6)}`;
     ): boolean => {
       const o = optsRef.current;
       const canvas = o.canvasRef.current;
-      if (!canvas || !o.renderEnabled) return false;
+      if (!canvas) return false;
       const st = useEditorStore.getState();
       const proj = st.project;
       const quality = st.settings.hardware.previewQuality;
@@ -1316,8 +1303,8 @@ ${target.toFixed(6)}`;
       const cssHeight = Math.max(1, Math.floor(proj.height * fit));
       if (canvas.style.width !== `${cssWidth}px`) canvas.style.width = `${cssWidth}px`;
       if (canvas.style.height !== `${cssHeight}px`) canvas.style.height = `${cssHeight}px`;
-      const monitorScale = Math.min(fit, 1);
-      const maxEdge = Math.min(o.maxCanvasEdge ?? 1920, previewMaxEdge(quality));
+      const monitorScale = o.keepRendering ? 1 : Math.min(fit, 1);
+      const maxEdge = Math.min(1920, previewMaxEdge(quality));
       const minFloorScale = Math.min(1, 320 / Math.max(proj.width, proj.height));
       const baseScale = Math.min(scale, monitorScale, maxEdge / Math.max(proj.width, proj.height));
       const renderScale = Math.max(minFloorScale, baseScale);
@@ -1338,6 +1325,7 @@ ${target.toFixed(6)}`;
         candidateClips: queryClips(t, t, true),
       });
       recordPreviewPerformance('composition', drawProbe, sources.size);
+      o.onFrame?.(canvas);
       if (!isPlaying && !needsRetry && t === st.playhead) {
         recordPreviewPerformance('seek-to-canvas', seekStarted);
         seekStarted = undefined;
@@ -1364,96 +1352,71 @@ ${target.toFixed(6)}`;
     let nextRenderAt = 0;
 
     /**
-     * Clock of the native engine: the wall clock. A media element's `currentTime` is not what is
-     * heard (WebKitGTK reports the Web Audio buffer, about a second ahead), so it never drives the
-     * needle. At play start the needle waits for the sound to start, and at a cut to a source whose
-     * first frame is not decoded yet it waits for that frame (at most 0.9 s) instead of running
-     * ahead of the picture. Returns undefined when no native clip is on screen.
+     * On desktop the native decoder serves frames for the transport position.
+     * Audio output supplies that position when measurable. Decoder load never
+     * stalls the transport after it starts, so a late picture skips ahead.
      */
-    const nativeClockAdvance = (t: number, elapsed: number, now: number, restarted: boolean): number | undefined => {
-      if (!optsRef.current.renderEnabled || !nativeEnabled()) return undefined;
-      let top: TimelineClip | undefined;
-      let topSpec: NativeSpec | undefined;
-      let topOrder = -1;
-      let anyNative = false;
-      for (const clip of queryClips(t)) {
-        if (clip.kind !== 'video' || !clip.assetId) continue;
-        const spec = nativeSpecFor(clip, assets.get(clip.assetId));
-        if (!spec || tracks.get(clip.trackId)?.hidden) continue;
-        anyNative = true;
-        const order = trackPriority.get(clip.trackId) ?? -1;
-        if (order > topOrder) {
-          top = clip;
-          topSpec = spec;
-          topOrder = order;
-        }
-      }
-      if (!anyNative || !top || !topSpec) return undefined;
+    const advanceFromAudio = (t: number, elapsed: number, now: number, restarted: boolean): number => {
       if (restarted) {
         playStartedAt = now;
-        gateClipId = undefined;
         masterClipId = undefined;
+        masterReader = undefined;
+        masterLocked = false;
+      }
+
+      const candidates = queryClips(t).filter((clip) => {
+        if (!clip.assetId || clip.reversed || clip.frozen) return false;
+        const asset = assets.get(clip.assetId);
+        return Boolean(asset?.src && !asset.missing && isAudible(clip, asset));
+      });
+      const read = (clip: TimelineClip) => {
+        const reader = mediaRef.current.get(clip.id);
+        return reader instanceof HTMLMediaElement && !reader.muted && !reader.error && !reader.ended
+          ? reader : undefined;
+      };
+      const masterClip = candidates.find((clip) => clip.id === masterClipId && read(clip)) ??
+        candidates.find((clip) => read(clip));
+      const reader = masterClip && read(masterClip);
+      if (reader !== masterReader) {
+        masterReader = reader;
         masterTime = -1;
         masterProgressAt = 0;
+        masterLocked = false;
       }
-      if (top.id !== gateClipId) {
-        gateClipId = top.id;
-        gateStartedAt = now;
-      }
-      const index = frameIndex(mediaTimeFor(top, t), topSpec.rate);
-      const pictureReady = Boolean(native.get(topSpec, index) || native.nearest(topSpec, index, 2, true));
-      if (!pictureReady && now - gateStartedAt < 450) return t;
-
-      // Master sound: the clip on screen when it is audible, else any audible active clip.
-      const audibleReader = (clip: TimelineClip | undefined) => {
-        const el = clip ? mediaRef.current.get(clip.id) : undefined;
-        return el instanceof HTMLMediaElement && !el.muted && !el.error && !clip?.reversed && !clip?.frozen ? el : undefined;
-      };
-      let masterClip = masterClipId ? clipsById.get(masterClipId) : undefined;
-      if (!masterClip || t < masterClip.start || t >= masterClip.start + masterClip.duration || !audibleReader(masterClip)) {
-        masterClip = audibleReader(top) ? top : queryClips(t).find((clip) => audibleReader(clip));
-        if (masterClip?.id !== masterClipId) {
-          masterClipId = masterClip?.id;
-          masterTime = -1;
-          masterProgressAt = 0;
+      masterClipId = masterClip?.id;
+      if (reader && masterClip) {
+        if (!reader.paused && !reader.seeking && reader.readyState >= 2 &&
+            Math.abs(reader.currentTime - masterTime) > 0.0001) {
+          if (masterTime >= 0) masterProgressAt = now;
+          masterTime = reader.currentTime;
         }
-      }
-      const next = t + elapsed;
-      const master = audibleReader(masterClip);
-      if (master && masterClip) {
-        if (Math.abs(master.currentTime - masterTime) > 1e-4) {
-          if (masterTime >= 0 && !master.paused && !master.seeking) masterProgressAt = now;
-          masterTime = master.currentTime;
-        }
-        // The sound output is still starting: the picture waits for it (at most 0.5 s).
-        if (masterProgressAt === 0 && now - playStartedAt < 350) return t;
-        // An audio copy that this WebView cannot play (the reader sits still while playing) is
-        // dropped: the clip sounds from its own file again.
-        const asset = masterClip.assetId ? assets.get(masterClip.assetId) : undefined;
+        const asset = assets.get(masterClip.assetId!);
         const copyUrl = asset?.audioPath ? audioUrls.get(asset.audioPath) : undefined;
-        if (asset?.audioPath && copyUrl && master.getAttribute('data-src') === copyUrl && !master.paused &&
-            !master.seeking && now - Math.max(masterProgressAt, playStartedAt) > 1200 &&
-            now - (lastSeekAtRef.current.get(masterClip.id) ?? 0) > 1200) {
+        if (asset?.audioPath && copyUrl && reader.getAttribute('data-src') === copyUrl && !reader.paused &&
+            !reader.seeking && now - Math.max(masterProgressAt, playStartedAt) > 1200) {
           brokenCopies.add(asset.audioPath);
           dirtyRef.current = true;
         }
-        // Hardware audio (no WebAudio graph) is the master clock: the picture follows the
-        // sound the user hears, so lip-sync does not drift. Big gaps (a seek still landing)
-        // and WebAudio-routed readers keep the wall clock.
-        if (!dspElementsRef.current.has(master) && !master.paused && !master.seeking &&
-            master.readyState >= 2 && masterProgressAt > 0) {
-          const heard = masterClip.start + (master.currentTime - (masterClip.trimStart || 0)) / (masterClip.speed || 1);
-          if (Math.abs(heard - t) < 0.3) {
-            const locked = Math.max(t, Math.min(heard, t + Math.max(0.05, elapsed * 2)));
-            return Math.min(locked, top.start + top.duration + 1);
+        const delay = dspElementsRef.current.has(reader) ? audioEngine.getOutputDelay(now) : 0;
+        if (delay !== undefined && !reader.paused && !reader.seeking && masterProgressAt > 0 &&
+            now - masterProgressAt < 200) {
+          const heard = masterClip.start + (reader.currentTime - (masterClip.trimStart || 0)) /
+            (masterClip.speed || 1) - delay;
+          if (masterLocked || Math.abs(heard - t) < 0.15) {
+            masterLocked = true;
+            return Math.max(t, heard);
           }
         }
+        masterLocked = false;
+        if (delay === undefined && masterProgressAt > 0) return t + elapsed;
       }
-      return Math.max(t, Math.min(next, top.start + top.duration + 1));
+      // Give the output a bounded preroll on an explicit play or seek. Cuts
+      // during playback keep moving, including across silent parts of the edit.
+      if (candidates.length && now - playStartedAt < 500) return t;
+      return t + elapsed;
     };
 
     const tick = (now: number) => {
-      const o = optsRef.current;
       const st = useEditorStore.getState();
       if (st.project !== indexedProject) {
         const previousProject = indexedProject;
@@ -1507,11 +1470,16 @@ ${target.toFixed(6)}`;
         const targetFps = Math.min(fps, st.settings.hardware.previewQuality === 'quarter' ? 24 : lowSpec ? 30 : 60);
         const interval = 1000 / targetFps;
         handOverContinuations(t);
-        if (isPlaying && o.isClockMaster) {
-          const elapsed = playbackChanged ? 0 : Math.min(0.1, Math.max(0, (now - lastAdvanceAt) / 1000));
+        if (isPlaying) {
+          const wallElapsed = playbackChanged || changed ? 0 : Math.max(0, (now - lastAdvanceAt) / 1000);
+          const elapsed = Math.min(0.1, wallElapsed);
           // In/Out marks the export range. Normal playback covers the whole edit.
           const stopAt = projectEnd;
-          const primary = o.renderEnabled ? getPrimaryVideo(queryClips(t), lastVideo) : undefined;
+          const visibleClips = queryClips(t);
+          const hasNativeVideo = visibleClips.some((clip) => clip.assetId && !tracks.get(clip.trackId)?.hidden &&
+            nativeSpecFor(clip, assets.get(clip.assetId)));
+          const primary = !hasNativeVideo ? getPrimaryVideo(visibleClips, lastVideo) : undefined;
+          reanchorAudio = (playbackChanged || changed) && nativeEnabled();
           const reader = primary ? mediaRef.current.get(primary.id) : undefined;
           const alignVideo = playbackChanged || changed || primary?.id !== lastVideo || reader !== lastVideoReader;
           if (alignVideo) {
@@ -1530,11 +1498,9 @@ ${target.toFixed(6)}`;
           }
 
           let next = t + elapsed;
-          const nativeClock = nativeClockAdvance(t, elapsed, now, playbackChanged || changed);
-          if (nativeClock !== undefined) {
-            clockHasVideo = true;
-            next = nativeClock;
-            lastVideo = undefined;
+          if (!primary && nativeEnabled()) {
+            clockHasVideo = hasNativeVideo;
+            next = advanceFromAudio(t, wallElapsed, now, playbackChanged || changed);
           } else if (primary) {
             clockHasVideo = true;
             next = t;
@@ -1647,25 +1613,37 @@ ${target.toFixed(6)}`;
         handOverContinuations(t);
         const syncStarted = performanceStart();
         const { active, frameTime } = syncMedia(t, isPlaying, st.project, now);
+        reanchorAudio = false;
         recordPreviewPerformance('media-sync', syncStarted, active.size);
         if (!isPlaying || !clockHasVideo || playbackChanged || changed || t !== st.playhead || dirtyRef.current) {
           dirtyRef.current = draw(frameTime, active, isPlaying, now) || frameTime !== t || syncAgain;
         } else if (syncAgain) {
           dirtyRef.current = true;
         }
-        if (o.isClockMaster && t !== st.playhead) st.setPlayhead(t);
+        if (t !== st.playhead) st.setPlayhead(t);
         lastAdvanceAt = now;
         lastPlayhead = t;
         wasPlaying = isPlaying;
         nextRenderAt = isPlaying ? Math.max(now, nextRenderAt + interval) : 0;
       }
-      raf = requestAnimationFrame(tick);
     };
 
-    raf = requestAnimationFrame(tick);
+    // A covered editor window may stop receiving display callbacks. Only use
+    // the timer while the detached display is active and those callbacks stop.
+    let lastDisplayTick = performance.now();
+    const onDisplayTick = (now: number) => {
+      lastDisplayTick = now;
+      tick(now);
+      raf = requestAnimationFrame(onDisplayTick);
+    };
+    raf = requestAnimationFrame(onDisplayTick);
+    watchdogTick.current = (now) => {
+      if (now - lastDisplayTick > 80) tick(now);
+    };
     return () => {
       disposed = true;
       cancelAnimationFrame(raf);
+      watchdogTick.current = null;
       native.dispose();
     };
   }, []);

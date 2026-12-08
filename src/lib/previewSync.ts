@@ -3,14 +3,14 @@
  * (second monitor). Both windows share the same origin, so a BroadcastChannel is enough;
  * the editor stays the playback clock and audio source, the external window only draws.
  */
-import type { ProjectData, HardwareSettings } from '../types/editor';
 import { getGcpNative, isAndroid, isTauri } from './platform';
 
 export type PreviewMessage =
   | { type: 'hello' }
-  | { type: 'project'; project: ProjectData }
-  | { type: 'clock'; playhead: number; playing: boolean }
-  | { type: 'engine'; ffmpegAvailable: boolean; hardware: Partial<HardwareSettings> }
+  | { type: 'requestHello' }
+  | { type: 'clock'; playhead: number; playing: boolean; fps: number }
+  | { type: 'frame'; picture: ImageBitmap | Blob }
+  | { type: 'framePresented' }
   | { type: 'command'; cmd: 'togglePlay' | 'dock' | 'step' | 'seek'; value?: number }
   | { type: 'closed' };
 
@@ -18,11 +18,11 @@ const CHANNEL = 'gcp-video-preview';
 export const PREVIEW_WINDOW_LABEL = 'preview';
 
 export function openPreviewChannel(onMessage: (msg: PreviewMessage) => void): {
-  post: (msg: PreviewMessage) => void;
+  post: (msg: PreviewMessage) => boolean;
   close: () => void;
 } {
   if (typeof BroadcastChannel === 'undefined') {
-    return { post: () => {}, close: () => {} };
+    return { post: () => false, close: () => {} };
   }
   const ch = new BroadcastChannel(CHANNEL);
   ch.onmessage = (ev: MessageEvent<PreviewMessage>) => {
@@ -32,11 +32,68 @@ export function openPreviewChannel(onMessage: (msg: PreviewMessage) => void): {
     post: (msg) => {
       try {
         ch.postMessage(msg);
+        return true;
       } catch {
-        /* window closing */
+        return false;
       }
     },
     close: () => ch.close(),
+  };
+}
+
+/** Send at most one composed picture at a time. A slow display skips intermediate frames. */
+export function mirrorPreviewFrames(post: ReturnType<typeof openPreviewChannel>['post']) {
+  let latest: HTMLCanvasElement | undefined;
+  let connected = false;
+  let pending = false;
+  let bitmapSupported = typeof createImageBitmap === 'function';
+  let closed = false;
+
+  const send = async () => {
+    const canvas = latest;
+    if (!connected || pending || closed || !canvas) return;
+    pending = true;
+    latest = undefined;
+    try {
+      if (bitmapSupported) {
+        let bitmap: ImageBitmap | undefined;
+        try {
+          bitmap = await createImageBitmap(canvas);
+          if (!closed && post({ type: 'frame', picture: bitmap })) return;
+        } catch {
+          // Some WebKit builds cannot serialize ImageBitmap over BroadcastChannel.
+        } finally {
+          bitmap?.close();
+        }
+        bitmapSupported = false;
+      }
+      if (!closed) {
+        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.88));
+        if (!closed && blob && post({ type: 'frame', picture: blob })) return;
+      }
+    } catch {
+      // The canvas can be temporarily unavailable while the window is closing.
+    }
+    pending = false;
+  };
+
+  return {
+    offer(canvas: HTMLCanvasElement) {
+      latest = canvas;
+      void send();
+    },
+    connect() {
+      connected = true;
+      void send();
+    },
+    acknowledge() {
+      pending = false;
+      void send();
+    },
+    close() {
+      closed = true;
+      latest = undefined;
+    },
   };
 }
 
@@ -54,7 +111,7 @@ let browserPopup: Window | null = null;
  * Opens the external preview. With several monitors it goes straight to the monitor that does
  * not hold the editor, in full screen; with one monitor it opens as a floating window.
  */
-export async function openDetachedPreview(title: string): Promise<boolean> {
+export async function openDetachedPreview(title: string, onClose: () => void): Promise<boolean> {
   if (isTauri()) {
     try {
       const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
@@ -94,6 +151,7 @@ export async function openDetachedPreview(title: string): Promise<boolean> {
         void win.once('tauri://created', () => resolve());
         void win.once('tauri://error', (e) => reject(new Error(String(e.payload))));
       });
+      await win.once('tauri://destroyed', onClose).catch(() => {});
       return true;
     } catch {
       return false;

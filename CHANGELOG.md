@@ -5,6 +5,11 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.13.2]
+
+- A prévia destacada exibe os quadros do compositor do editor. O áudio e o transporte continuam no editor ao destacar ou recolher a janela.
+- Na prévia nativa, o transporte acompanha o áudio quando sua posição está disponível. A decodificação de vídeo busca os quadros dessa posição e recupera atrasos sem interromper o áudio.
+
 ## [1.13.1]
 
 - **Motor nativo de prévia estável:** pedidos antecipados de quadros ancorados na agulha (sem reiniciar o FFmpeg em loop), JPEG mais leve, decodificação limitada em telas HiDPI e compatibilidade com FFmpeg 4–8.
