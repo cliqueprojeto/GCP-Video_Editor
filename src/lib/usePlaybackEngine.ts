@@ -327,6 +327,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
     let wasPlaying = false;
     let frameCounter = 0;
     let naturalCut = false;
+    let recoveringCut = false;
     /** Set by the stall watchdog: the next sync re-seeks the primary decoder even within tolerance. */
     let forceAlignPrimary = false;
     let lastKickAt = 0;
@@ -1039,7 +1040,9 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
           const reader = primary ? mediaRef.current.get(primary.id) : undefined;
           const alignVideo = playbackChanged || changed || primary?.id !== lastVideo || reader !== lastVideoReader;
           if (alignVideo) {
+            // Reader replacement at the same playhead is also a cut for the clock.
             naturalCut = !playbackChanged && !changed;
+            if (!naturalCut) recoveringCut = false;
             alignPrimary = true;
             forceAlignPrimary = false;
             fallbackAt = undefined;
@@ -1092,6 +1095,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
               }
             }
             if (next > t) {
+              recoveringCut = false;
               lastClockMovement = now;
               stallProgressAt = now;
               if (video instanceof HTMLMediaElement) stallMediaTime = video.currentTime;
@@ -1131,8 +1135,11 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
             }
             // A different file or a proxy replacement may still be opening. Keep timeline time
             // and other audio tracks moving while the visual preview holds its latest frame.
-            if (next <= t && stalledFor >= Math.max(50, 2000 / targetFps)) {
-              if (video instanceof HTMLVideoElement && !video.seeking && video.readyState >= 2 &&
+            const coldCut = naturalCut && !videoReady && (!(video instanceof HTMLVideoElement) ||
+              video.readyState < 2 || video.paused || video.seeking);
+            if (coldCut && stalledFor >= Math.max(50, 2000 / targetFps)) recoveringCut = true;
+            if (next <= t && (recoveringCut || stalledFor >= 3000 && now - stallProgressAt >= 3000)) {
+              if (recoveringCut && video instanceof HTMLVideoElement && !video.seeking && video.readyState >= 2 &&
                   mediaTimeFor(primary, t) - video.currentTime > 0.25 &&
                   now - (lastSeekAtRef.current.get(primary.id) ?? 0) > 500) {
                 alignPrimary = true;
@@ -1144,6 +1151,7 @@ export function usePlaybackEngine(opts: PlaybackEngineOptions): { markDirty: () 
             if (now - lastClockMovement > 700) videoReady = false;
           } else {
             videoReady = false;
+            recoveringCut = false;
           }
           t = Math.min(next, Math.max(0, stopAt));
           if (projectEnd <= 0 || t >= stopAt) {
