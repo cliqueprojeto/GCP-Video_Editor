@@ -1309,7 +1309,7 @@ dependencies = [
 
 [[package]]
 name = "gcp-video-editor"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1324,6 +1324,7 @@ dependencies = [
  "tauri-plugin-http",
  "tauri-plugin-notification",
  "tauri-plugin-opener",
+ "tempfile",
  "tokio",
  "tower",
  "tower-http",

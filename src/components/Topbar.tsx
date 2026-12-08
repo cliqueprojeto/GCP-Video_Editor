@@ -17,7 +17,9 @@ import {
   Undo2,
   Wand2,
   MoreVertical,
+  X,
 } from 'lucide-react';
+import type { RequestProjectAction } from './ProjectsModal';
 import { Logo } from './Logo';
 import { useEditorStore } from '../store/editorStore';
 import { useUiStore, toast } from '../store/uiStore';
@@ -25,7 +27,8 @@ import { useT } from '../i18n';
 import { resolveTheme } from '../lib/themes';
 import type { Lang } from '../types/editor';
 
-export const Topbar: React.FC = () => {
+export const Topbar: React.FC<{ requestProjectAction: RequestProjectAction; closeProject: () => void }> =
+  ({ requestProjectAction, closeProject }) => {
   const { t, lang } = useT();
   const project = useEditorStore((s) => s.project);
   const settings = useEditorStore((s) => s.settings);
@@ -39,12 +42,28 @@ export const Topbar: React.FC = () => {
   const undo = useEditorStore((s) => s.undo);
   const redo = useEditorStore((s) => s.redo);
   const newProject = useEditorStore((s) => s.newProject);
+  const projectDirty = useEditorStore((s) => s.projectDirty);
   const saveProjectFile = useEditorStore((s) => s.saveProjectFile);
   const openProjectFile = useEditorStore((s) => s.openProjectFile);
 
   const openModal = useUiStore((s) => s.openModal);
   const setSettingsTab = useUiStore((s) => s.setSettingsTab);
   const updateRelease = useUiStore((s) => s.updateRelease);
+
+  const save = () => {
+    void saveProjectFile()
+      .then((ok) => { if (ok) toast(t('toast.projectSaved'), 'ok'); })
+      .catch(() => toast(t('toast.projectSaveFailed'), 'error'));
+  };
+  const open = () => requestProjectAction(async () => {
+    const ok = await openProjectFile();
+    if (ok) toast(t('toast.projectLoaded'), 'ok');
+    return ok;
+  });
+  const create = () => requestProjectAction(() => {
+    newProject(project.aspectRatio);
+    toast(t('toast.newProject'), 'ok');
+  });
 
   const currentScheme = resolveTheme(settings.theme).scheme;
 
@@ -119,27 +138,25 @@ export const Topbar: React.FC = () => {
               <button
                 className="topbar-menu-item"
                 onClick={run(() => {
-                  newProject(project.aspectRatio);
-                  toast(t('toast.newProject'), 'ok');
+                  create();
                 })}
               >
                 <Plus size={15} /> {t('topbar.newProject')}
               </button>
               <button
                 className="topbar-menu-item"
-                onClick={run(async () => {
-                  if (await openProjectFile()) toast(t('toast.projectLoaded'), 'ok');
-                })}
+                onClick={run(open)}
               >
                 <FolderOpen size={15} /> {t('topbar.openProject')}
               </button>
               <button
                 className="topbar-menu-item"
-                onClick={run(async () => {
-                  if (await saveProjectFile()) toast(t('toast.projectSaved'), 'ok');
-                })}
+                onClick={run(save)}
               >
                 <Save size={15} /> {t('topbar.saveProject')}
+              </button>
+              <button className="topbar-menu-item" onClick={run(closeProject)}>
+                {t('projects.closeEditorProject')}
               </button>
               <div className="segmented lang-pill" style={{ width: '100%' }} aria-label={t('settings.language')}>
                 {(['pt', 'en', 'es'] as Lang[]).map((code) => (
@@ -203,35 +220,27 @@ export const Topbar: React.FC = () => {
             <button
               className="icon-btn"
               title={t('topbar.newProject')}
-              onClick={() => {
-                newProject(project.aspectRatio);
-                toast(t('toast.newProject'), 'ok');
-              }}
+              onClick={create}
             >
               <Plus size={15} />
             </button>
             <button
               className="icon-btn"
               title={t('topbar.openProject')}
-              onClick={async () => {
-                const ok = await openProjectFile();
-                if (ok) toast(t('toast.projectLoaded'), 'ok');
-              }}
+              onClick={open}
             >
               <FolderOpen size={15} />
             </button>
-            <button
-              className="icon-btn"
-              title={t('topbar.saveProject')}
-              onClick={async () => {
-                const ok = await saveProjectFile();
-                if (ok) toast(t('toast.projectSaved'), 'ok');
-              }}
-            >
-              <Save size={15} />
-            </button>
           </div>
         )}
+
+        <button className="icon-btn" title={t('topbar.saveProject')} aria-label={t('topbar.saveProject')} onClick={save}>
+          <Save size={15} />
+          {projectDirty && <span className="badge-dot" title={t('topbar.unsaved')} />}
+        </button>
+        <button className="icon-btn" title={t('projects.closeEditorProject')} aria-label={t('projects.closeEditorProject')} onClick={closeProject}>
+          <X size={15} />
+        </button>
 
         <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
           <button

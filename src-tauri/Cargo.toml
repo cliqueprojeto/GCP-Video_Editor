@@ -1,6 +1,6 @@
 [package]
 name = "gcp-video-editor"
-version = "1.9.0"
+version = "1.10.0"
 description = "GCP-Video Editor — Editor de vídeo completo com aceleração de GPU, IA e estúdio de áudio"
 authors = ["Bruno Albertini | Gestão Cultural Pro"]
 license = "GPL-3.0-or-later"
@@ -16,6 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+tempfile = "3"
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-http = "2"
 tauri-plugin-dialog = "2"

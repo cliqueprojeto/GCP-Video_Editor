@@ -1,3 +1,5 @@
+import { TimelineWaveform } from './TimelineWaveform';
+import { formatShortcut } from '../lib/shortcuts';
 import { performanceStart, recordPreviewPerformance } from '../lib/previewPerformance';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FINE_SCRUB_FACTOR, MAX_ZOOM, MIN_ZOOM, formatRulerLabel, frameAt, rulerStep, snapToFrame } from '../lib/frameGrid';
@@ -159,6 +161,8 @@ export const Timeline: React.FC = () => {
   const scrubX = useRef(0);
   const scrubFine = useRef(false);
   /** Where precision (Shift) dragging started: pointer x and the needle time at that moment. */
+  const scrubOrigin = useRef<number | null>(null);
+  const resumeAfterScrub = useRef(false);
   const scrubAnchor = useRef<{ clientX: number; time: number } | null>(null);
   const [scrubbing, setScrubbing] = useState(false);
   const fps = project.fps || 30;
@@ -175,6 +179,25 @@ export const Timeline: React.FC = () => {
     return groups;
   }, [project.clips]);
   const assetsById = useMemo(() => new Map(project.assets.map((asset) => [asset.id, asset])), [project.assets]);
+  const waveZoom = useUiStore((s) => s.waveformZoom);
+  const setWaveZoom = useUiStore((s) => s.setWaveformZoom);
+  const waveShortcutIn = useEditorStore((s) => s.settings.shortcuts.waveformZoomIn);
+  const waveShortcutOut = useEditorStore((s) => s.settings.shortcuts.waveformZoomOut);
+  const waveformControls = (
+    <label className="timeline-waveform-zoom" title={`${t('timeline.waveformZoom')} · ${formatShortcut(waveShortcutIn)} / ${formatShortcut(waveShortcutOut)}`}>
+      <AudioWaveform size={15} aria-hidden="true" />
+      <input type="range" min={-2} max={3} step={0.25} value={waveZoom}
+        aria-label={t('timeline.waveformZoom')} aria-valuetext={`${Math.round(2 ** waveZoom * 100)}%`}
+        onChange={(e) => setWaveZoom(Number(e.currentTarget.value))} />
+      <output>{Math.round(2 ** waveZoom * 100)}%</output>
+    </label>
+  );
+  const selectedAsset = selectedClipId ? project.clips.find((clip) => clip.id === selectedClipId)?.assetId : undefined;
+  const waveformFfmpeg = useEditorStore((s) => s.hardwareDetected.ffmpegAvailable);
+  const selectedSource = selectedAsset ? assetsById.get(selectedAsset)?.src : undefined;
+  useEffect(() => {
+    if (selectedAsset && selectedSource) void useEditorStore.getState().ensureWaveform(selectedAsset);
+  }, [selectedAsset, selectedSource, waveformFfmpeg]);
   const viewFrame = useRef<number | null>(null);
   const updateView = () => {
     if (viewFrame.current !== null) return;
@@ -205,18 +228,47 @@ export const Timeline: React.FC = () => {
   useLayoutEffect(() => {
     const needle = needleRef.current;
     if (!needle) return;
-    const positionNeedle = (time: number) => {
+    let visualTime = useEditorStore.getState().playhead;
+    let animation = 0;
+    let lastLabelFrame = -1;
+    const drawPosition = (time: number) => {
+      visualTime = time;
       needle.style.transform = `translateX(${time * zoom}px)`;
-      const label = needleLabelRef.current;
-      if (label) {
-        const frame = frameAt(time, fps);
-        label.textContent = `${formatRulerLabel(frame / fps, fps, 0)} · ${frame}`;
-      }
     };
-    positionNeedle(useEditorStore.getState().playhead);
-    return useEditorStore.subscribe((state, previous) => {
-      if (state.playhead !== previous.playhead) positionNeedle(state.playhead);
+    const drawLabel = (time: number) => {
+      const frame = frameAt(time, fps);
+      if (frame === lastLabelFrame || !needleLabelRef.current) return;
+      lastLabelFrame = frame;
+      needleLabelRef.current.textContent = `${formatRulerLabel(frame / fps, fps, 0)} · ${frame}`;
+    };
+    drawPosition(visualTime);
+    drawLabel(visualTime);
+    const unsubscribe = useEditorStore.subscribe((state, previous) => {
+      if (state.playhead === previous.playhead && state.playing === previous.playing) return;
+      cancelAnimationFrame(animation);
+      const target = state.playhead;
+      drawLabel(target);
+      const delta = target - previous.playhead;
+      // Interpolate at display refresh rate between playback samples. Scrubbing and
+      // stepping remain exact, and the needle never moves ahead of the preview clock.
+      if (!state.playing || !previous.playing || delta <= 0 || delta > 1.5 / fps) {
+        drawPosition(target);
+        return;
+      }
+      const start = visualTime;
+      const since = performance.now();
+      const duration = Math.min(1000 / fps, delta * 1000);
+      const interpolate = (now: number) => {
+        const progress = Math.min(1, Math.max(0, (now - since) / duration));
+        drawPosition(start + (target - start) * progress);
+        if (progress < 1) animation = requestAnimationFrame(interpolate);
+      };
+      animation = requestAnimationFrame(interpolate);
     });
+    return () => {
+      unsubscribe();
+      cancelAnimationFrame(animation);
+    };
   }, [zoom, fps]);
 
   const headerListRef = useRef<HTMLDivElement | null>(null);
@@ -279,8 +331,7 @@ export const Timeline: React.FC = () => {
   const scrubFromClientX = (clientX: number, fine = false) => {
     const el = scrollRef.current;
     if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const x = clientX - rect.left + el.scrollLeft;
+    const x = clientX - (scrubOrigin.current ?? el.getBoundingClientRect().left) + el.scrollLeft;
     let time = Math.max(0, x / zoom);
     if (fine) {
       if (!scrubAnchor.current) {
@@ -299,7 +350,9 @@ export const Timeline: React.FC = () => {
     if (e.button !== 0 || !e.isPrimary) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const editor = useEditorStore.getState();
-    if (!isMobile && editor.playing) editor.setPlaying(false);
+    scrubOrigin.current = scrollRef.current?.getBoundingClientRect().left ?? null;
+    resumeAfterScrub.current = editor.playing;
+    if (editor.playing) editor.setPlaying(false);
     scrubAnchor.current = null;
     scrubFine.current = e.shiftKey;
     setScrubbing(true);
@@ -319,11 +372,17 @@ export const Timeline: React.FC = () => {
     });
   };
 
-  const cancelScrubFrame = () => {
+  const cancelScrubFrame = (resume = false) => {
     if (scrubFrame.current !== null) cancelAnimationFrame(scrubFrame.current);
     scrubFrame.current = null;
     scrubAnchor.current = null;
+    scrubOrigin.current = null;
     setScrubbing(false);
+    if (resume && resumeAfterScrub.current) {
+      const editor = useEditorStore.getState();
+      if (editor.playhead < editor.getTotalDuration()) editor.setPlaying(true);
+    }
+    resumeAfterScrub.current = false;
   };
 
   const handleRulerPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -332,16 +391,17 @@ export const Timeline: React.FC = () => {
     if (scrubFrame.current !== null) cancelAnimationFrame(scrubFrame.current);
     scrubFrame.current = null;
     scrubFromClientX(event.clientX, fine);
-    cancelScrubFrame();
+    cancelScrubFrame(true);
   };
 
-  useLayoutEffect(() => cancelScrubFrame, []);
+  useLayoutEffect(() => () => cancelScrubFrame(), []);
 
   const scrubHandlers = {
     onPointerDown: handleRulerPointerDown,
     onPointerMove: handleRulerPointerMove,
     onPointerUp: handleRulerPointerUp,
-    onLostPointerCapture: cancelScrubFrame,
+    onPointerCancel: () => cancelScrubFrame(true),
+    onLostPointerCapture: () => cancelScrubFrame(true),
   };
 
   const openClipMenu = (clip: TimelineClip, x: number, y: number) => {
@@ -699,19 +759,20 @@ export const Timeline: React.FC = () => {
                 >
                   <AudioWaveform size={13} /> {syncing ? t('sync.working') : t('sync.button')}
                 </button>
-
-                <button
-                  className="tl-tool-btn"
-                  onClick={() => {
-                    addMarker();
-                    toast(t('toast.markerAdded'), 'info');
-                  }}
-                  title={t('timeline.addMarker')}
-                >
-                  <Bookmark size={13} color="var(--gold)" />
-                </button>
               </>
             )}
+
+            <button
+              className="tl-tool-btn"
+              onClick={() => {
+                addMarker();
+                toast(t('toast.markerAdded'), 'info');
+              }}
+              title={t('timeline.addMarker')}
+              aria-label={t('timeline.addMarker')}
+            >
+              <Bookmark size={13} color="var(--gold)" />
+            </button>
 
             <button
               className="tl-tool-btn rec-btn"
@@ -742,6 +803,7 @@ export const Timeline: React.FC = () => {
               </>
             )}
 
+            {!isMobile && waveformControls}
             {!isMobile && zoomButtons}
             <button
               className="icon-btn hide-sm"
@@ -754,7 +816,7 @@ export const Timeline: React.FC = () => {
           </div>
         </div>
 
-        {isMobile && <div className="timeline-touch-zoom">{zoomButtons}</div>}
+        {isMobile && <div className="timeline-touch-zoom">{zoomButtons}{waveformControls}</div>}
       </div>
 
       <div className="timeline-body">
@@ -932,11 +994,21 @@ export const Timeline: React.FC = () => {
                 </div>
               ))}
               {project.markers.map((m) => (
-                <div
+                <button
                   key={m.id}
+                  type="button"
                   className="ruler-marker"
-                  style={{ left: m.time * zoom, background: m.color }}
-                  title={`${m.label} (${m.time.toFixed(1)}s) — clique duplo para remover`}
+                  data-timeline-marker-id={m.id}
+                  style={{ left: Math.max(5, m.time * zoom), background: m.color }}
+                  title={`${m.label} (${formatRulerLabel(m.time, fps, 0)})`}
+                  aria-label={`${m.label} (${formatRulerLabel(m.time, fps, 0)})`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setMenu(null);
+                    setTimelineMenu({ kind: 'marker', markerId: m.id, x: e.clientX, y: e.clientY });
+                  }}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
                     removeMarker(m.id);
@@ -979,7 +1051,7 @@ export const Timeline: React.FC = () => {
                     const width = Math.max(24, clip.duration * zoom);
                     if (left > visibleRight || left + width < visibleLeft) return null;
                     const asset = clip.assetId ? assetsById.get(clip.assetId) : undefined;
-                    const wave = asset?.waveform?.slice(0, 36);
+                    const wave = asset?.waveform;
                     const hasTransIn = clip.transitionIn.type !== 'none';
                     const hasTransOut = clip.transitionOut.type !== 'none';
                     const transInW = hasTransIn
@@ -1003,6 +1075,7 @@ export const Timeline: React.FC = () => {
                         style={{
                           left,
                           width,
+                          background: /^#[0-9a-f]{6}$/i.test(clip.colorTag ?? '') ? clip.colorTag : undefined,
                           ...(clip.groupId ? ({ '--group-color': groupColor(clip.groupId) } as React.CSSProperties) : {}),
                         }}
                         onPointerDown={(e) => startClipDrag(e, clip)}
@@ -1149,12 +1222,12 @@ export const Timeline: React.FC = () => {
                             </button>
                           )}
                         </div>
-                        {wave && wave.length > 0 && (
-                          <div className="tl-clip-wave">
-                            {wave.map((v, idx) => (
-                              <span key={idx} style={{ height: `${Math.max(15, Math.round(v * 100))}%` }} />
-                            ))}
-                          </div>
+                        {!!wave?.length && (
+                          <TimelineWaveform peaks={wave} gain={2 ** waveZoom}
+                            sourceDuration={asset?.duration || clip.sourceDuration || clip.duration}
+                            duration={clip.duration} trimStart={clip.trimStart} speed={clip.speed || 1}
+                            reversed={clip.reversed} frozen={clip.frozen} width={width}
+                            visibleLeft={visibleLeft - left} visibleRight={visibleRight - left} />
                         )}
                         {((clip.mask.shape !== 'none' && clip.mask.keyframes?.length) || clip.transformKeyframes?.length) ? (
                           <div
@@ -1215,6 +1288,11 @@ export const Timeline: React.FC = () => {
                 </div>
               );
             })}
+
+            {project.markers.map((marker) => (
+              <div key={marker.id} className="timeline-marker-guide" aria-hidden="true"
+                style={{ left: marker.time * zoom, borderColor: marker.color }} />
+            ))}
 
             {/* Agulha de corte (Playhead Needle) */}
             <div className={`playhead-needle ${scrubbing ? 'scrubbing' : ''}`} ref={needleRef}>

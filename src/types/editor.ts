@@ -481,6 +481,8 @@ export type ShortcutAction =
   | 'duplicate'
   | 'stepBack'
   | 'stepForward'
+  | 'waveformZoomIn'
+  | 'waveformZoomOut'
   | 'zoomIn'
   | 'zoomOut'
   | 'fitTimeline'

@@ -562,7 +562,7 @@ fn probe_media_sync(path: String) -> R<MediaProbe> {
 #[tauri::command]
 pub async fn extract_waveform(path: String, samples: Option<usize>) -> R<Vec<f32>> {
     tauri::async_runtime::spawn_blocking(move || {
-        let target = samples.unwrap_or(160).clamp(32, 800);
+        let target = samples.unwrap_or(160).clamp(32, 16_384);
         let mut child = ffmpeg_cmd()?
             .args(["-v", "error", "-i"])
             .arg(&path)
@@ -575,18 +575,18 @@ pub async fn extract_waveform(path: String, samples: Option<usize>) -> R<Vec<f32
         if let Some(mut out) = child.stdout.take() {
             let _ = out.read_to_end(&mut raw);
         }
-        let _ = child.wait();
-        if raw.len() < 4 {
-            return Ok(vec![0.25; target]);
+        let status = child.wait().map_err(|e| e.to_string())?;
+        if !status.success() || raw.len() < 2 {
+            return Ok(Vec::new());
         }
         let pcm: Vec<i16> = raw.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
-        let chunk_size = (pcm.len() / target).max(1);
-        let peaks = pcm
-            .chunks(chunk_size)
-            .take(target)
-            .map(|chunk| {
-                let m = chunk.iter().map(|&s| (s as i32).unsigned_abs()).max().unwrap_or(0) as f32;
-                (m / 32768.0).clamp(0.03, 1.0)
+        let bins = target.min(pcm.len());
+        let peaks = (0..bins)
+            .map(|i| {
+                let from = i * pcm.len() / bins;
+                let to = (i + 1) * pcm.len() / bins;
+                let peak = pcm[from..to].iter().map(|&s| (s as i32).unsigned_abs()).max().unwrap_or(0);
+                (peak as f32 / 32768.0).min(1.0)
             })
             .collect();
         Ok(peaks)

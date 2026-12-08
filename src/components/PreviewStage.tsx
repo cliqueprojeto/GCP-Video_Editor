@@ -60,9 +60,11 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
   const { t } = useT();
   const project = useEditorStore((s) => s.project);
   const previewQuality = useEditorStore((s) => s.settings.hardware.previewQuality);
-  const editTime = useEditorStore((s) => s.playing ? null : s.playhead);
   const playing = useEditorStore((s) => s.playing);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
+  const selected = project.clips.find((clip) => clip.id === selectedClipId);
+  const hasElementBounds = selected?.kind === 'shape' || selected?.kind === 'icon' || selected?.kind === 'sticker';
+  const editTime = useEditorStore((s) => s.playing || !hasElementBounds ? null : s.playhead);
   const setPlayhead = useEditorStore((s) => s.setPlayhead);
   const togglePlay = useEditorStore((s) => s.togglePlay);
   const stepFrames = useEditorStore((s) => s.stepFrames);
@@ -407,7 +409,6 @@ export const PreviewStage: React.FC<{ compact?: boolean }> = ({ compact = false 
   const totalDuration = getTotalDuration();
   const missingCount = project.assets.filter((a) => a.missing).length;
 
-  const selected = project.clips.find((clip) => clip.id === selectedClipId);
   const selectedTrack = selected && project.tracks.find((track) => track.id === selected.trackId);
   const element = selected && editTime !== null && !drawBrush.active && !eyedropperOn &&
     !selectedTrack?.hidden && !selectedTrack?.locked && canEditVisualAt(selected, editTime) ? selected : null;

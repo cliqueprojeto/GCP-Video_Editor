@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Copy, Film, FolderOpen, LayoutGrid, Plus, Search, Trash2, X } from 'lucide-react';
-import { flushLibrarySave, useEditorStore } from '../store/editorStore';
+import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore } from '../store/uiStore';
-import { listLibraryProjects, saveProjectToLibrary, type ProjectSummary } from '../lib/localDb';
+import { listLibraryProjects, type ProjectSummary } from '../lib/localDb';
 import { useT } from '../i18n';
 
 function fmtDuration(sec: number): string {
@@ -12,11 +12,15 @@ function fmtDuration(sec: number): string {
 }
 
 /** Project library: open, duplicate and delete projects saved on this device. */
-export const ProjectsModal: React.FC = () => {
+export type ProjectAction = () => boolean | void | Promise<boolean | void>;
+export type RequestProjectAction = (action: ProjectAction) => void;
+
+export const ProjectsModal: React.FC<{ requestProjectAction: RequestProjectAction }> = ({ requestProjectAction }) => {
   const { t, lang } = useT();
   const open = useUiStore((s) => s.projectsOpen);
   const close = () => useUiStore.getState().setProjectsOpen(false);
   const currentId = useEditorStore((s) => s.project.id);
+  const recoveryAvailable = useEditorStore((s) => s.recoveryAvailable);
   const [items, setItems] = useState<ProjectSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
@@ -25,10 +29,11 @@ export const ProjectsModal: React.FC = () => {
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      await flushLibrarySave();
-      // Make sure the project on screen is listed even if it was never edited.
-      await saveProjectToLibrary(useEditorStore.getState().project).catch(() => false);
-      setItems(await listLibraryProjects());
+      const [recent] = await Promise.all([
+        listLibraryProjects(),
+        useEditorStore.getState().checkProjectRecovery(),
+      ]);
+      setItems(recent);
     } finally {
       setLoading(false);
     }
@@ -68,8 +73,10 @@ export const ProjectsModal: React.FC = () => {
     if (ok) {
       toast(t('toast.projectLoaded'), 'ok');
       close();
-      void useEditorStore.getState().rehydrateMedia();
+    } else {
+      toast(t('toast.projectActionFailed'), 'error');
     }
+    return ok;
   };
 
   const doDuplicate = async (id: string) => {
@@ -103,23 +110,24 @@ export const ProjectsModal: React.FC = () => {
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
             <button
               className="btn primary sm"
-              onClick={() => {
+              onClick={() => requestProjectAction(() => {
                 store.newProject(store.project.aspectRatio);
                 toast(t('toast.newProject'), 'ok');
                 close();
-              }}
+              })}
             >
               <Plus size={14} /> {t('topbar.newProject')}
             </button>
             <button
               className="btn sm"
-              onClick={async () => {
-                if (await store.openProjectFile()) {
+              onClick={() => requestProjectAction(async () => {
+                const ok = await store.openProjectFile();
+                if (ok) {
                   toast(t('toast.projectLoaded'), 'ok');
                   close();
-                  void useEditorStore.getState().rehydrateMedia();
                 }
-              }}
+                return ok;
+              })}
             >
               <FolderOpen size={14} /> {t('projects.openFile')}
             </button>
@@ -135,6 +143,15 @@ export const ProjectsModal: React.FC = () => {
             </label>
           </div>
 
+          {recoveryAvailable && (
+            <div className="project-recovery-row">
+              <button className="btn sm" onClick={() => requestProjectAction(async () => {
+                const recovered = await store.recoverProject();
+                if (recovered) close();
+                return recovered;
+              })}>{t('projects.recover')}</button>
+            </div>
+          )}
           {!loading && filtered.length === 0 && (
             <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)' }}>{t('projects.empty')}</div>
           )}
@@ -148,7 +165,7 @@ export const ProjectsModal: React.FC = () => {
                   <button
                     className="project-thumb"
                     style={{ backgroundImage: p.thumbnail ? `url("${p.thumbnail}")` : undefined, border: 0, cursor: 'pointer' }}
-                    onClick={() => void doOpen(p.id)}
+                    onClick={() => requestProjectAction(() => doOpen(p.id))}
                     title={t('projects.open')}
                   >
                     {!p.thumbnail && <Film size={26} />}
@@ -179,7 +196,7 @@ export const ProjectsModal: React.FC = () => {
                     </div>
                   ) : (
                     <div className="project-actions">
-                      <button className="btn sm" style={{ flex: 1 }} onClick={() => void doOpen(p.id)} disabled={isCurrent}>
+                      <button className="btn sm" style={{ flex: 1 }} onClick={() => requestProjectAction(() => doOpen(p.id))} disabled={isCurrent}>
                         <FolderOpen size={13} /> {t('projects.open')}
                       </button>
                       <button className="icon-btn" title={t('projects.duplicate')} onClick={() => void doDuplicate(p.id)}>

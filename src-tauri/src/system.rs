@@ -243,10 +243,15 @@ pub fn read_text_file(path: String) -> R<String> {
 
 #[tauri::command]
 pub fn write_text_file(path: String, content: String) -> R<()> {
-    if let Some(parent) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    std::fs::write(&path, content).map_err(|e| e.to_string())
+    use std::io::Write;
+    let target = std::path::Path::new(&path);
+    let dir = target.parent().filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    temporary.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+    temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+    temporary.persist(target).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]

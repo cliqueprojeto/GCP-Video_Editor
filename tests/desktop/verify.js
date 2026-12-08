@@ -1,5 +1,6 @@
-import { useEditorStore, flushLibrarySave } from '../../src/store/editorStore';
-import { getPlatformInfo } from '../../src/lib/platform';
+import { useEditorStore } from '../../src/store/editorStore';
+import { getPlatformInfo, readTextFileNative, writeTextFileNative } from '../../src/lib/platform';
+import { saveProjectToLibrary, loadProjectRecovery } from '../../src/lib/localDb';
 
 const log = message => fetch('/test-result?result=' + encodeURIComponent(message));
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -36,9 +37,12 @@ function tracePlayback() {
 }
 
 try {
+  state().setLang('pt', true);
   const platform = await getPlatformInfo();
   const path = await (await fetch('/test-media-path')).json();
   await until(() => document.querySelector('.stage-canvas-wrap canvas'), 'Editor não abriu');
+  await until(() => document.querySelector('[aria-label="Projetos recentes"]'), 'Seletor de projetos ao iniciar');
+  document.querySelector('[aria-label="Projetos recentes"] button[aria-label="Fechar"]').click();
   const originalCanvas = document.querySelector('.stage-canvas-wrap canvas');
   document.querySelector('button[title="Tela cheia (Esc para sair)"]').click();
   await until(() => document.querySelector('.preview-stage.preview-fullscreen .preview-fs-btn'), 'Entrada em tela cheia');
@@ -82,7 +86,7 @@ try {
   assert(state().project.clips.length === 2, 'Desfazer');
   state().clearMediaLibrary();
   assert(state().project.assets.every(asset => asset.hiddenFromLibrary), 'Limpeza da biblioteca');
-  await flushLibrarySave();
+  assert(await saveProjectToLibrary(state().project), "Registrar projeto na biblioteca");
   state().newProject();
   assert(state().project.assets.length === 0 && state().project.clips.length === 0, 'Novo projeto');
   assert(await state().openLibraryProject(id), 'Reabertura');
@@ -175,6 +179,24 @@ try {
   await until(() => Math.abs(scrubReader().currentTime - 0.62) < 0.015 && !scrubReader().seeking &&
     matches('green'), 'O último ponto do arraste não foi exibido');
   await log('Cortes, quadros conhecidos (incluindo preto) e arraste com um leitor: ' + seekTimes.join(', ') + ' ms');
+  state().setPlaying(true);
+  await until(() => state().playhead > 0.83, 'Retomada a partir do quadro verde');
+  state().setPlaying(false);
+  const pausedAt = state().playhead;
+  await wait(120);
+  assert(state().playhead === pausedAt, 'A agulha saiu da posição ao pausar');
+  state().setPlayhead(0.2);
+  await until(() => matches('red') && !scrubReader().seeking, 'Voltar ao quadro vermelho depois de pausar');
+  state().setPlayhead(0.62);
+  await until(() => matches('green') && !scrubReader().seeking, 'Voltar ao quadro verde depois de pausar');
+  const frameBeforeStep = Math.floor(0.62 * state().project.fps + 1e-6);
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true }));
+  assert(Math.round(state().playhead * state().project.fps) === frameBeforeStep + 1,
+    'A seta direita pulou um quadro');
+  state().setPlaying(true);
+  await until(() => state().playhead > 0.82, 'Reprodução após voltar e avançar um quadro');
+  state().setPlaying(false);
+  await log('Pausa, retorno a quadros conhecidos, seta direita e retomada aprovados');
   // Two different files in sequence: playback must cross the cut by itself, without pause/play.
   state().newProject();
   await state().importLocalPaths([path, scrubPath], true);
@@ -182,6 +204,8 @@ try {
   const [firstClip, secondClip] = state().project.clips;
   assert(secondClip && secondClip.assetId !== firstClip.assetId &&
     Math.abs(secondClip.start - firstClip.start - firstClip.duration) < 0.05, 'Sequência de arquivos distintos');
+  // An export Out point left at the old end must not pause previews of appended edits.
+  state().setOutPoint(secondClip.start);
   state().setPlayhead(Math.max(0, secondClip.start - 0.8));
   await until(() => video()?.readyState >= 2 && !video().seeking, 'Primeiro clipe da sequência');
   const playStart = performance.now();
@@ -189,11 +213,13 @@ try {
   state().setPlaying(true);
   await until(() => state().playhead > secondClip.start + 0.8,
     () => 'Reprodução parou no corte entre arquivos em ' + state().playhead.toFixed(3));
+  assert(state().playing && state().project.outPoint === secondClip.start, 'A reprodução parou no ponto de saída');
+  state().setOutPoint(null);
   const crossMs = Math.round(performance.now() - playStart);
   crossTrace.stop();
-  const nextReader = [...document.querySelectorAll('video[data-src]')]
-    .find(element => element.dataset.src === state().project.assets.find(item => item.id === secondClip.assetId)?.src);
-  assert(nextReader && !nextReader.paused && nextReader.currentTime > (secondClip.trimStart || 0) + 0.3,
+  const nextSrc = state().project.assets.find(item => item.id === secondClip.assetId)?.src;
+  await until(() => [...document.querySelectorAll('video[data-src]')].some(element =>
+    element.dataset.src === nextSrc && !element.paused && element.currentTime > (secondClip.trimStart || 0) + 0.3),
     'O segundo vídeo não está tocando após o corte');
   assert(crossMs < 4500, 'Corte entre arquivos demorou ' + crossMs + ' ms; corte em ' + secondClip.start.toFixed(2) + '; ' + crossTrace.text());
   state().setPlaying(false);
@@ -274,6 +300,43 @@ try {
   state().updateClipMask(shape, { shape: 'circle', scale: 42, motion: { ...DEFAULT_MOTION, path: 'pan-lr' } });
   assert(brightCenter(1) < 0.45 && brightCenter(3) > 0.55, 'Animação da biblioteca na máscara');
   await log('Transformação interpolada, máscara no texto e animação da máscara aprovadas');
+  if (outputPath) {
+    const projectPath = outputPath + '.gcpvid';
+    const saved = { ...state().project, name: 'Projeto no disco' };
+    await writeTextFileNative(projectPath, JSON.stringify(saved));
+    state().newProject();
+    assert(await saveProjectToLibrary(saved, projectPath), 'Registrar arquivo em projetos recentes');
+    assert(await state().openLibraryProject(saved.id), 'Abrir .gcpvid dos projetos recentes');
+    assert(!state().projectDirty && state().projectFilePath === projectPath, 'O projeto aberto veio do arquivo');
+    state().setProjectName('Alterações para salvar');
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    await getCurrentWindow().close();
+    const dialog = () => document.querySelector('.project-save-dialog[open]');
+    const choose = label => [...dialog().querySelectorAll('button')].find(button => button.textContent === label).click();
+    await until(dialog, 'Aviso ao fechar a janela nativa');
+    choose('Cancelar');
+    await until(() => !dialog(), 'Cancelar fechamento');
+    assert(state().projectDirty && state().project.name === 'Alterações para salvar', 'Cancelar preserva a edição');
+    document.querySelector('button[aria-label="Fechar projeto"]').click();
+    await until(dialog, 'Aviso ao fechar o projeto');
+    choose('Salvar');
+    await until(() => !dialog() && state().project.id !== saved.id, 'Salvar antes de fechar');
+    assert(JSON.parse(await readTextFileNative(projectPath)).name === 'Alterações para salvar',
+      'Salvar atualizou o .gcpvid original');
+    assert((await loadProjectRecovery())?.project.id !== saved.id, 'O projeto salvo saiu da recuperação');
+    await until(() => document.querySelector('.project-card button[title="Abrir"]'), 'Arquivo salvo em recentes');
+    const recent = [...document.querySelectorAll('.project-card')].find(card => card.textContent.includes('Alterações para salvar'));
+    assert(recent, 'O arquivo salvo apareceu em Projetos recentes');
+    recent.querySelector('.project-thumb').click();
+    await until(() => state().project.id === saved.id && !state().projectDirty, 'Reabrir projeto salvo');
+    state().setProjectName('Alteração para descartar');
+    document.querySelector('button[aria-label="Fechar projeto"]').click();
+    await until(dialog, 'Confirmar descarte');
+    choose('Descartar alterações');
+    await until(() => !dialog() && state().project.id !== saved.id, 'Fechar descartando alterações');
+    assert(JSON.parse(await readTextFileNative(projectPath)).name === 'Alterações para salvar', 'Descartar preserva o arquivo');
+    await log('Projetos recentes, X da janela, cancelar, salvar e descartar confirmados');
+  }
   await log('PASS');
 } catch (error) {
   await log('FAIL ' + error + '; ' + (error.stack || '') + '; mídia ' + JSON.stringify({

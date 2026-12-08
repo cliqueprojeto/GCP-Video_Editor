@@ -51,7 +51,10 @@ import {
   isAndroid,
   isTauri,
   openProjectDialog,
+  readTextFileNative,
   saveProjectDialog,
+  saveExportedMediaAndroid,
+  getGcpNative,
   toMediaUrl,
   writeTextFileNative,
   type PickedMediaFile,
@@ -62,14 +65,19 @@ import { getHiddenMediaHost, isFrameNonBlack, needsCrossOrigin } from '../lib/us
 import {
   deleteLibraryProject as dbDeleteLibraryProject,
   loadProjectFromLibrary,
+  loadProjectEntry,
   saveProjectToLibrary,
+  clearProjectRecovery,
+  loadProjectRecovery,
+  saveProjectRecovery,
+  type ProjectRecovery,
 } from '../lib/localDb';
 import { diskPathToUrl, persistAssetBlob, rememberSessionUrl, resolveProjectMedia } from '../lib/mediaResolver';
 import type { AiTimelineAction } from '../ai/actions';
 import { autoTransformKeyframes, canEditVisualAt, clipTime, evaluateTransform, frameTolerance, rebaseClipKeyframes, TRANSFORM_FIELDS, transformValues } from '../lib/keyframes';
 import { DEFAULT_MOTION } from '../lib/motion';
 import { DEFAULT_KEY } from '../lib/chromaKey';
-import { MAX_ZOOM, MIN_ZOOM, snapToFrame } from '../lib/frameGrid';
+import { MAX_ZOOM, MIN_ZOOM, frameAt, snapToFrame } from '../lib/frameGrid';
 
 const SETTINGS_KEY = 'gcp_video_editor_settings_v1';
 const PROJECT_KEY = 'gcp_video_editor_autosave_v1';
@@ -138,62 +146,97 @@ function persistSettings(s: AppSettings): void {
   }
 }
 
-function loadAutosaveProject(): ProjectData {
+let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingRecovery: ProjectRecovery | null = null;
+let recoveryWrite = Promise.resolve();
+const RECOVERY_KEY = 'gcp_video_editor_recovery_v2';
+
+function clearLegacyRecovery(projectId: string): void {
   try {
-    const raw = localStorage.getItem(PROJECT_KEY);
-    if (raw) {
-      const p = JSON.parse(raw) as ProjectData;
-      if (p && Array.isArray(p.tracks) && Array.isArray(p.clips)) {
-        return p;
+    if (localStorage.getItem(CURRENT_ID_KEY) === projectId) {
+      localStorage.removeItem(PROJECT_KEY);
+      localStorage.removeItem(CURRENT_ID_KEY);
+    }
+    const fallback = localStorage.getItem(RECOVERY_KEY);
+    if (fallback && (JSON.parse(fallback) as ProjectRecovery).project.id === projectId) {
+      localStorage.removeItem(RECOVERY_KEY);
+    }
+  } catch {
+    // The IndexedDB recovery store can operate independently of localStorage.
+  }
+}
+
+export function flushProjectRecovery(): Promise<void> {
+  if (recoveryTimer) clearTimeout(recoveryTimer);
+  recoveryTimer = null;
+  const snapshot = pendingRecovery;
+  pendingRecovery = null;
+  if (snapshot) {
+    recoveryWrite = recoveryWrite.then(async () => {
+      try {
+        await saveProjectRecovery(snapshot);
+        clearLegacyRecovery(snapshot.project.id);
+      } catch {
+        try {
+          localStorage.setItem(RECOVERY_KEY, JSON.stringify(snapshot));
+        } catch {
+          // Recovery is best effort. The explicit save command reports any write failure.
+        }
+      }
+    });
+  }
+  return recoveryWrite;
+}
+
+function persistProject(project: ProjectData, filePath: string | null): void {
+  pendingRecovery = { project, filePath };
+  if (recoveryTimer) clearTimeout(recoveryTimer);
+  recoveryTimer = setTimeout(flushProjectRecovery, 600);
+}
+
+async function forgetProjectRecovery(projectId: string): Promise<void> {
+  if (pendingRecovery?.project.id === projectId) {
+    if (recoveryTimer) clearTimeout(recoveryTimer);
+    recoveryTimer = null;
+    pendingRecovery = null;
+  }
+  recoveryWrite = recoveryWrite.then(async () => {
+    await clearProjectRecovery(projectId).catch(() => {});
+    clearLegacyRecovery(projectId);
+  });
+  await recoveryWrite;
+}
+
+async function findProjectRecovery(): Promise<ProjectRecovery | null> {
+  let currentId: string | null = null;
+  const recovery = await loadProjectRecovery().catch(() => null);
+  try {
+    const fallback = localStorage.getItem(RECOVERY_KEY);
+    if (fallback) {
+      const local = JSON.parse(fallback) as ProjectRecovery;
+      if (!recovery || local.project.updatedAt >= recovery.project.updatedAt) return local;
+    }
+    const legacy = localStorage.getItem(PROJECT_KEY);
+    if (legacy) {
+      const project = JSON.parse(legacy) as ProjectData;
+      if (Array.isArray(project.tracks) && Array.isArray(project.clips)) {
+        return { project, filePath: null };
       }
     }
+    currentId = localStorage.getItem(CURRENT_ID_KEY);
   } catch {
-    /* ignore */
+    // Try IndexedDB below.
   }
-  return createDefaultProject();
-}
-
-let libraryTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingLibraryProject: ProjectData | null = null;
-
-export function flushLibrarySave(): Promise<unknown> {
-  if (libraryTimer) {
-    clearTimeout(libraryTimer);
-    libraryTimer = null;
-  }
-  const p = pendingLibraryProject;
-  pendingLibraryProject = null;
-  if (!p) return Promise.resolve(true);
-  try {
-    localStorage.setItem(CURRENT_ID_KEY, p.id);
-  } catch {
-    /* ignore */
-  }
-  try {
-    localStorage.setItem(PROJECT_KEY, JSON.stringify(p));
-  } catch {
-    // Quota exceeded (large projects): the IndexedDB library below still keeps it safe.
-    try {
-      localStorage.removeItem(PROJECT_KEY);
-    } catch {
-      /* ignore */
-    }
-  }
-  return saveProjectToLibrary(p).catch(() => false);
-}
-
-function persistProject(p: ProjectData): void {
-  // Serialize the autosave once after an edit burst, away from pointer and cut handlers.
-  pendingLibraryProject = p;
-  if (libraryTimer) clearTimeout(libraryTimer);
-  libraryTimer = setTimeout(flushLibrarySave, 600);
+  if (recovery || !currentId) return recovery;
+  const project = await loadProjectFromLibrary(currentId);
+  return project ? { project, filePath: null } : null;
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('beforeunload', flushLibrarySave);
-  window.addEventListener('pagehide', flushLibrarySave);
+  window.addEventListener('beforeunload', flushProjectRecovery);
+  window.addEventListener('pagehide', flushProjectRecovery);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushLibrarySave();
+    if (document.visibilityState === 'hidden') void flushProjectRecovery();
   });
 }
 
@@ -440,29 +483,23 @@ async function probeNative(path: string): Promise<NativeProbe | null> {
   }
 }
 
-const FALLBACK_WAVE = (): number[] =>
-  Array.from({ length: 48 }, (_, i) => 0.25 + Math.abs(Math.sin(i * 0.6)) * 0.55);
+const MAX_WAVE_PEAKS = 16_384;
+const waveformRequests = new Set<string>();
+let waveformQueue = Promise.resolve();
 
-/**
- * Waveform peaks without blowing the RAM: FFmpeg streams the audio natively on desktop;
- * in the WebView the whole file must be decoded in memory, so very large files get a placeholder.
- */
-async function buildWaveform(src: string, path: string | undefined, sizeBytes: number, ffmpegAvailable: boolean): Promise<number[]> {
-  if (path && ffmpegAvailable && isTauri() && !isAndroid()) {
+async function buildWaveform(asset: MediaAsset, ffmpegAvailable: boolean, samples: number): Promise<number[]> {
+  if (asset.localPath && ffmpegAvailable && isTauri() && !isAndroid()) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      return await invoke<number[]>('extract_waveform', { path, samples: 96 });
+      const peaks = await invoke<number[]>('extract_waveform', { path: asset.localPath, samples });
+      if (peaks.length) return peaks;
     } catch {
       /* fall through */
     }
   }
   const limit = (isAndroid() ? 180 : 450) * 1024 * 1024;
-  if (sizeBytes > limit) return FALLBACK_WAVE();
-  try {
-    return await extractAudioWaveform(src, 96);
-  } catch {
-    return FALLBACK_WAVE();
-  }
+  if ((asset.sizeBytes ?? 0) > limit || asset.duration > 300) return [];
+  return extractAudioWaveform(asset.src, samples);
 }
 
 /** Container/codec the current WebView decodes natively (WebKitGTK without gst-libav cannot play H.264). */
@@ -531,16 +568,21 @@ export interface EditorState {
   newProject: (aspect?: AspectRatioId, name?: string) => void;
   setProjectName: (name: string) => void;
   setAspectRatio: (aspect: AspectRatioId) => void;
+  projectDirty: boolean;
+  projectFilePath: string | null;
+  recoveryAvailable: boolean;
   saveProjectFile: () => Promise<boolean>;
   openProjectFile: () => Promise<boolean>;
   /** Rebuilds media URLs (after restart, project open or proxy creation). */
   rehydrateMedia: () => Promise<number>;
-  /** Restores the last project from the IndexedDB library when localStorage lost it. */
-  restoreLastSession: () => Promise<void>;
+  checkProjectRecovery: () => Promise<void>;
+  recoverProject: () => Promise<boolean>;
+  dismissProjectRecovery: (projectId?: string) => Promise<void>;
   openLibraryProject: (id: string) => Promise<boolean>;
   deleteLibraryProject: (id: string) => Promise<boolean>;
   duplicateLibraryProject: (id: string) => Promise<boolean>;
   updateAsset: (assetId: string, patch: Partial<MediaAsset>) => void;
+  ensureWaveform: (assetId: string) => Promise<void>;
   /** Converts media the WebView cannot decode (HEVC, ProRes, AVI, WMV, MTS...) or 4K into a smooth proxy. */
   ensurePlayable: (
     assetId: string,
@@ -682,7 +724,9 @@ export interface EditorState {
 
 export const useEditorStore = create<EditorState>((set, get) => {
   const initialSettings = loadSettings();
-  const initialProject = loadAutosaveProject();
+  const initialProject = createDefaultProject();
+  let editRevision = 0;
+  let saveInProgress: Promise<boolean> | null = null;
 
   const commitProject = (updater: (p: ProjectData) => ProjectData, recordHistory = true) => {
     set((s) => {
@@ -690,33 +734,42 @@ export const useEditorStore = create<EditorState>((set, get) => {
       if (updated === s.project) return s;
       const past = recordHistory ? [...s.past.slice(-(MAX_HISTORY - 1)), s.project] : s.past;
       const next = { ...updated, updatedAt: Date.now() };
-      persistProject(next);
-      return { project: next, past, future: recordHistory ? [] : s.future };
+      editRevision++;
+      persistProject(next, s.projectFilePath);
+      return { project: next, projectDirty: true, past, future: recordHistory ? [] : s.future };
     });
   };
 
-  const loadProjectIntoState = (parsed: ProjectData) => {
-    flushLibrarySave();
+  const loadProjectIntoState = (parsed: ProjectData, filePath: string | null, recovering = false) => {
+    editRevision++;
+    void flushProjectRecovery();
     const normalized: ProjectData = {
       ...parsed,
       id: parsed.id || uid('proj'),
       assets: Array.isArray(parsed.assets) ? parsed.assets : [],
       markers: Array.isArray(parsed.markers) ? parsed.markers : [],
     };
-    persistProject(normalized);
     set({
       project: normalized,
+      projectFilePath: filePath,
+      projectDirty: recovering,
       past: [],
       future: [],
       playhead: 0,
       playing: false,
       selectedClipId: normalized.clips[0]?.id ?? null,
+      selectedClipIds: [],
+      selectedTrackId: normalized.tracks[0]?.id ?? null,
+      selectedTrackIds: [],
     });
     void get().rehydrateMedia();
   };
 
   return {
     project: initialProject,
+    projectDirty: false,
+    projectFilePath: null,
+    recoveryAvailable: false,
     settings: initialSettings,
     past: [],
     future: [],
@@ -847,16 +900,21 @@ export const useEditorStore = create<EditorState>((set, get) => {
       }),
 
     newProject: (aspect = '16:9', name = 'Novo Projeto') => {
-      flushLibrarySave();
+      editRevision++;
+      void flushProjectRecovery();
       const fresh = createDefaultProject(name, aspect);
-      persistProject(fresh);
       set({
         project: fresh,
+        projectDirty: false,
+        projectFilePath: null,
         past: [],
         future: [],
         playhead: 0,
         playing: false,
         selectedClipId: null,
+        selectedClipIds: [],
+        selectedTrackId: fresh.tracks[0]?.id ?? null,
+        selectedTrackIds: [],
       });
     },
 
@@ -872,27 +930,44 @@ export const useEditorStore = create<EditorState>((set, get) => {
       }));
     },
 
-    saveProjectFile: async () => {
-      const { project } = get();
-      const json = JSON.stringify(project, null, 2);
-      const safe = `${project.name.replace(/[^\w\s-]/g, '').trim() || 'projeto'}.gcpvid`;
-      const target = await saveProjectDialog(safe);
-      if (target) {
-        await writeTextFileNative(target, json);
+    saveProjectFile: () => {
+      if (saveInProgress) return saveInProgress;
+      const { project, projectFilePath } = get();
+      const revision = editRevision;
+      const save = async () => {
+        const safe = `${project.name.replace(/[\\/:*?"<>|]/g, '').trim() || 'projeto'}.gcpvid`;
+        const json = JSON.stringify(project, null, 2);
+        let path = projectFilePath;
+        if (isTauri() && !isAndroid()) {
+          path ??= await saveProjectDialog(safe);
+          if (!path) return false;
+          await writeTextFileNative(path, json);
+        } else {
+          const blob = new Blob([json], { type: 'application/json' });
+          if (getGcpNative()) {
+            const saved = await saveExportedMediaAndroid(blob, safe, blob.type);
+            if (!saved.ok) throw new Error(saved.error);
+          } else {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = safe;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }
+        }
+        await saveProjectToLibrary(project, path);
+        const current = get();
+        if (current.project.id === project.id) {
+          const dirty = editRevision !== revision;
+          set({ projectFilePath: path, projectDirty: dirty });
+          if (dirty) persistProject(current.project, path);
+          else await forgetProjectRecovery(project.id);
+        }
         return true;
-      }
-      // Browser fallback download
-      if (typeof document !== 'undefined') {
-        const blob = new Blob([json], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = safe;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        return true;
-      }
-      return false;
+      };
+      saveInProgress = save().finally(() => { saveInProgress = null; });
+      return saveInProgress;
     },
 
     openProjectFile: async () => {
@@ -901,7 +976,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
       try {
         const parsed = JSON.parse(opened.content) as ProjectData;
         if (!parsed || !Array.isArray(parsed.tracks) || !Array.isArray(parsed.clips)) return false;
-        loadProjectIntoState(parsed);
+        loadProjectIntoState(parsed, opened.path ?? null);
+        await saveProjectToLibrary(get().project, opened.path ?? null);
         return true;
       } catch {
         return false;
@@ -921,55 +997,55 @@ export const useEditorStore = create<EditorState>((set, get) => {
             return r ? { ...a, src: r.src, missing: r.missing } : a;
           }),
         };
-        persistProject(merged);
+        if (get().projectDirty) persistProject(merged, get().projectFilePath);
         set({ project: merged });
       }
       return missing.length;
     },
 
-    restoreLastSession: async () => {
-      let currentId = '';
-      try {
-        currentId = localStorage.getItem(CURRENT_ID_KEY) || '';
-      } catch {
-        /* ignore */
-      }
-      const local = get().project;
-      if (currentId && currentId !== local.id) {
-        const fromDb = await loadProjectFromLibrary(currentId);
-        if (get().project === local && fromDb && (fromDb.updatedAt || 0) >= (local.updatedAt || 0)) {
-          set({ project: fromDb, selectedClipId: fromDb.clips[0]?.id ?? null });
-        }
-      } else if (currentId) {
-        const fromDb = await loadProjectFromLibrary(currentId);
-        if (get().project === local && fromDb && (fromDb.updatedAt || 0) > (local.updatedAt || 0)) {
-          set({ project: fromDb });
-        }
-      }
-      await get().rehydrateMedia();
+    checkProjectRecovery: async () => {
+      const recovery = await findProjectRecovery();
+      const project = recovery?.project;
+      set({ recoveryAvailable: Boolean(project && project.id !== get().project.id) });
+    },
+
+    recoverProject: async () => {
+      const recovery = await findProjectRecovery();
+      if (!recovery) return false;
+      loadProjectIntoState(recovery.project, recovery.filePath, true);
+      set({ recoveryAvailable: false });
+      return true;
+    },
+
+    dismissProjectRecovery: async (projectId = get().project.id) => {
+      await forgetProjectRecovery(projectId);
+      await get().checkProjectRecovery();
     },
 
     openLibraryProject: async (id) => {
       if (id === get().project.id) return true;
-      const loaded = await loadProjectFromLibrary(id);
-      if (!loaded) return false;
-      loadProjectIntoState(loaded);
+      const saved = await loadProjectEntry(id);
+      if (!saved) return false;
+      let project = saved.project;
+      if (saved.filePath) {
+        try {
+          const parsed = JSON.parse(await readTextFileNative(saved.filePath)) as ProjectData;
+          if (!Array.isArray(parsed.tracks) || !Array.isArray(parsed.clips)) return false;
+          project = parsed;
+        } catch {
+          return false;
+        }
+      }
+      loadProjectIntoState(project, saved.filePath);
       return true;
     },
 
     deleteLibraryProject: async (id) => {
       const isCurrent = get().project.id === id;
-      if (isCurrent) {
-        // Cancel the pending autosave so the deleted project is not written back.
-        if (libraryTimer) clearTimeout(libraryTimer);
-        libraryTimer = null;
-        pendingLibraryProject = null;
-      }
       const ok = await dbDeleteLibraryProject(id);
       if (ok && isCurrent) {
-        const fresh = createDefaultProject('Novo Projeto', get().project.aspectRatio);
-        persistProject(fresh);
-        set({ project: fresh, past: [], future: [], playhead: 0, playing: false, selectedClipId: null });
+        await forgetProjectRecovery(id);
+        get().newProject(get().project.aspectRatio);
       }
       return ok;
     },
@@ -1032,6 +1108,41 @@ export const useEditorStore = create<EditorState>((set, get) => {
         prepQueue.length = 0;
         set({ mediaPrep: null });
       }
+    },
+
+    ensureWaveform: (assetId) => {
+      const { project, hardwareDetected } = get();
+      const asset = project.assets.find((item) => item.id === assetId);
+      if (!asset?.hasAudio || !asset.src || asset.missing) return Promise.resolve();
+      const samples = Math.max(256, Math.min(MAX_WAVE_PEAKS, Math.ceil(asset.duration * 30) || 256));
+      if ((asset.waveform?.length ?? 0) >= samples) return Promise.resolve();
+      const key = JSON.stringify([project.id, asset.id, asset.localPath || asset.src, hardwareDetected.ffmpegAvailable]);
+      if (waveformRequests.has(key)) return Promise.resolve();
+      waveformRequests.add(key);
+      const request = waveformQueue.then(async () => {
+        const currentAsset = () => {
+          const { project: open } = get();
+          return open.id === project.id && open.assets.find((item) =>
+            item.id === asset.id && !item.missing && (asset.localPath ? item.localPath === asset.localPath : item.src === asset.src),
+          );
+        };
+        const current = currentAsset();
+        if (!current || (current.waveform?.length ?? 0) >= samples) return;
+        const waveform = await buildWaveform(current, get().hardwareDetected.ffmpegAvailable, samples);
+        if (waveform.length && currentAsset()) {
+          const peaks = waveform.map((peak) => Math.round(peak * 1000) / 1000);
+          set((state) => {
+            const project = {
+              ...state.project,
+              assets: state.project.assets.map((item) => item.id === asset.id ? { ...item, waveform: peaks } : item),
+            };
+            if (state.projectDirty) persistProject(project, state.projectFilePath);
+            return { project };
+          });
+        }
+      }).catch(() => {}).finally(() => { waveformRequests.delete(key); });
+      waveformQueue = request;
+      return request;
     },
 
     ensurePlayable: (assetId, reason = 'compat', opts) => queueMediaPreparation(async () => {
@@ -1204,9 +1315,11 @@ export const useEditorStore = create<EditorState>((set, get) => {
       set((s) => {
         if (s.past.length === 0) return s;
         const prev = s.past[s.past.length - 1];
-        persistProject(prev);
+        editRevision++;
+        persistProject(prev, s.projectFilePath);
         return {
           project: prev,
+          projectDirty: true,
           past: s.past.slice(0, -1),
           future: [s.project, ...s.future.slice(0, MAX_HISTORY - 1)],
         };
@@ -1216,9 +1329,11 @@ export const useEditorStore = create<EditorState>((set, get) => {
       set((s) => {
         if (s.future.length === 0) return s;
         const next = s.future[0];
-        persistProject(next);
+        editRevision++;
+        persistProject(next, s.projectFilePath);
         return {
           project: next,
+          projectDirty: true,
           past: [...s.past.slice(-(MAX_HISTORY - 1)), s.project],
           future: s.future.slice(1),
         };
@@ -1236,7 +1351,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const { project, playhead } = get();
       const fps = project.fps || 30;
       // Step on the project's frame grid (no drift after many presses).
-      const frame = Math.max(0, Math.round(playhead * fps) + frames);
+      const frame = Math.max(0, frameAt(playhead, fps) + frames);
       set({ playhead: snapToFrame(frame / fps, fps), playing: false });
     },
 
@@ -1245,9 +1360,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
       set((s) => {
         if (s.playing) return { playing: false };
         const end = s.project.clips.reduce((acc, c) => Math.max(acc, c.start + c.duration), 0);
-        // Pressing play at the end restarts from the beginning (or from the In point).
+        // In/Out points are reserved for exporting a range.
         const restart = end > 0 && s.playhead >= end - 0.05;
-        return { playing: end > 0, playhead: restart ? (s.project.inPoint ?? 0) : s.playhead };
+        return { playing: end > 0, playhead: restart ? 0 : s.playhead };
       }),
     setZoom: (pxPerSec) => set({ zoomPxPerSec: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, pxPerSec)) }),
     toggleSnap: () => set((s) => ({ snapEnabled: !s.snapEnabled })),
@@ -1459,7 +1574,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
             const text = await f.file.text();
             const parsed = JSON.parse(text) as ProjectData;
             if (parsed.tracks && parsed.clips) {
-              loadProjectIntoState(parsed);
+              if (get().projectDirty) return 0;
+              loadProjectIntoState(parsed, f.path ?? null);
+              await saveProjectToLibrary(get().project, f.path ?? null);
               return 1;
             }
           } catch {
@@ -1525,20 +1642,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
           );
           if (reason) prepJobs.push({ assetId: asset.id, reason });
         }
-        const nativeWaveform = f.path && get().hardwareDetected.ffmpegAvailable && isTauri() && !isAndroid();
-        if (asset.hasAudio && (nativeWaveform || asset.duration <= 300)) {
-          const loadWaveform = async () => {
-            const isCurrent = () => get().project.assets.some((item) =>
-              item.id === asset.id && (item.src === src || (f.path && item.localPath === f.path)),
-            );
-            if (!isCurrent()) return;
-            const waveform = await buildWaveform(
-              src, f.path, asset.sizeBytes ?? 0, get().hardwareDetected.ffmpegAvailable,
-            );
-            if (isCurrent()) get().updateAsset(asset.id, { waveform });
-          };
-          void queueMediaPreparation(loadWaveform).catch(() => {});
-        }
+        if (asset.hasAudio) void get().ensureWaveform(asset.id);
         count++;
       }
       // Editing copies are built now, before the first cut, never in the middle of playback.
@@ -1570,6 +1674,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
                   src,
                   localPath: f.path,
                   proxyPath: undefined,
+                  waveform: undefined,
                   missing: false,
                   thumbnail: thumb || a.thumbnail,
                   sizeBytes: f.file?.size ?? a.sizeBytes,
@@ -1579,6 +1684,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
         }),
         false,
       );
+      void get().ensureWaveform(assetId);
       return true;
     },
 
@@ -1590,11 +1696,12 @@ export const useEditorStore = create<EditorState>((set, get) => {
         const name = clean.split(/[\\/]/).pop() || 'media';
         if (name.toLowerCase().endsWith('.gcpvid')) {
           try {
-            const { readTextFileNative } = await import('../lib/platform');
             const text = await readTextFileNative(clean);
             const parsed = JSON.parse(text) as ProjectData;
             if (parsed.tracks && parsed.clips) {
-              loadProjectIntoState(parsed);
+              if (get().projectDirty) return 0;
+              loadProjectIntoState(parsed, clean);
+              await saveProjectToLibrary(get().project, clean);
               return 1;
             }
           } catch {
@@ -2935,12 +3042,13 @@ export const useEditorStore = create<EditorState>((set, get) => {
     },
 
     addMarker: (label, time, color = '#f59e0b') => {
-      const t = time ?? get().playhead;
+      const { playhead, project } = get();
+      const t = snapToFrame(time ?? playhead, project.fps || 30);
       commitProject((p) => ({
         ...p,
         markers: [
           ...p.markers,
-          { id: uid('mk'), time: Number(t.toFixed(2)), label: label ?? `Marcador ${p.markers.length + 1}`, color },
+          { id: uid('mk'), time: t, label: label ?? `Marcador ${p.markers.length + 1}`, color },
         ],
       }));
     },

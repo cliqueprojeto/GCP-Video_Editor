@@ -4,7 +4,7 @@ mod media;
 mod system;
 
 use std::sync::Mutex;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(not(mobile), target_os = "ios"))]
 use tauri::Emitter;
 use tauri::Manager;
 
@@ -32,6 +32,11 @@ fn collect_cli_files() -> Vec<String> {
                 .to_string()
         })
         .collect()
+}
+
+#[tauri::command]
+fn exit_editor(app: tauri::AppHandle) {
+    app.exit(0);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -91,7 +96,19 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_window_event(|window, event| {
+            #[cfg(not(mobile))]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.emit("editor-close-requested", ());
+                }
+            }
+            #[cfg(mobile)]
+            let _ = (window, event);
+        })
         .invoke_handler(tauri::generate_handler![
+            exit_editor,
             take_launch_files,
             system::platform_info,
             #[cfg(target_os = "linux")]
@@ -124,6 +141,13 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("erro ao construir o GCP-Video Editor")
         .run(|app_handle, event| {
+            #[cfg(not(mobile))]
+            if let tauri::RunEvent::ExitRequested { api, code: None, .. } = &event {
+                if let Some(main) = app_handle.get_webview_window("main") {
+                    api.prevent_exit();
+                    let _ = main.emit("editor-close-requested", ());
+                }
+            }
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             if let tauri::RunEvent::Opened { urls } = event {
                 let paths: Vec<String> = urls
