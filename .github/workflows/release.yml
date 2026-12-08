@@ -13,7 +13,7 @@ on:
         type: boolean
         default: true
       local_arch:
-        description: Usar o pacote Arch e o SHA-256 já enviados ao rascunho
+        description: Usar o pacote Arch local da branch release-assets/vX.Y.Z
         type: boolean
         default: false
 
@@ -70,9 +70,11 @@ jobs:
           if [ "$LOCAL_ARCH" = "true" ]; then
             PKG="gcp-video-editor-bin-${VERSION}-1-x86_64.pkg.tar.zst"
             mkdir -p arch-check
-            gh release download "$TAG" --dir arch-check --pattern "$PKG" --pattern "$PKG.sha256"
+            git fetch --no-tags origin "refs/heads/release-assets/$TAG"
+            git archive FETCH_HEAD -- "$PKG" "$PKG.sha256" | tar -x -C arch-check
             test -s "arch-check/$PKG"
             (cd arch-check && sha256sum -c "$PKG.sha256")
+            gh release upload "$TAG" --clobber "arch-check/$PKG" "arch-check/$PKG.sha256"
           fi
 
   build:
