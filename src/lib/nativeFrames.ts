@@ -31,7 +31,12 @@ interface SourceState {
   usedAt: number;
   /** Index of the bitmap on screen: never evicted, so a late decoder never leaves a hole. */
   shown?: number;
+  /** Since when frames are asked without any arriving (undefined while frames flow). */
+  starvedSince?: number;
 }
+
+/** A source that is asked for frames this long without delivering any falls back to WebView. */
+export const NATIVE_STARVE_MS = 4000;
 
 export interface WantOptions {
   playing: boolean;
@@ -135,6 +140,7 @@ export class NativeFrameClient {
     const s = this.state(spec);
     if (s.failed) return;
     s.usedAt = performance.now();
+    if (!this.watchStarving(s, index)) return;
     s.lastWant = index;
     this.evict(s, index, opts.playing);
     if (opts.playing) {
@@ -178,6 +184,26 @@ export class NativeFrameClient {
     }
   }
 
+  /**
+   * Blank answers (timeouts) never counted as errors, so a decoder that stopped producing frames
+   * kept the preview black forever. Asking without a single frame for NATIVE_STARVE_MS marks the
+   * source as failed: the clip is then shown by the WebView instead.
+   */
+  private watchStarving(s: SourceState, index: number): boolean {
+    const now = performance.now();
+    if (s.frames.has(index)) {
+      s.starvedSince = undefined;
+      return true;
+    }
+    s.starvedSince ??= now;
+    if (now - s.starvedSince < NATIVE_STARVE_MS) return true;
+    s.failed = true;
+    this.failedPaths.add(s.spec.path);
+    previewDebug(`native source STARVED ${Math.round(now - s.starvedSince)} ms at index ${index}, falling back to WebView: ${s.spec.path}`);
+    this.onFrame();
+    return false;
+  }
+
   private recentlyMissed(s: SourceState, index: number): boolean {
     const at = s.missAt.get(index);
     return at !== undefined && performance.now() - at < 220;
@@ -211,6 +237,7 @@ export class NativeFrameClient {
         }
         s.frames.get(index)?.close();
         s.frames.set(index, bitmap);
+        s.starvedSince = undefined;
         s.missAt.delete(index);
         this.onFrame();
       })

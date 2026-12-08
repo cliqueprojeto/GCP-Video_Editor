@@ -15,7 +15,7 @@
 //! Nada disso roda no fio da interface: cada fonte tem o seu, e o FFmpeg usa os próprios.
 
 use crate::media::{exact_frame_args, ffmpeg_cmd};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Read;
 use std::process::{Child, ChildStdout, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -160,6 +160,8 @@ impl Shared {
 struct Decoder {
     child: Child,
     out: ChildStdout,
+    /// Últimas linhas de erro do FFmpeg (para explicar uma falha em vez de tomá-la por fim do arquivo).
+    errors: Arc<Mutex<VecDeque<String>>>,
     buf: Vec<u8>,
     scan: usize,
     chunk: Vec<u8>,
@@ -190,23 +192,30 @@ impl Decoder {
             .args(["-strict", "unofficial", "-c:v", "mjpeg", "-q:v", "6", "-f", "image2pipe", "pipe:1"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(if debug_enabled() { Stdio::piped() } else { Stdio::null() });
+            .stderr(Stdio::piped());
         dbg_log!("decoder start lane={} index={} seek={:?} file={}", src.lane, start, seek, src.path);
         let mut child = cmd.spawn().map_err(|e| {
             dbg_log!("ffmpeg spawn error: {e}");
             format!("Não foi possível iniciar o FFmpeg: {e}")
         })?;
+        let errors: Arc<Mutex<VecDeque<String>>> = Arc::default();
         if let Some(err) = child.stderr.take() {
             let tag = std::path::Path::new(&src.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let sink = errors.clone();
             std::thread::spawn(move || {
                 use std::io::BufRead;
                 for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
-                    eprintln!("[gcp-preview] ffmpeg {tag}: {line}");
+                    dbg_log!("ffmpeg {tag}: {line}");
+                    let mut tail = lock(&sink);
+                    if tail.len() == 6 {
+                        tail.pop_front();
+                    }
+                    tail.push_back(line);
                 }
             });
         }
         let out = child.stdout.take().ok_or("saída do FFmpeg indisponível")?;
-        Ok(Decoder { child, out, buf: Vec::with_capacity(1 << 20), scan: 0, chunk: vec![0; 1 << 16] })
+        Ok(Decoder { child, out, errors, buf: Vec::with_capacity(1 << 20), scan: 0, chunk: vec![0; 1 << 16] })
     }
 
     /// Próximo JPEG completo. O codificador do FFmpeg não grava miniaturas, e nos dados
@@ -235,6 +244,17 @@ impl Drop for Decoder {
     }
 }
 
+/// Duração do vídeo em segundos (ffprobe), ou `None` quando não se sabe.
+fn video_duration(path: &str) -> Option<f64> {
+    let (_, ffprobe) = crate::media::tools()?;
+    let out = crate::media::quiet_command(ffprobe)
+        .args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"])
+        .arg(path)
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse::<f64>().ok().filter(|d| d.is_finite() && *d > 0.0)
+}
+
 enum Step {
     Exit,
     Read,
@@ -243,6 +263,7 @@ enum Step {
 
 fn worker(src: Arc<Source>) {
     let mut decoder: Option<Decoder> = None;
+    let duration = video_duration(&src.path);
     // Avançar até este número de quadros sai mais barato que reiniciar a busca.
     let far = (src.rate * 2.5).max(40.0) as i64;
     let back_jump = (src.rate * 0.5).max(8.0) as i64;
@@ -296,6 +317,15 @@ fn worker(src: Arc<Source>) {
             }
             Step::Read => {
                 let frame = decoder.as_mut().and_then(|d| d.next_frame());
+                let stderr_tail = match (&frame, decoder.as_mut()) {
+                    (None, Some(d)) => {
+                        // Espera o FFmpeg terminar para ler a mensagem de erro inteira.
+                        let _ = d.child.wait();
+                        std::thread::sleep(Duration::from_millis(20));
+                        lock(&d.errors).iter().cloned().collect::<Vec<_>>().join(" | ")
+                    }
+                    _ => String::new(),
+                };
                 let mut s = lock(&src.state);
                 match frame {
                     Some(bytes) if bytes.len() > 128 => {
@@ -305,6 +335,19 @@ fn worker(src: Arc<Source>) {
                     }
                     _ => {
                         dbg_log!("decoder ended lane={} start={} next={} file={}", src.lane, s.start, s.next, src.path);
+                        // Parar longe do fim conhecido do arquivo é falha do FFmpeg, não fim do vídeo:
+                        // tomá-la por fim deixava a prévia sem imagem para sempre.
+                        let stopped_at = s.next as f64 / src.rate;
+                        let early = duration.is_some_and(|d| stopped_at < d - 1.0);
+                        if early || (duration.is_none() && s.next == s.start && !stderr_tail.is_empty()) {
+                            let why = if stderr_tail.is_empty() { "sem mensagem".to_string() } else { stderr_tail };
+                            dbg_log!("decoder FAILED early at {stopped_at:.3}s of {duration:?} file={}: {why}", src.path);
+                            s.failed = Some(format!("O FFmpeg parou antes do fim do vídeo: {why}"));
+                            s.running = false;
+                            decoder = None;
+                            src.cv.notify_all();
+                            continue;
+                        }
                         if s.next == s.start {
                             if s.start == 0 {
                                 s.failed = Some("O FFmpeg não decodificou nenhum quadro deste arquivo.".into());
