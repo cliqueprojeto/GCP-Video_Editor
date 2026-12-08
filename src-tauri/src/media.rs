@@ -3,7 +3,7 @@
 //! proxies para 4K e o pipeline de renderização final (quadros compostos + mixagem de áudio).
 
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -33,6 +33,7 @@ pub struct RenderSession {
 static APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 static TOOL_CACHE: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
 static VERIFIED_ENCODERS: Mutex<Option<Vec<String>>> = Mutex::new(None);
+static VERIFIED_VAAPI_DEVICES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 pub fn set_app_data_dir(dir: PathBuf) {
     let _ = APP_DATA_DIR.set(dir);
@@ -148,6 +149,9 @@ fn reset_tool_cache() {
     if let Ok(mut c) = VERIFIED_ENCODERS.lock() {
         *c = None;
     }
+    if let Ok(mut devices) = VERIFIED_VAAPI_DEVICES.lock() {
+        devices.clear();
+    }
 }
 
 fn ffmpeg_cmd() -> R<Command> {
@@ -176,24 +180,27 @@ const GPU_CANDIDATES: [&str; 10] = [
     "hevc_vaapi",
 ];
 
-fn vaapi_device() -> Option<String> {
-    for n in 128..136 {
-        let p = format!("/dev/dri/renderD{n}");
-        if Path::new(&p).exists() {
-            return Some(p);
-        }
-    }
-    None
+fn vaapi_devices() -> Vec<String> {
+    let mut devices: Vec<_> = std::fs::read_dir("/dev/dri").into_iter().flatten().flatten()
+        .filter(|item| item.file_name().to_string_lossy().starts_with("renderD"))
+        .map(|item| item.path().to_string_lossy().into_owned())
+        .collect();
+    devices.sort();
+    devices
+}
+
+fn vaapi_device(encoder: &str) -> Option<String> {
+    let _ = detect_gpu_encoders();
+    VERIFIED_VAAPI_DEVICES.lock().ok()?.get(encoder).cloned()
 }
 
 /// Faz um encode real de 0,2 s: um encoder só é oferecido se a GPU de fato o suportar
 /// (builds do FFmpeg listam NVENC/AMF mesmo em máquinas sem a placa correspondente).
-fn encoder_works(enc: &str) -> bool {
+fn encoder_works(enc: &str, device: Option<&str>) -> bool {
     let Ok(mut cmd) = ffmpeg_cmd() else { return false };
     cmd.args(["-hide_banner", "-loglevel", "error"]);
-    if enc.ends_with("_vaapi") {
-        let Some(dev) = vaapi_device() else { return false };
-        cmd.args(["-vaapi_device", &dev]);
+    if let Some(device) = device {
+        cmd.args(["-vaapi_device", device]);
     }
     cmd.args(["-f", "lavfi", "-i", "color=c=black:s=320x240:r=30:d=0.2"]);
     if enc.ends_with("_vaapi") {
@@ -213,6 +220,7 @@ fn encoder_works(enc: &str) -> bool {
             Ok(Some(status)) => return status.success(),
             Ok(None) if started.elapsed() > Duration::from_secs(8) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 return false;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(40)),
@@ -235,12 +243,27 @@ pub fn detect_gpu_encoders() -> (bool, Vec<String>) {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
         _ => return (false, Vec::new()),
     };
-    let found: Vec<String> = GPU_CANDIDATES
-        .iter()
-        .filter(|enc| listed.contains(*enc))
-        .filter(|enc| encoder_works(enc))
-        .map(|s| s.to_string())
-        .collect();
+    let available: std::collections::HashSet<_> = listed.lines()
+        .filter_map(|line| line.split_whitespace().nth(1)).collect();
+    let devices = vaapi_devices();
+    let mut found = Vec::new();
+    let mut verified_devices = BTreeMap::new();
+    for enc in GPU_CANDIDATES {
+        if !available.contains(enc) {
+            continue;
+        }
+        if enc.ends_with("_vaapi") {
+            if let Some(device) = devices.iter().find(|device| encoder_works(enc, Some(device))) {
+                verified_devices.insert(enc.to_owned(), device.clone());
+                found.push(enc.to_owned());
+            }
+        } else if encoder_works(enc, None) {
+            found.push(enc.to_owned());
+        }
+    }
+    if let Ok(mut cache) = VERIFIED_VAAPI_DEVICES.lock() {
+        *cache = verified_devices;
+    }
     if let Ok(mut cache) = VERIFIED_ENCODERS.lock() {
         *cache = Some(found.clone());
     }
@@ -629,6 +652,7 @@ pub async fn extract_frame_jpeg(
     path: String,
     time_sec: f64,
     max_width: Option<u32>,
+    exact: Option<bool>,
 ) -> R<String> {
     tauri::async_runtime::spawn_blocking(move || {
         use base64::Engine;
@@ -657,7 +681,7 @@ pub async fn extract_frame_jpeg(
         }
         let _ = child.wait();
         // Se -ss depois do último keyframe retornou vazio, tenta quadro 0 como fallback seguro.
-        if buf.len() < 128 && t > 0.05 {
+        if buf.len() < 128 && t > 0.05 && !exact.unwrap_or(false) {
             let mut retry = ffmpeg_cmd()?
                 .args(["-v", "error", "-i"])
                 .arg(&path)
@@ -1084,7 +1108,7 @@ fn video_codec_args(req: &RenderRequest) -> (Vec<String>, Vec<String>, String) {
                     .unwrap_or_else(|| "libx264".into());
             }
             if enc.ends_with("_vaapi") {
-                if let Some(dev) = vaapi_device() {
+                if let Some(dev) = vaapi_device(&enc) {
                     pre.extend(["-vaapi_device".into(), dev]);
                     pix = "format=nv12,hwupload".into();
                 } else {

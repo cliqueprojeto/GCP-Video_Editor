@@ -314,9 +314,7 @@ jobs:
           # Aplica MainActivity.kt nativo com suporte completo a retrato/paisagem, permissões, intents e atualização direta
           MAIN=$(grep -rl "class MainActivity" src-tauri/gen/android/app/src/main/java | head -1)
           test -n "$MAIN"
-          cp "$MAIN" /tmp/MainActivity.original.kt
           cp packaging/android/MainActivity.kt "$MAIN"
-          echo "MAIN=$MAIN" >> "$GITHUB_ENV"
 
           # Cria file_paths.xml para FileProvider (atualizações APK + captura de câmera + mídia compartilhada)
           mkdir -p src-tauri/gen/android/app/src/main/res/xml
@@ -458,11 +456,7 @@ jobs:
             done
             return 1
           }
-          if ! build; then
-            echo "::warning::Tentando fallback com a atividade Android padrão."
-            cp /tmp/MainActivity.original.kt "$MAIN"
-            build
-          fi
+          build
 
       - name: Alinhar (zipalign) e assinar o APK (apksigner)
         env:
@@ -493,15 +487,8 @@ jobs:
             KEY_ALIAS="gcpvideoeditor"
             KS_TYPE="--ks-type PKCS12"
           else
-            echo "::warning::Nenhuma chave permanente configurada nos segredos; gerando keystore de release de fallback para manter o APK sempre assinado. Consulte docs/MOBILE.md."
-            KS_PASS="GcpVideoEditorRelease2026"
-            KEY_PASS="$KS_PASS"
-            KEY_ALIAS="gcpvideoeditor"
-            keytool -genkeypair -v -keystore release.jks -storetype PKCS12 \
-              -storepass "$KS_PASS" -keypass "$KEY_PASS" -alias "$KEY_ALIAS" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=GCP-Video Editor, OU=Gestao Cultural Pro, O=Bruno Albertini, C=BR"
-            KS_TYPE="--ks-type PKCS12"
+            echo "::error::Configure a mesma chave permanente da versão Android publicada."
+            exit 1
           fi
 
           mkdir -p out
@@ -514,7 +501,23 @@ jobs:
             --ks-key-alias "$KEY_ALIAS" \
             --out "$OUT_APK" aligned.apk
 
-          apksigner verify --verbose --print-certs "$OUT_APK" | head -n 12
+          apksigner verify --verbose --print-certs "$OUT_APK"
+
+          # Compare with the production channel before making the APK available as an update.
+          previous=$(mktemp -d)
+          trap 'rm -rf "$previous" release.jks aligned.apk' EXIT
+          public_channel=https://api.github.com/repos/cliqueprojeto/GCP-Video_Editor-Releases/releases/latest
+          previous_url=$(curl -fsSL --retry 3 "$public_channel" | jq -er '.assets[] | select(.name | endswith("-Android.apk")) | .browser_download_url')
+          curl -fsSL --retry 3 "$previous_url" -o "$previous/previous-Android.apk"
+          cert_sha() {
+            apksigner verify --print-certs "$1" | awk '/certificate SHA-256 digest:/ {print tolower($NF)}'
+          }
+          old_cert=$(cert_sha "$previous"/*-Android.apk)
+          new_cert=$(cert_sha "$OUT_APK")
+          if [ -z "$old_cert" ] || [ "$old_cert" != "$new_cert" ]; then
+            echo "::error::O certificado do novo APK difere do canal oficial. A atualização substituiria uma instalação incompatível."
+            exit 1
+          fi
           rm -f release.jks aligned.apk
 
           cd out

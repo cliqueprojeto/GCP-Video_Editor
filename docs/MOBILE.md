@@ -35,7 +35,7 @@ Além disso, o `MainActivity.kt` libera automaticamente `RESOURCE_AUDIO_CAPTURE`
 
 O Android só permite instalar uma versão nova **por cima** da anterior (preservando projetos, configurações e chaves de API) quando os dois APKs são assinados com o **mesmo certificado digital** — mesmo fora da Google Play.
 
-O workflow [`.github/workflows/release.yml`](../.github/workflows/release.yml) suporta **três modos de assinatura**, avaliados nesta ordem:
+O workflow [`.github/workflows/release.yml`](../.github/workflows/release.yml) suporta **dois modos de assinatura**, avaliados nesta ordem:
 
 ### Opção A — Segredos Base64 no GitHub Actions (recomendado)
 
@@ -69,9 +69,9 @@ O workflow [`.github/workflows/release.yml`](../.github/workflows/release.yml) s
 2. Faça commit apenas do arquivo `packaging/android/release.keystore.enc` (nunca do `.jks` em texto puro!).
 3. Cadastre o segredo **`ANDROID_KEY_PASSPHRASE`** no GitHub Actions com a mesma senha.
 
-### Opção C — Fallback automático de assinatura
+### Verificação de continuidade
 
-Caso nenhum dos segredos acima esteja configurado, o workflow gera automaticamente uma chave de release válida (RSA-2048, PKCS12) e assina o APK com `zipalign -p -f 4` + `apksigner` — garantindo que o APK publicado seja **sempre validamente assinado e instalável**. Nesse modo de fallback, porém, cada nova compilação terá um certificado diferente, exigindo desinstalar antes de atualizar.
+O workflow verifica se o certificado do APK assinado é o mesmo da última versão no canal oficial. Se faltar a chave permanente ou se os certificados forem diferentes, a publicação é interrompida para preservar a atualização das instalações existentes.
 
 > **Importante:** guarde uma cópia da keystore e das senhas em um gerenciador de senhas seguro fora do GitHub. Se a chave permanente for perdida, os usuários precisarão reinstalar o app uma única vez ao migrar para uma nova chave.
 

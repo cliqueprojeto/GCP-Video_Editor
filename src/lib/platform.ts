@@ -14,6 +14,8 @@ export interface HardwareInfo {
   ffprobe_available: boolean;
   total_ram_mb?: number;
   gpu_name?: string;
+  gpu_adapters?: string[];
+  preview_renderer?: string;
 }
 
 export interface PickedMediaFile {
@@ -575,7 +577,8 @@ export async function getHardwareInfo(): Promise<HardwareInfo> {
   if (isTauri()) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      return await invoke<HardwareInfo>('hardware_info');
+      const hardware = await invoke<HardwareInfo>('hardware_info');
+      return { ...hardware, preview_renderer: webglRendererName() };
     } catch {
       // Fallback below
     }
@@ -592,7 +595,7 @@ export async function getHardwareInfo(): Promise<HardwareInfo> {
     ffmpeg_available: false,
     ffprobe_available: false,
     total_ram_mb: deviceMemoryGb ? deviceMemoryGb * 1024 : 0,
-    gpu_name: webglRendererName(),
+    preview_renderer: webglRendererName(),
   };
 }
 

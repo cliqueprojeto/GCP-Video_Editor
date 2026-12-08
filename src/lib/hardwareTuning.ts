@@ -5,6 +5,7 @@ export interface DetectedHardware {
   gpuEncoders: string[];
   totalRamMb?: number;
   gpuName?: string;
+  previewRenderer?: string;
   isAndroid: boolean;
 }
 
@@ -18,13 +19,13 @@ export function isLowSpecMachine(hw: {
   gpuEncoders?: string[];
   totalRamMb?: number;
   gpuName?: string;
+  previewRenderer?: string;
   isAndroid?: boolean;
 }): boolean {
   const ram = hw.totalRamMb && hw.totalRamMb > 0 ? hw.totalRamMb : hw.isAndroid ? 4096 : 8192;
   const threads = Math.max(1, hw.cpuThreads || 4);
-  const noGpuEnc = !hw.gpuEncoders || hw.gpuEncoders.length === 0;
-  const softwareGpu = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(hw.gpuName || '');
-  return softwareGpu || ram <= 8192 || threads <= 4 || noGpuEnc || Boolean(hw.isAndroid);
+  const softwareGpu = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(hw.previewRenderer || hw.gpuName || '');
+  return softwareGpu || ram <= 8192 || threads <= 4 || Boolean(hw.isAndroid);
 }
 
 /**
@@ -35,19 +36,19 @@ export function isLowSpecMachine(hw: {
 export function computeAutoTune(hw: DetectedHardware): Partial<HardwareSettings> {
   const ram = hw.totalRamMb && hw.totalRamMb > 0 ? hw.totalRamMb : hw.isAndroid ? 4096 : 8192;
   const threads = Math.max(1, hw.cpuThreads || 4);
-  const softwareGpu = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(hw.gpuName || '');
-  const h264Gpu = hw.gpuEncoders.find((e) => e.startsWith('h264_'));
-  const hasDedicatedGpu = Boolean(h264Gpu) || hw.gpuEncoders.length > 0;
+  const softwareGpu = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(hw.previewRenderer || hw.gpuName || '');
+  const hasHardwareEncoder = hw.gpuEncoders.length > 0;
+  const rendererKnown = Boolean(hw.previewRenderer?.trim());
 
   let previewQuality: HardwareSettings['previewQuality'] = 'full';
   if (ram <= 4096 || threads <= 2 || softwareGpu) {
     previewQuality = 'quarter';
-  } else if (ram <= 8192 || !hasDedicatedGpu || threads <= 4 || hw.isAndroid) {
+  } else if (ram <= 8192 || !rendererKnown || threads <= 4 || hw.isAndroid) {
     previewQuality = 'half';
   }
 
   const proxyResolution: HardwareSettings['proxyResolution'] =
-    ram <= 6144 || hw.isAndroid || softwareGpu ? 540 : ram < 12288 || !hasDedicatedGpu ? 720 : 1080;
+    ram <= 6144 || hw.isAndroid || softwareGpu ? 540 : ram < 12288 || !rendererKnown ? 720 : 1080;
 
   // Keep RAM cache conservative on low-memory systems (<= 20% on <=8GB, <= 25% otherwise).
   const frac = ram <= 8192 ? 0.18 : 0.25;
@@ -57,7 +58,7 @@ export function computeAutoTune(hw: DetectedHardware): Partial<HardwareSettings>
     previewQuality,
     proxyResolution,
     ramCacheLimitMb,
-    gpuAcceleration: hasDedicatedGpu,
+    gpuAcceleration: hasHardwareEncoder,
     preferredEncoder: 'auto',
     // 4K never plays smoothly through a WebView canvas without a proxy, on any machine.
     autoProxy4k: true,

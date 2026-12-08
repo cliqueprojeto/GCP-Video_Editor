@@ -507,6 +507,8 @@ export interface EditorState {
     ffmpegAvailable: boolean;
     totalRamMb?: number;
     gpuName?: string;
+    gpuAdapters?: string[];
+    previewRenderer?: string;
     ffmpegChecked?: boolean;
   };
 
@@ -684,8 +686,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
   const commitProject = (updater: (p: ProjectData) => ProjectData, recordHistory = true) => {
     set((s) => {
+      const updated = updater(s.project);
+      if (updated === s.project) return s;
       const past = recordHistory ? [...s.past.slice(-(MAX_HISTORY - 1)), s.project] : s.past;
-      const next = { ...updater(s.project), updatedAt: Date.now() };
+      const next = { ...updated, updatedAt: Date.now() };
       persistProject(next);
       return { project: next, past, future: recordHistory ? [] : s.future };
     });
@@ -753,6 +757,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
         ffmpegAvailable: hw.ffmpeg_available,
         totalRamMb: hw.total_ram_mb,
         gpuName: hw.gpu_name,
+        gpuAdapters: hw.gpu_adapters,
+        previewRenderer: hw.preview_renderer,
         ffmpegChecked: true,
       };
       set({ hardwareDetected: detected });
@@ -2168,93 +2174,86 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
     moveClip: (clipId, newStart, newTrackId) => {
       const { snapEnabled, project, playhead } = get();
+      const linked = new Set(get().linkedClipIds(clipId));
+      const self = project.clips.find((clip) => clip.id === clipId);
+      if (!self) return;
       let snapped = Math.max(0, newStart);
-      const linkedSet = new Set(get().linkedClipIds(clipId));
       if (snapEnabled) {
         const threshold = 0.16;
-        const targets = [0, playhead, ...project.markers.map((m) => m.time)];
-        for (const c of project.clips) {
-          if (linkedSet.has(c.id)) continue;
-          targets.push(c.start, c.start + c.duration);
-        }
-        for (const t of targets) {
-          if (Math.abs(snapped - t) < threshold) {
-            snapped = t;
-            break;
+        const near = (time: number) => Math.abs(snapped - time) < threshold;
+        const point = [0, playhead, ...project.markers.map((marker) => marker.time)].find(near);
+        if (point !== undefined) snapped = point;
+        else {
+          for (const clip of project.clips) {
+            if (linked.has(clip.id)) continue;
+            if (near(clip.start)) {
+              snapped = clip.start;
+              break;
+            }
+            const end = clip.start + clip.duration;
+            if (near(end)) {
+              snapped = end;
+              break;
+            }
           }
         }
       }
-      const linked = get().linkedClipIds(clipId);
-      if (linked.length > 1) {
-        const self = project.clips.find((c) => c.id === clipId);
-        if (!self) return;
-        const members = project.clips.filter((c) => linked.includes(c.id));
-        const minStart = Math.min(...members.map((c) => c.start));
-        // The whole group stops at 0 instead of squashing its first clip.
-        const delta = Math.max(snapped - self.start, -minStart);
-        commitProject(
-          (p) => ({
-            ...p,
-            clips: p.clips.map((c) =>
-              linked.includes(c.id)
-                ? {
-                    ...c,
-                    start: Number((c.start + delta).toFixed(3)),
-                    trackId: c.id === clipId ? newTrackId ?? c.trackId : c.trackId,
-                  }
-                : c,
-            ),
-          }),
-          false,
-        );
+      const targetTrack = newTrackId ?? self.trackId;
+      if (linked.size <= 1) {
+        const start = Number(snapped.toFixed(3));
+        if (start === self.start && targetTrack === self.trackId) return;
+        commitProject((p) => ({
+          ...p,
+          clips: p.clips.map((clip) => clip.id === clipId ? { ...clip, start, trackId: targetTrack } : clip),
+        }), false);
         return;
       }
-      commitProject(
-        (p) => ({
-          ...p,
-          clips: p.clips.map((c) =>
-            c.id === clipId
-              ? { ...c, start: Number(snapped.toFixed(3)), trackId: newTrackId ?? c.trackId }
-              : c,
-          ),
-        }),
-        false,
-      );
+      let minStart = self.start;
+      for (const clip of project.clips) {
+        if (linked.has(clip.id)) minStart = Math.min(clip.start, minStart);
+      }
+      // The whole group stops at zero without shortening any member.
+      const delta = Math.max(snapped - self.start, -minStart);
+      let moved = false;
+      const clips = project.clips.map((clip) => {
+        if (!linked.has(clip.id)) return clip;
+        const start = Number((clip.start + delta).toFixed(3));
+        const trackId = clip.id === clipId ? targetTrack : clip.trackId;
+        if (start === clip.start && trackId === clip.trackId) return clip;
+        moved = true;
+        return { ...clip, start, trackId };
+      });
+      if (moved) commitProject((p) => ({ ...p, clips }), false);
     },
 
     trimClipLeft: (clipId, newStart) => {
-      commitProject(
-        (p) => ({
-          ...p,
-          clips: p.clips.map((c) => {
-            if (c.id !== clipId) return c;
-            const end = c.start + c.duration;
-            const clampedStart = Math.max(0, Math.min(end - 0.15, newStart));
-            const delta = clampedStart - c.start;
-            return {
-              ...rebaseClipKeyframes(c, delta),
-              start: Number(clampedStart.toFixed(3)),
-              duration: Number((end - clampedStart).toFixed(3)),
-              trimStart: Math.max(0, Number((c.trimStart + delta * c.speed).toFixed(3))),
-            };
-          }),
-        }),
-        false,
-      );
+      const project = get().project;
+      const clip = project.clips.find((item) => item.id === clipId);
+      if (!clip) return;
+      const end = clip.start + clip.duration;
+      const clampedStart = Math.max(0, Math.min(end - 0.15, newStart));
+      const delta = clampedStart - clip.start;
+      const start = Number(clampedStart.toFixed(3));
+      const duration = Number((end - clampedStart).toFixed(3));
+      const trimStart = Math.max(0, Number((clip.trimStart + delta * clip.speed).toFixed(3)));
+      if (start === clip.start && duration === clip.duration && trimStart === clip.trimStart) return;
+      commitProject((p) => ({
+        ...p,
+        clips: p.clips.map((item) => item.id === clipId
+          ? { ...rebaseClipKeyframes(clip, delta), start, duration, trimStart }
+          : item),
+      }), false);
     },
 
     trimClipRight: (clipId, newEnd) => {
-      commitProject(
-        (p) => ({
-          ...p,
-          clips: p.clips.map((c) => {
-            if (c.id !== clipId) return c;
-            const dur = Math.max(0.15, newEnd - c.start);
-            return { ...c, duration: Number(dur.toFixed(3)) };
-          }),
-        }),
-        false,
-      );
+      const clip = get().project.clips.find((item) => item.id === clipId);
+      if (!clip) return;
+      const duration = Number(Math.max(0.15, newEnd - clip.start).toFixed(3));
+      if (duration === clip.duration) return;
+      commitProject((p) => ({
+        ...p,
+        clips: p.clips.map((item) => item.id === clipId ? { ...item, duration } : item),
+      }), false);
     },
 
     detachAudio: (clipId) => {

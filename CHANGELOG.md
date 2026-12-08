@@ -5,6 +5,15 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.9.0]
+
+- A timeline renderiza a região visível e consolida os eventos de arraste e trim por quadro. A prévia consulta apenas os clipes ativos ou próximos.
+- Durante a reprodução, uma camada de vídeo secundária pode entrar assim que carrega, enquanto as camadas prontas continuam. A recuperação de uma busca pausada exige um quadro no tempo solicitado.
+- Formas, ícones e stickers ganham seleção, arraste, alças de escala e rotação e inversão horizontal e vertical diretamente na prévia.
+- O editor aciona a tela cheia pela janela nativa no desktop e pela API do navegador na web. Saia com Esc ou pelo botão na prévia.
+- As configurações mostram as placas detectadas, o renderizador WebGL e os encoders do FFmpeg verificados por codificação. O VA-API testa vários dispositivos em máquinas híbridas.
+- O atualizador distingue instalações avulsas dos pacotes de distribuição no Linux e reabre o aplicativo depois de substituir a cópia portátil. A compilação Android verifica o certificado de assinatura do canal oficial.
+
 ## [1.8.0] — 2026-12-07
 
 - **Exportação corrigida:** no desktop, o vídeo podia sair preto, só com efeitos, máscaras e textos. Agora cada clipe é lido pelo FFmpeg direto do arquivo original, com qualidade total. No macOS, os vídeos do protocolo local voltam a abrir na exportação.

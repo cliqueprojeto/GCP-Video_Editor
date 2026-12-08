@@ -131,12 +131,10 @@ export function selectReleaseAsset(
     const isArm = arch === 'aarch64' || arch === 'arm64';
     asset = isArm
       ? nonSha.find((a) => /macos-arm64\.dmg$/i.test(a.name)) ??
-        nonSha.find((a) => /arm64.*\.dmg$/i.test(a.name)) ??
-        nonSha.find((a) => a.name.toLowerCase().endsWith('.dmg')) ??
+        nonSha.find((a) => /(arm64|aarch64|universal).*\.dmg$/i.test(a.name)) ??
         null
       : nonSha.find((a) => /macos-x86_64\.dmg$/i.test(a.name)) ??
-        nonSha.find((a) => /(x86_64|x64|intel).*\.dmg$/i.test(a.name)) ??
-        nonSha.find((a) => a.name.toLowerCase().endsWith('.dmg')) ??
+        nonSha.find((a) => /(x86_64|x64|intel|universal).*\.dmg$/i.test(a.name)) ??
         null;
   } else {
     // Linux distro-specific package matching
@@ -157,11 +155,6 @@ export function selectReleaseAsset(
             a.name.toLowerCase().endsWith('.tar.gz') &&
             !a.name.toLowerCase().includes('source'),
         ) ?? null;
-    }
-    // Fallback to .tar.gz if specific distro package is absent
-    if (!asset) {
-      asset = nonSha.find((a) => a.name.toLowerCase().endsWith('.tar.gz')) ?? null;
-      if (asset) kind = 'tar';
     }
   }
 

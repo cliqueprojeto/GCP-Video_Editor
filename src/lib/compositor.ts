@@ -32,6 +32,7 @@ export type MediaSource =
 export type MediaMap = Map<string, MediaSource> | Record<string, MediaSource>;
 
 export interface RenderOptions {
+  candidateClips?: readonly TimelineClip[];
   previewScale?: number;
   previewQuality?: 'full' | 'half' | 'quarter';
   isPlaying?: boolean;
@@ -1747,6 +1748,50 @@ function drawTextOverlay(
 /* Sticker / Emoji Renderer                                                   */
 /* -------------------------------------------------------------------------- */
 
+function getElementGeometry(clip: TimelineClip, time: number, w: number, h: number) {
+  const shortEdge = Math.min(w, h);
+  const shape = clip.shapeStyle;
+  const icon = clip.iconStyle;
+  const defaultAnimation = clip.kind === 'shape' ? shape?.animation || 'fade' : icon?.animation || 'pop';
+  const anim = evaluateElementAnimation(
+    clip.motion?.in && clip.motion.in !== 'none' ? 'none' : defaultAnimation,
+    clip.motion?.out && clip.motion.out !== 'none' ? 'none' : 'fade',
+    time, clip.duration, w, h,
+  );
+  const iconRadius = 56 * shortEdge / 720;
+  const hasIconBackground = icon?.bgShape && icon.bgShape !== 'none';
+  const width = clip.kind === 'shape' && shape
+    ? w * clamp(shape.widthPct || 25, 2, 100) / 100
+    : clip.kind === 'icon' ? iconRadius * (icon?.bgShape === 'pill' ? 3.3 : hasIconBackground ? 2.5 : 1.56)
+      : shortEdge * 0.17;
+  const height = clip.kind === 'shape' && shape
+    ? h * clamp(shape.heightPct || 15, 2, 100) / 100
+    : clip.kind === 'icon' ? iconRadius * (icon?.bgShape === 'pill' ? 2.2 : hasIconBackground ? 2.5 : 1.56)
+      : shortEdge * 0.17;
+  return {
+    x: w / 2 + (clip.transform.x || 0) * w / 200 + anim.offsetX,
+    y: h / 2 + (clip.transform.y || 0) * h / 200 + anim.offsetY,
+    width, height,
+    rotation: (clip.transform.rotation || 0) + anim.rotationDeg,
+    scale: (clip.transform.scale || 1) * anim.scale,
+    alpha: anim.alpha,
+  };
+}
+
+export function getPreviewElementBounds(clip: TimelineClip, time: number, width: number, height: number) {
+  if (clip.kind !== 'shape' && clip.kind !== 'sticker' && clip.kind !== 'icon') return null;
+  const localTime = clamp(time - clip.start, 0, clip.duration);
+  let transform = evaluateTransform(clip, localTime);
+  if (hasMotion(clip.motion)) {
+    transform = applyMotionToTransform(transform, evaluateMotion(clip.motion, localTime, clip.duration));
+  }
+  const geometry = getElementGeometry({ ...clip, transform }, localTime, width, height);
+  return {
+    x: geometry.x, y: geometry.y, rotation: geometry.rotation,
+    width: geometry.width * geometry.scale, height: geometry.height * geometry.scale,
+  };
+}
+
 function drawStickerOverlay(
   ctx: CanvasRenderingContext2D,
   clip: TimelineClip,
@@ -1757,21 +1802,13 @@ function drawStickerOverlay(
   const emoji = clip.stickerEmoji;
   if (!emoji) return;
 
-  const anim = evaluateElementAnimation(
-    clip.motion?.in && clip.motion.in !== 'none' ? 'none' : 'pop',
-    clip.motion?.out && clip.motion.out !== 'none' ? 'none' : 'fade',
-    localTime, clip.duration, w, h,
-  );
-  const size = Math.min(w, h) * 0.17;
-  const cx = w / 2 + ((clip.transform.x || 0) / 100) * (w / 2) + anim.offsetX;
-  const cy = h / 2 + ((clip.transform.y || 0) / 100) * (h / 2) + anim.offsetY;
+  const { x: cx, y: cy, width: size, rotation, scale: sc, alpha } = getElementGeometry(clip, localTime, w, h);
 
   ctx.save();
   ctx.translate(cx, cy);
-  ctx.rotate((((clip.transform.rotation || 0) + anim.rotationDeg) * Math.PI) / 180);
-  const sc = (clip.transform.scale || 1) * anim.scale;
+  ctx.rotate(rotation * Math.PI / 180);
   ctx.scale(clip.transform.flipH ? -sc : sc, clip.transform.flipV ? -sc : sc);
-  ctx.globalAlpha = clamp((clip.transform.opacity ?? 1) * anim.alpha, 0, 1);
+  ctx.globalAlpha = clamp((clip.transform.opacity ?? 1) * alpha, 0, 1);
   ctx.globalCompositeOperation = clip.transform.blendMode || 'source-over';
   ctx.font = `${Math.round(size)}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
   ctx.textAlign = 'center';
@@ -2035,25 +2072,15 @@ function drawIconOverlay(
   const icon: IconStyleConfig | undefined = clip.iconStyle;
   if (!icon) return;
 
-  const anim = evaluateElementAnimation(
-    clip.motion?.in && clip.motion.in !== 'none' ? 'none' : icon.animation || 'pop',
-    clip.motion?.out && clip.motion.out !== 'none' ? 'none' : 'fade',
-    localTime,
-    clip.duration,
-    w,
-    h
-  );
+  const { x: cx, y: cy, rotation, scale: sc, alpha } = getElementGeometry(clip, localTime, w, h);
   const scaleFactor = Math.min(w, h) / 720;
   const r = 56 * scaleFactor;
-  const cx = w / 2 + ((clip.transform.x || 0) / 100) * (w / 2) + anim.offsetX;
-  const cy = h / 2 + ((clip.transform.y || 0) / 100) * (h / 2) + anim.offsetY;
 
   ctx.save();
   ctx.translate(cx, cy);
-  ctx.rotate((((clip.transform.rotation || 0) + anim.rotationDeg) * Math.PI) / 180);
-  const sc = (clip.transform.scale || 1) * anim.scale;
+  ctx.rotate(rotation * Math.PI / 180);
   ctx.scale(clip.transform.flipH ? -sc : sc, clip.transform.flipV ? -sc : sc);
-  ctx.globalAlpha = clamp((clip.transform.opacity ?? 1) * anim.alpha, 0, 1);
+  ctx.globalAlpha = clamp((clip.transform.opacity ?? 1) * alpha, 0, 1);
   ctx.globalCompositeOperation = clip.transform.blendMode || 'source-over';
 
   if ((icon.glowBlur || 0) > 0) {
@@ -2603,39 +2630,40 @@ function drawShapeOverlay(
   const shape: ShapeStyleConfig | undefined = clip.shapeStyle;
   if (!shape) return;
 
-  const anim = evaluateElementAnimation(
-    clip.motion?.in && clip.motion.in !== 'none' ? 'none' : shape.animation || 'fade',
-    clip.motion?.out && clip.motion.out !== 'none' ? 'none' : 'fade',
-    localTime,
-    clip.duration,
-    w,
-    h
-  );
+  const { x: cx, y: cy, width: sw, height: sh, rotation, scale: sc, alpha } = getElementGeometry(clip, localTime, w, h);
   const scaleFactor = Math.min(w, h) / 720;
-  const sw = (clamp(shape.widthPct || 25, 2, 100) / 100) * w;
-  const sh = (clamp(shape.heightPct || 15, 2, 100) / 100) * h;
-  const cx = w / 2 + ((clip.transform.x || 0) / 100) * (w / 2) + anim.offsetX;
-  const cy = h / 2 + ((clip.transform.y || 0) / 100) * (h / 2) + anim.offsetY;
-  const sc = (clip.transform.scale || 1) * anim.scale;
 
   // Blur censor pixelates/blurs the exact background region directly on the output canvas
   if (shape.shape === 'blur-censor') {
     const bw = Math.max(8, Math.round(sw * sc));
     const bh = Math.max(8, Math.round(sh * sc));
-    const bx = Math.round(cx - bw / 2);
-    const by = Math.round(cy - bh / 2);
     const pixelFactor = Math.max(6, Math.round(Math.min(bw, bh) / 10));
     const tw = Math.max(4, Math.floor(bw / pixelFactor));
     const th = Math.max(4, Math.floor(bh / pixelFactor));
     const tiny = getScratchCanvas('censor-tiny', tw, th);
     if (tiny && ctx.canvas) {
-      tiny.ctx.drawImage(backdrop, bx, by, bw, bh, 0, 0, tw, th);
+      const angle = rotation * Math.PI / 180;
+      const signX = clip.transform.flipH ? -1 : 1;
+      const signY = clip.transform.flipV ? -1 : 1;
+      // Sample the background in the same rotated coordinates used for the censor.
+      tiny.ctx.save();
+      tiny.ctx.translate(tw / 2, th / 2);
+      tiny.ctx.scale(signX * tw / bw, signY * th / bh);
+      tiny.ctx.rotate(-angle);
+      tiny.ctx.translate(-cx, -cy);
+      tiny.ctx.drawImage(backdrop, 0, 0);
+      tiny.ctx.restore();
+
       ctx.save();
-      ctx.globalAlpha = clamp((clip.transform.opacity ?? 1) * (shape.opacity ?? 1) * anim.alpha, 0, 1);
-      traceRoundedRectPath(ctx, bx, by, bw, bh, 8 * scaleFactor);
+      ctx.translate(cx, cy);
+      ctx.rotate(angle);
+      ctx.scale(signX, signY);
+      ctx.globalAlpha = clamp((clip.transform.opacity ?? 1) * (shape.opacity ?? 1) * alpha, 0, 1);
+      ctx.globalCompositeOperation = clip.transform.blendMode || 'source-over';
+      traceRoundedRectPath(ctx, -bw / 2, -bh / 2, bw, bh, 8 * scaleFactor);
       ctx.clip();
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(tiny.canvas, 0, 0, tw, th, bx, by, bw, bh);
+      ctx.drawImage(tiny.canvas, -bw / 2, -bh / 2, bw, bh);
       ctx.restore();
     }
     return;
@@ -2643,10 +2671,10 @@ function drawShapeOverlay(
 
   ctx.save();
   ctx.translate(cx, cy);
-  ctx.rotate((((clip.transform.rotation || 0) + anim.rotationDeg) * Math.PI) / 180);
+  ctx.rotate(rotation * Math.PI / 180);
   ctx.scale(clip.transform.flipH ? -sc : sc, clip.transform.flipV ? -sc : sc);
   ctx.globalAlpha = clamp(
-    (clip.transform.opacity ?? 1) * (shape.opacity ?? 1) * anim.alpha,
+    (clip.transform.opacity ?? 1) * (shape.opacity ?? 1) * alpha,
     0,
     1
   );
@@ -3409,7 +3437,7 @@ function drawVisualMediaClip(
 /* Main Real-Time Frame Compositor                                            */
 /* -------------------------------------------------------------------------- */
 
-function getTrackVisualOrder(track: TimelineTrack, index: number): number {
+export function getTrackVisualOrder(track: TimelineTrack, index: number): number {
   const kindRank: Record<TimelineTrack['kind'], number> = {
     video: 0,
     overlay: 1000,
@@ -3420,7 +3448,7 @@ function getTrackVisualOrder(track: TimelineTrack, index: number): number {
   return (kindRank[track.kind] ?? 0) + index;
 }
 
-function getClipKindRank(kind: TimelineClip['kind']): number {
+export function getClipKindRank(kind: TimelineClip['kind']): number {
   switch (kind) {
     case 'video':
     case 'image':
@@ -3507,7 +3535,7 @@ export function renderFrame(
   });
 
   // Filter active visual clips at `time`
-  const activeClips = project.clips.filter((clip) => {
+  const activeClips = (options.candidateClips ?? project.clips).filter((clip) => {
     if (clip.kind === 'audio' || clip.kind === 'voiceover' || clip.kind === 'sfx') {
       return false;
     }
