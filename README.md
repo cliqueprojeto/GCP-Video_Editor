@@ -165,14 +165,14 @@ O GCP-Video Editor é gratuito e independente, sem certificados pagos de lojas:
 | <img src="docs/screenshots/01-studio.png" alt="Estúdio Principal" /> | <img src="docs/screenshots/02-transicoes.png" alt="Transições Animadas" /> |
 | **Filtros Cinematográficos e Edição de Cores** | **Efeitos Especiais (VFX) Animados** |
 | <img src="docs/screenshots/03-filtros-cores.png" alt="Filtros e Cores" /> | <img src="docs/screenshots/04-vfx-efeitos.png" alt="Efeitos Especiais VFX" /> |
-| **Banco de 127 Ícones + Mouse, Cliques e Teclas 3D** | **46 SFX, Paisagens Sonoras e 11 Efeitos de Voz** |
+| **Banco de 127 Ícones + Mouse, Cliques e Teclas 3D** | **56 SFX, Paisagens Sonoras e 11 Efeitos de Voz** |
 | <img src="docs/screenshots/05-icones-custom.png" alt="Banco de Ícones e Sobreposições" /> | <img src="docs/screenshots/06-audio-sfx.png" alt="Áudio, Efeitos de Voz e SFX" /> |
 | **Estúdio IA (Modelos Gratuitos + Rastrear/Remover Objetos)** | **Exportação Social e Compactador de Tamanho** |
 | <img src="docs/screenshots/07-ia-studio.png" alt="Estúdio IA" /> | <img src="docs/screenshots/08-exportar-compactador.png" alt="Exportação e Compactador" /> |
 | **Apoie o Projeto (PIX + Stripe)** | **Tema Claro Premium (iMovie Clean)** |
 | <img src="docs/screenshots/09-apoie.png" alt="Apoie o Projeto" /> | <img src="docs/screenshots/10-tema-claro.png" alt="Tema Claro" /> |
-| **Sincronizar Áudio e Vídeo + Múltiplas Trilhas de Vídeo (botão direito)** | |
-| <img src="docs/screenshots/12-sincronizar-multitrilha.png" alt="Sincronizar áudio e vídeo e múltiplas trilhas" /> | |
+| **Múltiplas Trilhas de Vídeo, Velocidade e Textos Animados** | **Configurações: Prévia WebView (padrão) e Latência do Áudio** |
+| <img src="docs/screenshots/12-sincronizar-multitrilha.png" alt="Múltiplas trilhas de vídeo, velocidade e textos animados" /> | <img src="docs/screenshots/13-configuracoes-previa.png" alt="Configurações da prévia e latência do áudio" /> |
 
 <div align="center">
 
