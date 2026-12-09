@@ -133,7 +133,12 @@ function loadSettings(): AppSettings {
       ...parsed,
       lang,
       shortcuts: { ...base.shortcuts, ...(parsed.shortcuts ?? {}) },
-      hardware: { ...base.hardware, ...(parsed.hardware ?? {}) },
+      hardware: {
+        ...base.hardware,
+        ...(parsed.hardware ?? {}),
+        // 1.13.3: o WebView passou a ser o motor padrão para todos, uma única vez.
+        ...(parsed.hardware?.previewEngineV2 ? {} : { previewEngine: 'webview' as const, previewEngineV2: true }),
+      },
       ai: { ...base.ai, ...(parsed.ai ?? {}) },
       permissions: { ...base.permissions, ...(parsed.permissions ?? {}) },
     };

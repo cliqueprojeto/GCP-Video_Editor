@@ -50,9 +50,8 @@ export class PreviewMixer {
   private editAt = 0;
   private paths = new Map<string, string>();
 
-  constructor() {
-    if (isTauri() && !isAndroid()) void this.check();
-  }
+  /** The sound card is opened only when the native engine is used. */
+  private supported = isTauri() && !isAndroid();
 
   private async check(): Promise<void> {
     if (this.checking || this.available !== undefined) return;
@@ -68,6 +67,7 @@ export class PreviewMixer {
 
   /** The mixer is the preview's sound and clock (HTML readers stay silent). */
   enabled(): boolean {
+    if (this.available === undefined && this.supported) void this.check();
     return this.available === true;
   }
 

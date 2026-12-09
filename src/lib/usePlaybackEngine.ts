@@ -443,7 +443,7 @@ ${target.toFixed(6)}`;
     const nativeEnabled = () => {
       if (mobile || !isTauri()) return false;
       const state = useEditorStore.getState();
-      return state.hardwareDetected.ffmpegAvailable && state.settings.hardware.previewEngine !== 'webview';
+      return state.hardwareDetected.ffmpegAvailable && state.settings.hardware.previewEngine === 'native';
     };
 
     /** Native source of a visible video clip, or undefined when the WebView path is used. */

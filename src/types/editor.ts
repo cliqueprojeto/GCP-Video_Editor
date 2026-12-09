@@ -629,6 +629,8 @@ export interface HardwareSettings {
    * and the preview shows exactly the frame of the needle. `webview`: the WebView's <video>.
    */
   previewEngine?: 'native' | 'webview';
+  /** Set once the WebView became the default engine (1.13.3): earlier choices are reset once. */
+  previewEngineV2?: boolean;
   /**
    * Latência da saída de áudio em milissegundos (placa, PipeWire/Bluetooth). A prévia nativa
    * segue a posição do áudio decodificado, que adianta o som realmente ouvido por esse tempo:

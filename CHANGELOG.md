@@ -7,14 +7,14 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ## [1.13.3]
 
-- **Som nativo na prévia (mixer próprio):** no modo FFmpeg o som da timeline inteira é mixado pelo FFmpeg, com os mesmos efeitos da exportação, e tocado direto na placa de som. A agulha segue o som que está saindo da caixa, descontando a latência real medida da placa, então imagem, som e cortes ficam juntos sem depender do leitor do WebView.
-- **Pré-rolagem nos saltos:** ao dar play ou pular a agulha, imagem e som esperam um instante (até 0,5 s) até o quadro e o som da nova posição estarem prontos, em vez de mostrar o clipe anterior ou tocar som adiantado.
-- **Exportação:** o áudio de clipes aparados passa a contar o corte a partir do primeiro quadro de vídeo, como na prévia, e o limitador final não atrasa mais o som em 5 ms.
-- **Prévia nativa à prova de falhas:** se o FFmpeg parar ou não entregar quadros de um vídeo, o clipe passa sozinho para o leitor do WebView em vez de ficar preto.
-- **Áudio e imagem alinhados na prévia nativa:** a cópia de áudio parte do mesmo instante do primeiro quadro de vídeo (corrige 20–150 ms de atraso em arquivos com início de áudio e vídeo diferentes).
+- **Prévia WebView como padrão** (migração automática ao atualizar); motor nativo FFmpeg segue como opção experimental.
+- **Timeline acompanha a agulha** durante a reprodução, com margem de visualização.
 - **Latência de áudio ajustável** em Configurações › GPU & Memória.
-- **Timeline acompanha a agulha:** durante a reprodução a timeline rola sozinha, mantendo uma margem de contexto; saltos para fora da área visível também reposicionam a vista.
-- **Modo diagnóstico da prévia:** ao abrir pelo terminal com `GCP_DEBUG=1 gcp-video-editor`, o app registra o estado da prévia e as mensagens do FFmpeg.
+- **Áudio e imagem alinhados desde o primeiro quadro** (corrige 20–150 ms de atraso em arquivos de OBS, gravadores de tela e celulares).
+- **Exportação:** trim de áudio contado a partir do primeiro quadro de vídeo e limitador sem atraso.
+- **Clipes com FPS diferentes** ajustados ao projeto em cortes, troca de track, pausa e retomada.
+- **Motor nativo experimental:** mixer de som próprio pela placa, pré-rolagem em play e saltos e troca automática para o WebView quando o FFmpeg falha.
+- **Modo diagnóstico da prévia** (`GCP_DEBUG=1`).
 - Auditoria em `docs/AUDITORIA-SINCRONIA-AV.md`.
 
 ## [1.13.2]

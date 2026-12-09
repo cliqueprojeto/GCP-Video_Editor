@@ -941,9 +941,9 @@ export const SettingsModal: React.FC = () => {
                     <select
                       className="select"
                       style={{ width: 'auto', minWidth: 170 }}
-                      value={settings.hardware.previewEngine ?? 'native'}
+                      value={settings.hardware.previewEngine ?? 'webview'}
                       onChange={(e) =>
-                        updateHardwareSettings({ previewEngine: e.target.value as 'native' | 'webview' })
+                        updateHardwareSettings({ previewEngine: e.target.value as 'native' | 'webview', previewEngineV2: true })
                       }
                     >
                       <option value="native">{t('settings.previewEngineNative')}</option>
