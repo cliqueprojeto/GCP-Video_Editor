@@ -2,6 +2,8 @@
 mod linux_media;
 mod media;
 mod preview;
+#[cfg(not(mobile))]
+mod preview_audio;
 mod system;
 
 use std::sync::Mutex;
@@ -144,6 +146,16 @@ pub fn run() {
             preview::preview_frame,
             preview::preview_release,
             preview::debug_log,
+            #[cfg(not(mobile))]
+            preview_audio::preview_audio_available,
+            #[cfg(not(mobile))]
+            preview_audio::preview_audio_play,
+            #[cfg(not(mobile))]
+            preview_audio::preview_audio_go,
+            #[cfg(not(mobile))]
+            preview_audio::preview_audio_stop,
+            #[cfg(not(mobile))]
+            preview_audio::preview_audio_position,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao construir o GCP-Video Editor")

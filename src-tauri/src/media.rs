@@ -198,6 +198,18 @@ pub(crate) fn video_start_offset(path: &str) -> f64 {
 /// ambos na linha do tempo do contêiner. É a origem comum de tempo do editor: o tempo 0 de um
 /// clipe é o primeiro quadro de vídeo, e o áudio precisa ser alinhado a ele.
 pub(crate) fn audio_start_rel_video(path: &str) -> f64 {
+    static CACHE: Mutex<BTreeMap<String, f64>> = Mutex::new(BTreeMap::new());
+    if let Some(v) = CACHE.lock().ok().and_then(|c| c.get(path).copied()) {
+        return v;
+    }
+    let rel = probe_audio_start_rel_video(path);
+    if let Ok(mut c) = CACHE.lock() {
+        c.insert(path.to_string(), rel);
+    }
+    rel
+}
+
+fn probe_audio_start_rel_video(path: &str) -> f64 {
     let Some((_, ffprobe)) = tools() else { return 0.0 };
     let out = quiet_command(ffprobe)
         .args(["-v", "error", "-show_entries", "stream=codec_type,start_time", "-of", "csv=p=0"])
@@ -1221,7 +1233,46 @@ fn atempo_chain(speed: f64) -> Vec<String> {
     out
 }
 
-fn build_audio_graph(clips: &[AudioClipSpec], first_input: usize, total: f64) -> Option<(String, String)> {
+/// Exportação lê cada arquivo do início e corta no filtro (exato, inclusive invertido).
+/// Prévia busca direto no ponto de entrada (`-ss`), para começar a tocar na hora em qualquer posição.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum AudioMode {
+    Export,
+    Preview,
+}
+
+fn clip_src_len(c: &AudioClipSpec) -> f64 {
+    let speed = if c.speed > 0.0 { c.speed } else { 1.0 };
+    (c.duration * speed).max(0.02)
+}
+
+/// Argumentos de entrada do FFmpeg para um clipe de áudio.
+pub(crate) fn audio_input_args(c: &AudioClipSpec, mode: AudioMode) -> Vec<String> {
+    if mode == AudioMode::Preview && !c.reversed {
+        // O tempo 0 do clipe é o primeiro quadro de vídeo: no contêiner ele fica `video_start_offset` adiante.
+        let ss = c.trim_start.max(0.0) + video_start_offset(&c.path);
+        return vec![
+            "-ss".into(),
+            format!("{ss:.6}"),
+            "-t".into(),
+            format!("{:.6}", clip_src_len(c) + 0.25),
+            "-i".into(),
+            c.path.clone(),
+        ];
+    }
+    vec!["-i".into(), c.path.clone()]
+}
+
+pub(crate) fn build_audio_graph(clips: &[AudioClipSpec], first_input: usize, total: f64) -> Option<(String, String)> {
+    build_audio_graph_mode(clips, first_input, total, AudioMode::Export)
+}
+
+pub(crate) fn build_audio_graph_mode(
+    clips: &[AudioClipSpec],
+    first_input: usize,
+    total: f64,
+    mode: AudioMode,
+) -> Option<(String, String)> {
     if clips.is_empty() {
         return None;
     }
@@ -1230,12 +1281,23 @@ fn build_audio_graph(clips: &[AudioClipSpec], first_input: usize, total: f64) ->
     for (i, c) in clips.iter().enumerate() {
         let idx = first_input + i;
         let speed = if c.speed > 0.0 { c.speed } else { 1.0 };
-        let src_len = (c.duration * speed).max(0.02);
-        let mut f: Vec<String> = vec![
-            format!("atrim=start={:.4}:duration={:.4}", c.trim_start.max(0.0), src_len),
-            "asetpts=PTS-STARTPTS".into(),
-            "aformat=sample_rates=48000:channel_layouts=stereo".into(),
-        ];
+        let src_len = clip_src_len(c);
+        let mut f: Vec<String> = if mode == AudioMode::Preview && !c.reversed {
+            // A entrada já começa no ponto de entrada; silêncio completa um áudio que começa depois do vídeo.
+            vec![
+                "aresample=async=1:first_pts=0".into(),
+                format!("atrim=duration={src_len:.4}"),
+                "asetpts=PTS-STARTPTS".into(),
+            ]
+        } else {
+            // Mesma origem da prévia e da imagem: o primeiro quadro de vídeo.
+            vec![
+                audio_align_filter(audio_start_rel_video(&c.path)),
+                format!("atrim=start={:.4}:duration={:.4}", c.trim_start.max(0.0), src_len),
+                "asetpts=PTS-STARTPTS".into(),
+            ]
+        };
+        f.push("aformat=sample_rates=48000:channel_layouts=stereo".into());
         if c.reversed {
             f.push("areverse".into());
         }
@@ -1264,7 +1326,8 @@ fn build_audio_graph(clips: &[AudioClipSpec], first_input: usize, total: f64) ->
             f.push(format!("aecho=0.8:0.88:60:{:.2}", (0.2 + c.reverb * 0.55).min(0.8)));
         }
         if c.normalize_lufs {
-            if c.duration >= 3.0 {
+            // loudnorm segura segundos de áudio antes de soltar a saída: na prévia usa o ganho estimado.
+            if c.duration >= 3.0 && mode == AudioMode::Export {
                 f.push("loudnorm=I=-14:TP=-1.5:LRA=11".into());
             } else {
                 f.push(format!("volume={:.3}", c.lufs_gain.clamp(0.25, 3.8)));
@@ -1298,14 +1361,21 @@ fn build_audio_graph(clips: &[AudioClipSpec], first_input: usize, total: f64) ->
         }
         let delay_ms = (c.start.max(0.0) * 1000.0).round() as u64;
         if delay_ms > 0 {
-            f.push(format!("adelay={delay_ms}|{delay_ms}"));
+            if mode == AudioMode::Preview {
+                // O adelay do FFmpeg 6 solta o silêncio inicial sem PTS e o amix nunca termina:
+                // na prévia o atraso vem do carimbo de tempo e o aresample preenche com silêncio.
+                f.push(format!("asetpts=PTS-STARTPTS+{:.6}/TB", c.start.max(0.0)));
+                f.push("aresample=async=1:min_hard_comp=0:first_pts=0".into());
+            } else {
+                f.push(format!("adelay={delay_ms}|{delay_ms}"));
+            }
         }
         let label = format!("a{i}");
         parts.push(format!("[{idx}:a]{}[{label}]", f.join(",")));
         labels.push(format!("[{label}]"));
     }
     let mix = format!(
-        "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,apad,atrim=duration={:.3},alimiter=limit=0.97[aout]",
+        "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,apad,atrim=duration={:.3},alimiter=limit=0.97:latency=1[aout]",
         labels.join(""),
         clips.len(),
         total.max(0.1)

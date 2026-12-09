@@ -6,7 +6,7 @@ pkgdesc="Editor de vídeo completo e premium com aceleração de GPU, IA integra
 arch=('x86_64')
 url="https://github.com/cliqueprojeto/GCP-Video_Editor"
 license=('GPL-3.0-or-later')
-depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'openssl' 'hicolor-icon-theme' 'ffmpeg' 'gst-plugins-good' 'gst-libav')
+depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'openssl' 'alsa-lib' 'hicolor-icon-theme' 'ffmpeg' 'gst-plugins-good' 'gst-libav')
 optdepends=(
   'gst-plugins-bad: codecs adicionais na pré-visualização'
   'polkit: instalar atualizações diretamente pelo próprio aplicativo'

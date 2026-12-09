@@ -44,6 +44,11 @@ macro_rules! dbg_log {
     };
 }
 
+/// Linha de diagnóstico de outro módulo (só com `GCP_DEBUG`).
+pub fn debug_line(line: &str) {
+    dbg_log!("{line}");
+}
+
 /// Linha de diagnóstico vinda da interface. Devolve se o diagnóstico está ligado.
 #[tauri::command]
 pub fn debug_log(line: Option<String>) -> bool {

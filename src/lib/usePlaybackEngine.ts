@@ -28,6 +28,7 @@ import { setChromaKeyQuality } from './chromaKey';
 import { isAndroid, isTauri } from './platform';
 import { FRAME_SEEK_EPSILON } from './frameGrid';
 import { diskPathToUrl } from './mediaResolver';
+import { PreviewMixer } from './previewMixer';
 import { NativeFrameClient, frameIndex, isPreviewDebug, previewDebug, specKey, type NativeSpec } from './nativeFrames';
 
 type MediaEl = HTMLVideoElement | HTMLImageElement | HTMLAudioElement;
@@ -411,6 +412,11 @@ ${target.toFixed(6)}`;
     const native = new NativeFrameClient(() => {
       dirtyRef.current = true;
     });
+    /** Desktop native mode: the timeline's sound is mixed by FFmpeg and its output is the clock. */
+    const mixer = new PreviewMixer();
+    const mixerOn = () => nativeEnabled() && mixer.enabled();
+    const manualLatency = () => Math.max(0, Math.min(0.5,
+      (useEditorStore.getState().settings.hardware.audioLatencyMs ?? 0) / 1000));
     /** Decoder lane of each clip: a split keeps the lane (and the running decoder) of its origin. */
     let lanes = new Map<string, string>();
     /** Native video clips active at the last sync, with the spec of their source. */
@@ -681,6 +687,8 @@ ${target.toFixed(6)}`;
     };
 
     const isAudible = (clip: TimelineClip, asset: MediaAsset) => {
+      // The native mixer plays every sound of the edit: HTML readers stay silent.
+      if (mixerOn()) return false;
       const track = tracks.get(clip.trackId);
       return Boolean(asset.hasAudio && track &&
         !track.muted && (!soloActive || track.solo) && !clip.audio.muted && !clip.audioDetached);
@@ -978,7 +986,7 @@ ${target.toFixed(6)}`;
           el.volume = audible ? Math.max(0, Math.min(1, effectiveGain)) : 0;
         }
 
-        const shouldPlay = isPlaying && !clip.frozen && !clip.reversed && !atMediaEnd(el, clip, t, fps);
+        const shouldPlay = isPlaying && !prerolling && !clip.frozen && !clip.reversed && !atMediaEnd(el, clip, t, fps);
         // Desktop: start the decoder even before it holds a frame. WebKitGTK/GStreamer only
         // prerolls a paused element that was parked on its first frame once playback is asked
         // for, so waiting for HAVE_CURRENT_DATA here froze the playhead at the cut.
@@ -1350,6 +1358,14 @@ ${target.toFixed(6)}`;
     };
 
     let nextRenderAt = 0;
+    /**
+     * Preroll (as audio-master editors do): after play or a jump of the needle, the transport and
+     * the sound wait up to PREROLL_MS for the native frame of the new position, so neither the
+     * previous clip's picture nor sound ahead of the picture is shown.
+     */
+    const PREROLL_MS = 500;
+    let prerollUntil = 0;
+    let prerolling = false;
 
     /**
      * On desktop the native decoder serves frames for the transport position.
@@ -1531,11 +1547,35 @@ ${target.toFixed(6)}`;
             videoReady = false;
           }
 
+          const jumped = playbackChanged || changed;
+          if (jumped && hasNativeVideo) prerollUntil = now + PREROLL_MS;
+          let holdForFrames = false;
+          if (hasNativeVideo && now < prerollUntil) {
+            holdForFrames = visibleClips.some((clip) => {
+              if (!clip.assetId || tracks.get(clip.trackId)?.hidden) return false;
+              const spec = nativeSpecFor(clip, assets.get(clip.assetId));
+              return Boolean(spec && !native.get(spec, frameIndex(mediaTimeFor(clip, t), spec.rate)));
+            });
+            if (!holdForFrames) prerollUntil = 0;
+          }
+          if (prerolling && !holdForFrames) reanchorAudio = true;
+          prerolling = holdForFrames;
+
           let next = t + elapsed;
+          const mixing = mixerOn();
+          if (mixing) {
+            if (jumped) mixer.start(st.project, t, projectEnd, !primary);
+            else mixer.edited(st.project, now);
+            if (!holdForFrames) mixer.release();
+          }
           if (!primary && nativeEnabled()) {
             clockHasVideo = hasNativeVideo;
-            next = advanceFromAudio(t, wallElapsed, now, playbackChanged || changed);
+            const fromAudio = mixing
+              ? mixer.advance(t, elapsed, now, projectEnd, manualLatency())
+              : advanceFromAudio(t, wallElapsed, now, jumped);
+            next = holdForFrames ? t : fromAudio;
           } else if (primary) {
+            if (mixing) mixer.follow(t, now, projectEnd, manualLatency());
             clockHasVideo = true;
             next = t;
             const video = reader;
@@ -1640,6 +1680,7 @@ ${target.toFixed(6)}`;
           }
         }
         if (wasPlaying && !isPlaying) {
+          mixer.stop();
           lastSeekTargetRef.current.clear();
           lastSeekAtRef.current.clear();
         }
@@ -1679,6 +1720,7 @@ ${target.toFixed(6)}`;
       disposed = true;
       cancelAnimationFrame(raf);
       watchdogTick.current = null;
+      mixer.stop();
       native.dispose();
     };
   }, []);

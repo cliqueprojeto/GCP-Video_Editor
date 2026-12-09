@@ -53,3 +53,15 @@ cortes entre arquivos diferentes, saltos da agulha com play, pausa/retomada, cli
 outra track e voltando — imagem do clipe correto em ambos os motores; após um salto, a imagem
 anterior permanece por ~1 quadro de desenho (até ~100 ms) antes da nova. A tela preta relatada
 no BigLinux (AMD/VA-API, PipeWire) não se reproduziu aqui: use `GCP_DEBUG=1` para coletar o registro.
+
+## 7. Mixer nativo da prévia (modelo filmCraft/Drift)
+
+O `<audio>` deixou de ser o relógio no modo nativo. O som da timeline é mixado pelo FFmpeg com o mesmo grafo da exportação (`build_audio_graph_mode`), a partir da agulha, e tocado pela placa via `cpal` (`src-tauri/src/preview_audio.rs`).
+
+- **Relógio:** quadros entregues à placa menos a latência informada pelo driver (`OutputCallbackInfo`: playback − callback, média móvel). O frontend (`src/lib/previewMixer.ts`) extrapola com `performance.now()`, corrige 10% do erro por quadro, salta se o erro passa de 0,25 s e nunca volta atrás.
+- **Falta de dados:** se o FFmpeg atrasar, a placa toca silêncio e o mesmo trecho é descartado depois, então o relógio não escorrega.
+- **Pré-rolagem:** play e saltos preparam o som com `hold` e só liberam (`preview_audio_go`) quando o quadro da posição está pronto (até 0,5 s; sem som em 1,5 s, segue no relógio de parede).
+- **Edição durante o play:** a mixagem recomeça da agulha 150 ms depois da última mudança, sem parar o relógio.
+- **Achados ao testar:** o `alimiter` final atrasava 5 ms (agora `latency=1`), e no FFmpeg 6 o `adelay` solta o silêncio inicial sem PTS, o que deixava o `amix` sem fim. Na prévia, o atraso vem do carimbo de tempo, com `aresample` preenchendo o silêncio.
+- **Teste:** `preview_mix_starts_at_the_needle_with_the_beep_on_time` coloca o bipe de um MKV com vídeo 0,133 s atrasado e áudio com priming AAC (−0,021 s). Com trim 0,5 ele cai em 0,367 s e com início 0,25 em 0,917 s, ambos com erro abaixo de 1 ms.
+- **No app (Xvfb + PulseAudio):** latência medida estável em 76–81 ms. A agulha nunca volta, a pausa preserva a posição exata, e saltos e cortes C→D→E ficam corretos, salvo o quadro anterior mantido durante a pré-rolagem.

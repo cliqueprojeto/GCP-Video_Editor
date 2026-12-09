@@ -426,7 +426,7 @@ async function materializeAssetPath(asset: MediaAsset, cache: Map<string, string
   }
 }
 
-async function buildAudioPlan(
+export async function buildAudioPlan(
   project: ProjectData,
   start: number,
   end: number,
