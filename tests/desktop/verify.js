@@ -9,7 +9,7 @@ const video = () => document.querySelector('video[data-src]');
 function assert(condition, message) { if (!condition) throw Error(message); }
 async function until(check, reason) {
   const end = performance.now() + 15000;
-  while (!check()) {
+  while (!(await check())) {
     if (performance.now() >= end) throw Error(typeof reason === 'function' ? reason() : reason);
     await wait(40);
   }
@@ -116,15 +116,31 @@ async function verifyNativePreview(path) {
   state().setPlayhead(firstAudioTime);
   await wait(300);
   state().setPlaying(true);
-  const sound = () => [...document.querySelectorAll('audio[data-active="true"], video[data-active="true"]')]
-    .find(reader => !reader.paused && !reader.muted && !reader.seeking);
-  await until(() => sound() && state().playhead > firstAudioTime + 0.25,
-    'Motor nativo não retomou áudio e vídeo após a busca');
-  for (let i = 0; i < 6; i++) {
-    const reader = sound();
-    assert(reader && Math.abs(reader.currentTime - (state().playhead - secondStart)) < 0.16,
-      'Motor nativo perdeu sincronia com o leitor de áudio');
-    await wait(80);
+  // Com placa de som, o mixer nativo toca o som da timeline e é o relógio; sem ela, o leitor do WebView.
+  const { invoke } = await import('@tauri-apps/api/core');
+  const mixer = await invoke('preview_audio_available').catch(() => false);
+  if (mixer) {
+    let heard;
+    const poll = async () => (heard = await invoke('preview_audio_position'));
+    await until(async () => (await poll()).started && state().playhead > firstAudioTime + 0.25,
+      'Motor nativo não retomou o som do mixer após a busca');
+    for (let i = 0; i < 6; i++) {
+      await poll();
+      assert(Math.abs(heard.time - state().playhead) < 0.16,
+        'Motor nativo perdeu sincronia com o mixer: ' + heard.time.toFixed(3) + ' × ' + state().playhead.toFixed(3));
+      await wait(80);
+    }
+  } else {
+    const sound = () => [...document.querySelectorAll('audio[data-active="true"], video[data-active="true"]')]
+      .find(reader => !reader.paused && !reader.muted && !reader.seeking);
+    await until(() => sound() && state().playhead > firstAudioTime + 0.25,
+      'Motor nativo não retomou áudio e vídeo após a busca');
+    for (let i = 0; i < 6; i++) {
+      const reader = sound();
+      assert(reader && Math.abs(reader.currentTime - (state().playhead - secondStart)) < 0.16,
+        'Motor nativo perdeu sincronia com o leitor de áudio');
+      await wait(80);
+    }
   }
   state().setPlaying(false);
   await log('Motor nativo: quadros exatos em ' + nativeSeeks.join(', ') + ' ms; corte entre arquivos em ' + crossMs + ' ms com ' + presented + ' quadros');
