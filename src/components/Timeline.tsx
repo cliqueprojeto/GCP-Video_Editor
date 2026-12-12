@@ -48,6 +48,7 @@ import { useUiStore, toast } from '../store/uiStore';
 import { useT } from '../i18n';
 import { defaultColorGrade, defaultMask } from '../lib/presets';
 import type { TimelineClip, TrackKind } from '../types/editor';
+import { moveTransitionPatch, type TransitionTarget } from '../lib/clipEffects';
 
 const GROUP_COLORS = ['#f472b6', '#34d399', '#fbbf24', '#60a5fa', '#c084fc', '#fb923c', '#22d3ee'];
 function groupColor(id: string): string {
@@ -232,6 +233,7 @@ export const Timeline: React.FC = () => {
   const trimClipLeft = useEditorStore((s) => s.trimClipLeft);
   const trimClipRight = useEditorStore((s) => s.trimClipRight);
   const updateClipTransition = useEditorStore((s) => s.updateClipTransition);
+  const updateClip = useEditorStore((s) => s.updateClip);
   const updateClipVfx = useEditorStore((s) => s.updateClipVfx);
   const updateClipColor = useEditorStore((s) => s.updateClipColor);
   const updateClipMask = useEditorStore((s) => s.updateClipMask);
@@ -690,6 +692,51 @@ export const Timeline: React.FC = () => {
       const next = Number(Math.max(0.1, Math.min(maxDur, raw)).toFixed(2));
       updateClipTransition(clip.id, edge, { duration: next });
     });
+  };
+
+  /** Moves a transition to the other edge of the clip (swapping), or mirrors it on both edges. */
+  const moveTransition = (clip: TimelineClip, from: 'in' | 'out', to: TransitionTarget) => {
+    const track = project.tracks.find((tr) => tr.id === clip.trackId);
+    if (track?.locked) return;
+    const patch = moveTransitionPatch(clip, from, to);
+    if (Object.keys(patch).length === 0) return;
+    updateClip(clip.id, patch);
+    toast(
+      to === 'both' ? t('tl.transitionBoth') : to === 'in' ? t('tl.transitionMovedIn') : t('tl.transitionMovedOut'),
+      'ok',
+    );
+  };
+
+  /** Drag a transition pill across the clip: dropping it on the other half moves it to that edge. */
+  const startTransitionDrag = (e: React.PointerEvent<HTMLDivElement>, clip: TimelineClip, edge: 'in' | 'out') => {
+    e.stopPropagation();
+    if (e.button !== 0) return;
+    const pill = e.currentTarget;
+    const clipEl = pill.closest('.tl-clip') as HTMLElement | null;
+    if (!clipEl) return;
+    selectClip(clip.id);
+    const rect = clipEl.getBoundingClientRect();
+    const startX = e.clientX;
+    let lastX = startX;
+    let moved = false;
+    const otherHalf = (x: number) => (edge === 'in' ? x > rect.left + rect.width / 2 : x < rect.left + rect.width / 2);
+    trackPointerDrag(
+      e.pointerId,
+      (ev) => {
+        lastX = ev.clientX;
+        const dx = lastX - startX;
+        if (Math.abs(dx) > 6) moved = true;
+        if (!moved) return;
+        pill.style.transform = `translateX(${dx}px)`;
+        pill.classList.add('dragging');
+        pill.classList.toggle('drop-other', otherHalf(lastX));
+      },
+      () => {
+        pill.style.transform = '';
+        pill.classList.remove('dragging', 'drop-other');
+        if (moved && otherHalf(lastX)) moveTransition(clip, edge, edge === 'in' ? 'out' : 'in');
+      },
+    );
   };
 
   // Ruler labels adapt down to single frames; only the visible stretch is rendered.
@@ -1390,15 +1437,42 @@ export const Timeline: React.FC = () => {
                           <div
                             className="tl-trans-edge in"
                             style={{ width: transInW }}
-                            title={`Transição entrada: ${clip.transitionIn.type} (${clip.transitionIn.duration.toFixed(2)}s) · Arraste a borda para prolongar ou clique em × para remover`}
-                            onPointerDown={(e) => e.stopPropagation()}
+                            title={t('tl.transitionInHint', { name: clip.transitionIn.type, dur: clip.transitionIn.duration.toFixed(2) })}
+                            onPointerDown={(e) => startTransitionDrag(e, clip, 'in')}
                           >
                             <span className="tl-trans-label">
                               {clip.transitionIn.duration.toFixed(1)}s
                             </span>
                             <button
                               type="button"
+                              className="tl-edge-move"
+                              title={t('tl.transitionToOut')}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                moveTransition(clip, 'in', 'out');
+                              }}
+                            >
+                              ⇄
+                            </button>
+                            {!hasTransOut && (
+                              <button
+                                type="button"
+                                className="tl-edge-move"
+                                title={t('tl.transitionToBoth')}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  moveTransition(clip, 'in', 'both');
+                                }}
+                              >
+                                ⇔
+                              </button>
+                            )}
+                            <button
+                              type="button"
                               className="tl-edge-remove"
+                              onPointerDown={(e) => e.stopPropagation()}
                               title="Remover transição de entrada"
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -1422,8 +1496,8 @@ export const Timeline: React.FC = () => {
                           <div
                             className="tl-trans-edge out"
                             style={{ width: transOutW }}
-                            title={`Transição saída: ${clip.transitionOut.type} (${clip.transitionOut.duration.toFixed(2)}s) · Arraste a borda para prolongar ou clique em × para remover`}
-                            onPointerDown={(e) => e.stopPropagation()}
+                            title={t('tl.transitionOutHint', { name: clip.transitionOut.type, dur: clip.transitionOut.duration.toFixed(2) })}
+                            onPointerDown={(e) => startTransitionDrag(e, clip, 'out')}
                           >
                             <div
                               className="tl-trans-resize left"
@@ -1435,7 +1509,34 @@ export const Timeline: React.FC = () => {
                             </span>
                             <button
                               type="button"
+                              className="tl-edge-move"
+                              title={t('tl.transitionToIn')}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                moveTransition(clip, 'out', 'in');
+                              }}
+                            >
+                              ⇄
+                            </button>
+                            {!hasTransIn && (
+                              <button
+                                type="button"
+                                className="tl-edge-move"
+                                title={t('tl.transitionToBoth')}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  moveTransition(clip, 'out', 'both');
+                                }}
+                              >
+                                ⇔
+                              </button>
+                            )}
+                            <button
+                              type="button"
                               className="tl-edge-remove"
+                              onPointerDown={(e) => e.stopPropagation()}
                               title="Remover transição de saída"
                               onClick={(e) => {
                                 e.stopPropagation();

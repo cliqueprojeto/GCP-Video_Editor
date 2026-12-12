@@ -9,7 +9,7 @@
  */
 import { setChromaKeyQuality } from './chromaKey';
 import type { MediaAsset, ProjectData, TimelineClip } from '../types/editor';
-import { renderFrame, type MediaSource } from './compositor';
+import { plainFrameAt, renderFrame, type MediaSource } from './compositor';
 import { getHiddenMediaHost, needsCrossOrigin } from './usePlaybackEngine';
 import {
   computeDuckIntervalsForClip,
@@ -46,6 +46,8 @@ export interface NativeRenderProgress {
   progress: number;
   frame: number;
   totalFrames: number;
+  /** Milliseconds spent per stage so far (diagnostics and benchmarks). */
+  stats?: Record<string, number>;
 }
 
 interface AudioClipSpec {
@@ -539,6 +541,68 @@ export function exportFrameTimes(segments: ExportSegment[], fps: number): number
   return times;
 }
 
+/** Consecutive output frames rendered the same way. */
+export interface ExportRun {
+  /** 'direct': FFmpeg decodes and fits the clip itself (or paints the background); 'compose': compositor. */
+  mode: 'direct' | 'compose';
+  first: number;
+  count: number;
+  clip: TimelineClip | null;
+  drawW: number;
+  drawH: number;
+}
+
+/** Shortest stretch worth a direct FFmpeg reader (starting one costs about as much as a few frames). */
+export const MIN_DIRECT_FRAMES = 8;
+
+function directPath(project: ProjectData, clip: TimelineClip): string | null {
+  const asset = project.assets.find((a) => a.id === clip.assetId);
+  if (!asset || asset.missing) return null;
+  return asset.localPath || asset.proxyPath || null;
+}
+
+/**
+ * Splits the export into stretches FFmpeg can produce on its own (a single plain video or the
+ * background) and stretches that need the compositor (effects, texts, transitions, overlays).
+ */
+export function planExportRuns(
+  project: ProjectData,
+  frameTimes: number[],
+  fps: number,
+  width: number,
+  height: number,
+): ExportRun[] {
+  const sizes = new Map(project.assets.map((a) => [a.id, { w: a.width, h: a.height }]));
+  const runs: ExportRun[] = [];
+  const step = 1 / fps;
+  for (let i = 0; i < frameTimes.length; i++) {
+    const t = frameTimes[i];
+    let plain = plainFrameAt(project, t, width, height, (clip) => (clip.assetId ? sizes.get(clip.assetId) ?? null : null));
+    if (plain?.clip && !directPath(project, plain.clip)) plain = null;
+    const mode = plain ? 'direct' : 'compose';
+    const clip = plain?.clip ?? null;
+    const last = runs[runs.length - 1];
+    const contiguous = i > 0 && Math.abs(t - frameTimes[i - 1] - step) < step * 0.25;
+    if (
+      last && last.mode === mode && contiguous &&
+      (mode === 'compose' || (last.clip?.id === clip?.id && last.drawW === (plain?.drawW ?? 0) && last.drawH === (plain?.drawH ?? 0)))
+    ) {
+      last.count++;
+    } else {
+      runs.push({ mode, first: i, count: 1, clip, drawW: plain?.drawW ?? 0, drawH: plain?.drawH ?? 0 });
+    }
+  }
+  // Short direct stretches (a cut landing between frames, a one-frame gap) go to the compositor.
+  const merged: ExportRun[] = [];
+  for (const run of runs) {
+    const r = run.mode === 'direct' && run.count < MIN_DIRECT_FRAMES ? { ...run, mode: 'compose' as const, clip: null } : run;
+    const last = merged[merged.length - 1];
+    if (last && last.mode === 'compose' && r.mode === 'compose' && last.first + last.count === r.first) last.count += r.count;
+    else merged.push({ ...r });
+  }
+  return merged;
+}
+
 export async function renderWithFfmpeg(
   project: ProjectData,
   opts: NativeRenderOptions,
@@ -602,30 +666,94 @@ export async function renderWithFfmpeg(
       // toBlob copies the canvas when called, so the next frame is composed while earlier ones are
       // still being compressed and sent. Frames reach FFmpeg in order through one chain.
       const MAX_IN_FLIGHT = 4;
+      const stats = { sync: 0, compose: 0, jpeg: 0, wait: 0, direct: 0, directFrames: 0 };
       const inFlight: Promise<unknown>[] = [];
       let chain: Promise<unknown> = Promise.resolve();
       let failure: unknown = null;
-      for (let frame = 0; frame < totalFrames; frame++) {
+      let done = 0;
+      const report = (force = false) => {
+        if (!force && done % 3 !== 0) return;
+        onProgress({
+          stage: 'rendering',
+          progress: Math.min(0.99, done / Math.max(1, totalFrames)),
+          frame: done,
+          totalFrames,
+          stats: { ...stats },
+        });
+      };
+      const composeFrame = async (frame: number) => {
         if (signal.aborted) throw new DOMException('Export cancelled by user.', 'AbortError');
         if (failure) throw failure;
         const t = frameTimes[frame];
-        await sources.sync(t);
-        renderFrame(ctx, project, t, sources.map);
+        let mark = performance.now();
+        await sources!.sync(t);
+        stats.sync += performance.now() - mark;
+        mark = performance.now();
+        renderFrame(ctx, project, t, sources!.map);
+        stats.compose += performance.now() - mark;
+        mark = performance.now();
         const jpeg = canvasToJpeg(canvas, quality);
+        void jpeg.then(() => { stats.jpeg += performance.now() - mark; }, () => {});
         chain = chain.then(async () => invoke<number>('render_frame', await jpeg));
         chain.catch((err) => {
           failure ??= err;
         });
         inFlight.push(chain);
-        if (inFlight.length >= MAX_IN_FLIGHT) await inFlight.shift();
-        if (frame % 3 === 0 || frame === totalFrames - 1) {
-          onProgress({
-            stage: 'rendering',
-            progress: Math.min(0.99, (frame + 1) / totalFrames),
-            frame: frame + 1,
-            totalFrames,
-          });
+        if (inFlight.length >= MAX_IN_FLIGHT) {
+          const w0 = performance.now();
+          await inFlight.shift();
+          stats.wait += performance.now() - w0;
         }
+        done++;
+        report();
+      };
+
+      const { listen } = await import('@tauri-apps/api/event');
+      let directBase = 0;
+      const unlisten = await listen<{ frames: number }>('render-passthrough-progress', (ev) => {
+        done = directBase + ev.payload.frames;
+        report(true);
+      });
+      try {
+        for (const run of planExportRuns(project, frameTimes, fps, canvas.width, canvas.height)) {
+          if (run.mode === 'direct') {
+            // Frames already composed must reach FFmpeg before the direct ones.
+            await chain;
+            inFlight.length = 0;
+            if (failure) throw failure;
+            if (signal.aborted) throw new DOMException('Export cancelled by user.', 'AbortError');
+            const t0 = frameTimes[run.first];
+            const clip = run.clip;
+            const mark = performance.now();
+            directBase = done;
+            const sent = await invoke<number>('render_passthrough', {
+              fps,
+              run: {
+                path: clip ? directPath(project, clip) : null,
+                origin: clip ? mediaTime(clip, t0) : 0,
+                rate: clip ? fps / Math.max(0.05, clip.speed || 1) : fps,
+                frames: run.count,
+                draw_w: run.drawW,
+                draw_h: run.drawH,
+                out_w: canvas.width,
+                out_h: canvas.height,
+                background: project.backgroundColor || '#09090b',
+              },
+            });
+            if (sent > 0) {
+              stats.direct += performance.now() - mark;
+              stats.directFrames += sent;
+              done = directBase + sent;
+              report(true);
+              continue;
+            }
+            done = directBase;
+          }
+          // Compositor (or a direct stretch FFmpeg could not read).
+          for (let frame = run.first; frame < run.first + run.count; frame++) await composeFrame(frame);
+        }
+      } finally {
+        unlisten();
       }
       await chain;
     }

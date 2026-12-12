@@ -437,7 +437,8 @@ ${target.toFixed(6)}`;
     let masterProgressAt = 0;
     let masterLocked = false;
     let reanchorAudio = false;
-    const debug = { mode: 'webview' as 'native' | 'webview', presented: 0, waiting: 0, native };
+    // Diagnostics and desktop tests: the reader each clip is using right now.
+    const debug = { mode: 'webview' as 'native' | 'webview', presented: 0, waiting: 0, native, readers: mediaRef.current };
     (window as unknown as { __gcpPreview?: typeof debug }).__gcpPreview = debug;
 
     const nativeEnabled = () => {
@@ -772,6 +773,11 @@ ${target.toFixed(6)}`;
         const copy = audioSourceFor(asset);
         return { src: copy ?? asset.src, keepSrc: isPlaying && copy ? asset.src : undefined };
       };
+      // Sound separated from a video (audio track) plays from the audio-only copy: a second <video>
+      // of the same file decodes pictures on every seek, and on AV1/4K the seek outlasts the clip
+      // (no sound, or sound seconds behind). Until the copy exists, an <audio> of the file itself.
+      const soundOnly = (clip: TimelineClip, asset: MediaAsset) =>
+        asset.kind === 'video' && clip.kind !== 'video' && clip.kind !== 'image' ? soundFor(asset) : undefined;
       for (const { clip, audible } of active.values()) {
         const asset = clip.assetId ? assets.get(clip.assetId) : undefined;
         if (!asset) continue;
@@ -780,12 +786,12 @@ ${target.toFixed(6)}`;
           else keep.delete(clip.id);
           continue;
         }
-        ensureReader(clip.id, asset);
+        ensureReader(clip.id, asset, soundOnly(clip, asset));
       }
       for (const { clip, asset } of upcoming.slice(0, isPlaying || mobile ? 2 : 1)) {
         keep.add(clip.id);
         if (nativeAudible.has(clip.id)) ensureReader(clip.id, asset, soundFor(asset));
-        else ensureReader(clip.id, asset);
+        else ensureReader(clip.id, asset, soundOnly(clip, asset));
         const reader = mediaRef.current.get(clip.id);
         const start = mediaTimeFor(clip, clip.start);
         if (reader instanceof HTMLMediaElement && reader.readyState >= 1 && !reader.seeking &&

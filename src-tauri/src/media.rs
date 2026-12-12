@@ -79,8 +79,10 @@ fn candidate_dirs() -> Vec<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             dirs.push(parent.to_path_buf());
+            // FFmpeg embutido no instalador do Windows ($INSTDIR\ffmpeg).
             dirs.push(parent.join("ffmpeg"));
-            // macOS: GCP-Video Editor.app/Contents/MacOS -> Contents/Resources
+            // macOS: GCP-Video Editor.app/Contents/MacOS -> Contents/Resources(/ffmpeg)
+            dirs.push(parent.join("../Resources/ffmpeg"));
             dirs.push(parent.join("../Resources"));
         }
     }
@@ -114,11 +116,25 @@ fn find_tool(base: &str) -> Option<PathBuf> {
     let name = exe_name(base);
     for dir in candidate_dirs() {
         let p = dir.join(&name);
-        if p.is_file() && runs(&p) {
+        if p.is_file() && (runs(&p) || (release_quarantine(&dir) && runs(&p))) {
             return Some(p);
         }
     }
     None
+}
+
+/// macOS: o app baixado vem marcado com quarentena e o sistema recusa executar o FFmpeg embutido
+/// (ou baixado) até a marca sair. Devolve true quando havia o que liberar.
+fn release_quarantine(dir: &Path) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    quiet_command("xattr")
+        .args(["-dr", "com.apple.quarantine"])
+        .arg(dir)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 /// Caminhos resolvidos de ffmpeg e ffprobe (em cache).
@@ -247,16 +263,37 @@ pub(crate) fn audio_align_filter(rel: f64) -> String {
 }
 
 /// Argumentos de busca e de filtro que fazem o quadro `j` da saída ser o quadro do tempo
-/// `origin + j / rate` do fluxo de vídeo, sem quadro repetido no começo.
+/// `origin + j / rate` do vídeo, contado do primeiro quadro, igual a uma leitura contínua desde o
+/// início do arquivo, qualquer que seja o ponto de busca.
+///
+/// Antes, `setpts=PTS-STARTPTS` zerava o tempo no primeiro quadro *depois* da busca: a cadência
+/// de conversão de fps (24 → 30, por exemplo) mudava de fase e cada trecho começado no meio de um
+/// clipe podia mostrar o quadro vizinho (até um quadro de origem de atraso). Agora o tempo é
+/// deslocado pelo instante exato pedido. O filtro `fps` descarta tempos negativos, então o
+/// deslocamento soma `m` quadros inteiros (o grade continua alinhada) e o `select` corta em `m`.
+/// O viés (5% de quadro, no mínimo 1,5 ms) decide sempre do mesmo lado os empates de cadência (24 → 30),
+/// que o arredondamento da base de tempo do arquivo (1 ms no MKV) decidiria ora para um lado, ora para outro.
 pub(crate) fn exact_frame_args(path: &str, origin: f64, rate: f64) -> (Option<String>, String) {
-    let timing = format!("setpts=PTS-STARTPTS,fps={rate:.6}");
-    if origin <= 0.0005 {
-        return (None, timing);
-    }
+    let rate = if rate.is_finite() && rate > 0.0 { rate } else { 30.0 };
+    let origin = origin.max(0.0);
     let offset = video_start_offset(path);
-    let seek = origin + offset - 0.25 / rate.max(1.0);
-    let seek = (seek > 0.0).then(|| format!("{seek:.6}"));
-    (seek, timing)
+    // Pré-rolagem: o quadro que cobre `origin` pode começar antes dele.
+    const MARGIN: f64 = 0.2;
+    let x = origin + offset - MARGIN;
+    let seek = (origin > 0.0005 && x > 0.0).then_some(x);
+    exact_frame_args_with(origin, rate, offset, seek)
+}
+
+pub(crate) fn exact_frame_args_with(origin: f64, rate: f64, offset: f64, seek: Option<f64>) -> (Option<String>, String) {
+    // Tempo que o FFmpeg dá ao quadro `origin` (ele já desconta o início do contêiner e a busca).
+    let d = origin + offset - seek.unwrap_or(0.0);
+    let m = (d * rate).ceil().max(0.0) as i64 + 1;
+    let shift = d - (0.05 / rate).max(0.0015);
+    let timing = format!(
+        "setpts=PTS-{shift:.6}/TB+{m}/({rate:.6}*TB),fps={rate:.6},select=gte(t\\,{cut:.6}),setpts=PTS-STARTPTS",
+        cut = (m as f64 - 0.5) / rate,
+    );
+    (seek.map(|s| format!("{s:.6}")), timing)
 }
 
 pub fn has_ffprobe() -> bool {
@@ -444,9 +481,15 @@ pub async fn install_ffmpeg(app: AppHandle) -> R<String> {
             "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz",
             "ffmpeg.tar.xz",
         )],
+        // Compilações nativas por arquitetura (as do evermeet.cx são só Intel e não abrem em Mac
+        // com Apple Silicon sem o Rosetta). Os instaladores do macOS já trazem as mesmas.
+        ("macos", "aarch64") => vec![
+            ("https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip", "ffmpeg.zip"),
+            ("https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffprobe.zip", "ffprobe.zip"),
+        ],
         ("macos", _) => vec![
-            ("https://evermeet.cx/ffmpeg/getrelease/ffmpeg/zip", "ffmpeg.zip"),
-            ("https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip", "ffprobe.zip"),
+            ("https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffmpeg.zip", "ffmpeg.zip"),
+            ("https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffprobe.zip", "ffprobe.zip"),
         ],
         _ => return Err("Instalação automática indisponível neste sistema.".into()),
     };
@@ -523,6 +566,13 @@ pub async fn install_ffmpeg(app: AppHandle) -> R<String> {
     #[cfg(target_os = "macos")]
     {
         let _ = quiet_command("xattr").args(["-dr", "com.apple.quarantine"]).arg(&target).status();
+        // Em Apple Silicon só rodam binários assinados; a assinatura ad hoc basta.
+        for tool in ["ffmpeg", "ffprobe"] {
+            let _ = quiet_command("codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(target.join("bin").join(tool))
+                .status();
+        }
     }
     reset_tool_cache();
     let (ok, _) = detect_gpu_encoders();
@@ -1644,6 +1694,185 @@ pub async fn render_finish(app: AppHandle, state: tauri::State<'_, RenderState>)
     result
 }
 
+/// Trecho da timeline que não precisa do compositor: um único vídeo em tela cheia, sem efeitos,
+/// ou só a cor de fundo. Como no Drift, esses quadros vão do decodificador direto ao codificador,
+/// sem passar pela WebView (antes, cada quadro era JPEG → canvas → JPEG de novo).
+#[derive(Deserialize)]
+pub struct PassthroughRun {
+    /// Vídeo de origem; `None` gera só a cor de fundo (intervalos vazios da timeline).
+    path: Option<String>,
+    /// Tempo, no arquivo, do primeiro quadro do trecho.
+    origin: f64,
+    /// Quadros por segundo lidos do arquivo (fps do projeto ÷ velocidade do clipe).
+    rate: f64,
+    frames: u64,
+    /// Tamanho da imagem já escalada (encaixe do compositor × escala do clipe).
+    draw_w: u32,
+    draw_h: u32,
+    out_w: u32,
+    out_h: u32,
+    background: String,
+}
+
+#[derive(Clone, Serialize)]
+struct PassthroughProgress {
+    frames: u64,
+}
+
+fn ffmpeg_color(hex: &str) -> String {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() == 6 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("0x{h}")
+    } else {
+        "0x09090b".into()
+    }
+}
+
+/// Lê JPEGs concatenados (image2pipe) e entrega um por vez; `on_frame` devolve false para parar.
+fn read_jpeg_stream<Rd: Read>(mut input: Rd, mut on_frame: impl FnMut(Vec<u8>) -> bool) {
+    let mut buf: Vec<u8> = Vec::with_capacity(1 << 20);
+    let mut chunk = vec![0u8; 1 << 16];
+    let mut scan = 0usize;
+    loop {
+        let n = match input.read(&mut chunk) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        buf.extend_from_slice(&chunk[..n]);
+        // Cada JPEG termina em FF D9; nos dados comprimidos todo FF é seguido de 00 ou de RSTn.
+        loop {
+            let start = scan.saturating_sub(1);
+            let Some(pos) = buf[start..].windows(2).position(|w| w == [0xFF, 0xD9]) else {
+                scan = buf.len();
+                break;
+            };
+            let end = start + pos + 2;
+            let frame: Vec<u8> = buf.drain(..end).collect();
+            scan = 0;
+            if !on_frame(frame) {
+                return;
+            }
+        }
+    }
+}
+
+pub(crate) fn passthrough_args(run: &PassthroughRun, fps: f64) -> Vec<String> {
+    let w = run.out_w.clamp(16, 8192) / 2 * 2;
+    let h = run.out_h.clamp(16, 8192) / 2 * 2;
+    let bg = ffmpeg_color(&run.background);
+    let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into(), "-nostdin".into()];
+    match &run.path {
+        Some(path) => {
+            let rate = if run.rate.is_finite() { run.rate.clamp(0.5, 480.0) } else { fps };
+            let (seek, timing) = exact_frame_args(path, run.origin.max(0.0), rate);
+            if let Some(seek) = seek {
+                args.extend(["-ss".into(), seek]);
+            }
+            let dw = (run.draw_w.clamp(2, 16384) + 1) / 2 * 2;
+            let dh = (run.draw_h.clamp(2, 16384) + 1) / 2 * 2;
+            let vf = format!(
+                "{timing},scale={dw}:{dh}:flags=bicubic,crop='min(iw,{w})':'min(ih,{h})',\
+                 pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color={bg},setsar=1,format=yuvj420p"
+            );
+            args.extend(["-i".into(), path.clone(), "-an".into(), "-sn".into(), "-dn".into(), "-vf".into(), vf]);
+        }
+        None => {
+            args.extend([
+                "-f".into(),
+                "lavfi".into(),
+                "-i".into(),
+                format!("color=c={bg}:s={w}x{h}:r={fps:.6}"),
+                "-vf".into(),
+                "format=yuvj420p".into(),
+            ]);
+        }
+    }
+    args.extend([
+        "-frames:v".into(),
+        run.frames.max(1).to_string(),
+        "-c:v".into(),
+        "mjpeg".into(),
+        "-q:v".into(),
+        "2".into(),
+        "-f".into(),
+        "image2pipe".into(),
+        "pipe:1".into(),
+    ]);
+    args
+}
+
+/// Envia `run.frames` quadros ao codificador da renderização ativa, decodificados e enquadrados
+/// pelo próprio FFmpeg. Se o arquivo acabar antes, repete o último quadro (como o compositor).
+/// Devolve 0, sem enviar nada, quando o FFmpeg não consegue ler o trecho.
+#[tauri::command]
+pub async fn render_passthrough(
+    app: AppHandle,
+    run: PassthroughRun,
+    fps: f64,
+) -> R<u64> {
+    let args = passthrough_args(&run, fps);
+    let total = run.frames.max(1);
+    tauri::async_runtime::spawn_blocking(move || -> R<u64> {
+        use tauri::Manager;
+        let render = app.state::<RenderState>();
+        let cancel = app.state::<ExportCancel>();
+        let mut child = ffmpeg_cmd()?
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Não foi possível iniciar o FFmpeg: {e}"))?;
+        let stdout = child.stdout.take().ok_or("saída do FFmpeg indisponível")?;
+        let tail = spawn_stderr_tail(&mut child);
+        let mut written = 0u64;
+        let mut last: Option<Vec<u8>> = None;
+        let mut failure: Option<String> = None;
+        let send = |frame: &[u8]| -> R<()> {
+            if cancel.0.load(Ordering::SeqCst) {
+                return Err("Exportação cancelada pelo usuário.".into());
+            }
+            let mut guard = render.0.lock().map_err(|e| e.to_string())?;
+            let session = guard.as_mut().ok_or("nenhuma renderização ativa")?;
+            let stdin = session.stdin.as_mut().ok_or("entrada do FFmpeg fechada")?;
+            stdin
+                .write_all(frame)
+                .map_err(|e| format!("Falha ao enviar quadro ao FFmpeg ({e}): {}", tail_text(&session.stderr_tail)))?;
+            session.frames += 1;
+            Ok(())
+        };
+        read_jpeg_stream(stdout, |frame| {
+            if let Err(e) = send(&frame) {
+                failure = Some(e);
+                return false;
+            }
+            written += 1;
+            if written % 15 == 0 {
+                let _ = app.emit("render-passthrough-progress", PassthroughProgress { frames: written });
+            }
+            last = Some(frame);
+            written < total
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Some(e) = failure {
+            return Err(e);
+        }
+        // Nada foi enviado: quem chamou compõe o trecho pelo caminho normal.
+        let Some(last) = last else {
+            eprintln!("[export] trecho direto sem quadros, usando o compositor: {}", tail_text(&tail));
+            return Ok(0);
+        };
+        while written < total {
+            send(&last)?;
+            written += 1;
+        }
+        Ok(written)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub fn cancel_export(state: tauri::State<ExportCancel>, render: tauri::State<RenderState>) {
     state.0.store(true, Ordering::SeqCst);
@@ -1745,35 +1974,9 @@ impl ExportDecoder {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Não foi possível iniciar o FFmpeg: {e}"))?;
-        let mut stdout = child.stdout.take().ok_or("saída do FFmpeg indisponível")?;
+        let stdout = child.stdout.take().ok_or("saída do FFmpeg indisponível")?;
         let (tx, rx) = sync_channel::<Vec<u8>>(8);
-        std::thread::spawn(move || {
-            let mut buf: Vec<u8> = Vec::with_capacity(1 << 20);
-            let mut chunk = vec![0u8; 1 << 16];
-            let mut scan = 0usize;
-            loop {
-                let n = match stdout.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
-                buf.extend_from_slice(&chunk[..n]);
-                // Cada JPEG termina em FF D9; o codificador do FFmpeg não grava miniaturas,
-                // e nos dados comprimidos todo FF é seguido de 00 ou de um marcador RSTn.
-                loop {
-                    let start = scan.saturating_sub(1);
-                    let Some(pos) = buf[start..].windows(2).position(|w| w == [0xFF, 0xD9]) else {
-                        scan = buf.len();
-                        break;
-                    };
-                    let end = start + pos + 2;
-                    let frame: Vec<u8> = buf.drain(..end).collect();
-                    scan = 0;
-                    if tx.send(frame).is_err() {
-                        return;
-                    }
-                }
-            }
-        });
+        std::thread::spawn(move || read_jpeg_stream(stdout, |frame| tx.send(frame).is_ok()));
         self.child = Some(child);
         self.rx = Some(rx);
         self.origin = origin;
@@ -1946,6 +2149,55 @@ mod export_decoder_tests {
             ended: false,
             child: None,
             rx: None,
+        }
+    }
+
+    /// Vídeo de 24 fps em que o quadro `n` tem cinza 16 + 9·(n mod 24), em MKV com áudio AAC
+    /// (contêiner que costuma começar antes do vídeo).
+    fn indexed_sample() -> Option<PathBuf> {
+        let out = std::env::temp_dir().join("gcp-export-indexed-24.mkv");
+        let ok = ffmpeg_cmd()
+            .ok()?
+            .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("color=black:s=64x64:r=24,format=gray,geq=lum='16+mod(N\\,24)*9',format=yuv420p")
+            .args(["-f", "lavfi", "-i", "sine=f=440:r=48000", "-t", "8"])
+            .args(["-c:v", "libx264", "-qp", "0", "-bf", "3", "-g", "48", "-c:a", "aac", "-shortest"])
+            .arg(&out)
+            .status()
+            .ok()?
+            .success();
+        ok.then_some(out)
+    }
+
+    fn frame_indexes(path: &Path, origin: f64, rate: f64, frames: usize) -> Vec<u8> {
+        let p = path.to_string_lossy();
+        let (seek, timing) = exact_frame_args(&p, origin, rate);
+        let mut cmd = ffmpeg_cmd().unwrap();
+        cmd.args(["-loglevel", "error"]);
+        if let Some(seek) = seek {
+            cmd.args(["-ss", &seek]);
+        }
+        let out = cmd
+            .args(["-i", &p, "-an", "-vf", &format!("{timing},format=gray")])
+            .args(["-frames:v", &frames.to_string(), "-f", "rawvideo", "-"])
+            .output()
+            .unwrap();
+        out.stdout
+            .chunks(64 * 64)
+            .map(|f| (((f[32 * 64 + 32] as f64 - 16.0) / 9.0).round() as i64).rem_euclid(24) as u8)
+            .collect()
+    }
+
+    #[test]
+    fn starting_mid_clip_matches_a_continuous_read() {
+        let Some(path) = indexed_sample() else { return };
+        for rate in [30.0, 24.0, 25.0, 60.0] {
+            let full = frame_indexes(&path, 0.0, rate, 160);
+            assert_eq!(full.len(), 160);
+            for k in [1usize, 2, 7, 21, 45, 90] {
+                let part = frame_indexes(&path, k as f64 / rate, rate, 20);
+                assert_eq!(part, full[k..k + 20], "{rate} fps, início no quadro {k}");
+            }
         }
     }
 

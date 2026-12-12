@@ -68,6 +68,8 @@ import { VIDEO_FRAME_PRESETS } from '../lib/videoFrames';
 import { formatKeycapFromEvent } from '../lib/shortcuts';
 import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore, type InspectorTab } from '../store/uiStore';
+import { ClipEffectLayers, ProjectEffectLayers } from './EffectLayersPanel';
+import { listClipEffects } from '../lib/clipEffects';
 import { MotionPanel } from './MotionPanel';
 import { KeyPanel } from './KeyPanel';
 import { TrackObjectButton } from './TrackObjectButton';
@@ -443,6 +445,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
 
   const availableTabs = useMemo(() => {
     const list: Array<{ id: InspectorTab; label: string; icon: LucideIconComponent }> = [];
+    if (clip) {
+      const count = listClipEffects(clip, lang).length;
+      list.push({ id: 'layers', label: count ? `${t('fx.tab')} ${count}` : t('fx.tab'), icon: Layers });
+    }
     if (isVisual) {
       list.push({ id: 'transform', label: tl('tabTransform'), icon: Move });
       list.push({ id: 'motion', label: tl('tabMotion'), icon: Sparkles });
@@ -507,6 +513,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
           </h3>
         </div>
         <div className="inspector-body" style={compact ? { padding: 10 } : undefined}>
+          <ProjectEffectLayers />
           <div className="prop-group">
             <div className="prop-group-title">
               <span>{project.name}</span>
@@ -891,6 +898,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ compact = false 
 
       {/* Inspector Tab Body */}
       <div className="inspector-body" style={compact ? { padding: 10, gap: 10 } : undefined}>
+        {/* ===================== EFFECT LAYERS ===================== */}
+        {effectiveTab === 'layers' && <ClipEffectLayers clip={clip} />}
+
         {/* ===================== TRANSFORM ===================== */}
         {effectiveTab === 'transform' && isVisual && (
           <>

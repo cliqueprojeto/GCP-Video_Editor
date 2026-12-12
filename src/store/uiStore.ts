@@ -15,7 +15,7 @@ export type AssetTab =
   | 'audio'
   | 'utilities';
 
-export type InspectorTab = 'transform' | 'motion' | 'color' | 'mask' | 'vfx' | 'key' | 'text' | 'audio' | 'speed';
+export type InspectorTab = 'layers' | 'transform' | 'motion' | 'color' | 'mask' | 'vfx' | 'key' | 'text' | 'audio' | 'speed';
 
 export interface ToastItem {
   id: string;

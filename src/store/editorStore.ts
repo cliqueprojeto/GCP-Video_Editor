@@ -2510,6 +2510,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
         ],
       }));
       set({ selectedClipId: detached.id, selectedClipIds: [detached.id] });
+      // The separated sound plays from the light audio-only copy: build it now, not when the clip
+      // first plays, or the first seconds sound from the video file (slow seeks, late sound).
+      if (clip.assetId) get().ensureAudioTrack(clip.assetId);
     },
 
     freezeFrameAtPlayhead: (clipId) => {

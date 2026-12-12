@@ -134,6 +134,7 @@ pub fn run() {
             media::install_ffmpeg,
             media::render_begin,
             media::render_frame,
+            media::render_passthrough,
             media::render_finish,
             media::write_temp_media,
             media::cancel_export,

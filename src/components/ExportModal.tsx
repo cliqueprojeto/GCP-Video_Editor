@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Hourglass,
+  Timer,
   Bookmark,
   CheckCircle2,
   Clapperboard,
@@ -38,6 +40,7 @@ import {
   type QuickResolutionOption,
 } from '../lib/exportPresets';
 import { exportCanvasVideo } from '../lib/compositor';
+import { EtaTracker, formatClock, type EtaEstimate } from '../lib/exportEta';
 import { loadFrameSources, normalizeSegments, renderWithFfmpeg } from '../lib/nativeRender';
 import {
   isAndroid,
@@ -157,6 +160,15 @@ export const ExportModal: React.FC = () => {
   } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const etaRef = useRef<EtaTracker | null>(null);
+  const [eta, setEta] = useState<EtaEstimate | null>(null);
+  const [etaMode, setEtaMode] = useState<'up' | 'down'>(() =>
+    localStorage.getItem('gcp.export.etaMode') === 'up' ? 'up' : 'down',
+  );
+  const toggleEtaMode = (mode: 'up' | 'down') => {
+    setEtaMode(mode);
+    localStorage.setItem('gcp.export.etaMode', mode);
+  };
   const usingFfmpegRef = useRef<boolean>(false);
 
   const hasInOut =
@@ -194,6 +206,15 @@ export const ExportModal: React.FC = () => {
       ? selectionSegments.reduce((sum, seg) => sum + seg.end - seg.start, 0)
       : exportEndTime - exportStartTime,
   );
+
+  // Refreshes the elapsed time and the countdown between progress reports.
+  useEffect(() => {
+    if (!exporting || completedFile) return;
+    const timer = window.setInterval(() => {
+      if (etaRef.current) setEta(etaRef.current.estimate(performance.now()));
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [exporting, completedFile]);
 
   const filteredPresets = useMemo(
     () =>
@@ -356,6 +377,9 @@ export const ExportModal: React.FC = () => {
     setCompletedFile(null);
     setProgressPct(2);
     setProgressStage(t('export.stagePreparing'));
+    etaRef.current = new EtaTracker(audioOnly ? 0 : exportDuration);
+    etaRef.current.start(performance.now());
+    setEta(null);
 
     try {
       if (canUseFfmpeg) {
@@ -386,6 +410,7 @@ export const ExportModal: React.FC = () => {
           },
           (info) => {
             setProgressPct(Math.round(info.progress * 100));
+            etaRef.current?.push(performance.now(), info.progress);
             if (info.stage === 'audio' || info.stage === 'preparing') {
               setProgressStage(t('export.stagePreparing'));
             } else if (info.stage === 'rendering') {
@@ -433,6 +458,7 @@ export const ExportModal: React.FC = () => {
           },
           (info) => {
             setProgressPct(Math.round(info.progress * 100));
+            etaRef.current?.push(performance.now(), info.progress);
             if (info.stage === 'preparing') {
               setProgressStage(t('export.stagePreparing'));
             } else if (info.stage === 'rendering') {
@@ -1340,6 +1366,41 @@ export const ExportModal: React.FC = () => {
                   }}
                 />
               </div>
+
+              {!completedFile && eta && (
+                <div className="export-eta">
+                  <div className="segmented export-eta-mode" role="group" aria-label={t('export.etaMode')}>
+                    <button className={etaMode === 'down' ? 'active' : ''} onClick={() => toggleEtaMode('down')}>
+                      <Hourglass size={12} /> {t('export.etaDown')}
+                    </button>
+                    <button className={etaMode === 'up' ? 'active' : ''} onClick={() => toggleEtaMode('up')}>
+                      <Timer size={12} /> {t('export.etaUp')}
+                    </button>
+                  </div>
+                  <strong className="export-eta-clock">
+                    {etaMode === 'up'
+                      ? formatClock(eta.elapsed)
+                      : eta.remaining === null
+                        ? '–:––'
+                        : `~${formatClock(eta.remaining)}`}
+                  </strong>
+                  <span className="export-eta-detail">
+                    {etaMode === 'up'
+                      ? eta.remaining === null
+                        ? t('export.etaCalculating')
+                        : t('export.etaLeft', { time: formatClock(eta.remaining) })
+                      : t('export.etaElapsed', { time: formatClock(eta.elapsed) })}
+                    {eta.remaining !== null &&
+                      ` · ${t('export.etaFinishAt', {
+                        time: new Date(Date.now() + eta.remaining * 1000).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        }),
+                      })}`}
+                    {eta.speed !== null && eta.speed > 0 && ` · ${eta.speed.toFixed(1).replace('.', ',')}× ${t('export.etaRealtime')}`}
+                  </span>
+                </div>
+              )}
 
               {completedFile && (
                 <div

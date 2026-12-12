@@ -24,6 +24,7 @@ import { renderKeyedSource } from './chromaKey';
 import { easeKeyframe, evaluateTransform } from './keyframes';
 import { applyMotionToTransform, evaluateMotion, hasMotion } from './motion';
 import { previewVfxDensity } from './hardwareTuning';
+import { effectiveClip } from './clipEffects';
 import {
   applyColorGradeToCanvas,
   applyPixelTintTransform,
@@ -4201,6 +4202,88 @@ function drawEffectLayer(
   ctx.restore();
 }
 
+/** A frame the compositor would only copy from one video, so FFmpeg can produce it directly. */
+export interface PlainFrame {
+  /** The video seen at this instant, or null when only the background color shows. */
+  clip: TimelineClip | null;
+  /** Size of the picture once fitted and scaled, centered on the frame (crop or bars around it). */
+  drawW: number;
+  drawH: number;
+}
+
+/**
+ * True when the clip, at `localTime`, is drawn as a plain fitted copy of its media: no transform
+ * other than a centered zoom, no animation, keyframes, mask, key, VFX, color or transition.
+ * Must stay in step with drawVisualMediaClip: anything that changes pixels there belongs here.
+ */
+export function isPlainVideoAt(clip: TimelineClip, localTime: number): boolean {
+  if (clip.kind !== 'video' || clip.reversed || clip.frozen) return false;
+  const tr = clip.transform;
+  if (!tr || (tr.x || 0) !== 0 || (tr.y || 0) !== 0 || (tr.rotation || 0) !== 0) return false;
+  if (tr.flipH || tr.flipV || (tr.opacity ?? 1) < 0.999) return false;
+  if (tr.blendMode && tr.blendMode !== 'source-over') return false;
+  if (clip.transformKeyframes?.length || hasMotion(clip.motion) || clip.panZoom?.enabled) return false;
+  if (clip.mask && clip.mask.shape !== 'none') return false;
+  if (clip.key?.enabled || clip.backdrop === 'blur') return false;
+  if (clip.vfx && clip.vfx.type !== 'none' && (clip.vfx.intensity || 0) > 0) return false;
+  const c = clip.color;
+  if (c && (hasActiveColorGrade(c) || buildCssColorFilter(c, 0) !== 'none' || (c.vignette || 0) > 1 || (c.grain || 0) > 1)) {
+    return false;
+  }
+  const inDur = Math.min(clip.transitionIn?.duration || 0, clip.duration * 0.5);
+  const outDur = Math.min(clip.transitionOut?.duration || 0, clip.duration * 0.5);
+  if (clip.transitionIn && clip.transitionIn.type !== 'none' && inDur > 0.01 && localTime < inDur) return false;
+  if (clip.transitionOut && clip.transitionOut.type !== 'none' && outDur > 0.01 && clip.duration - localTime < outDur) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * What `renderFrame` would show at `time` when that is a single plain video (or nothing), else
+ * null. `mediaSize` gives the decoded width and height of a clip's media.
+ */
+export function plainFrameAt(
+  project: ProjectData,
+  time: number,
+  w: number,
+  h: number,
+  mediaSize: (clip: TimelineClip) => { w: number; h: number } | null,
+): PlainFrame | null {
+  const order = new Map<string, number>();
+  const hidden = new Set<string>();
+  project.tracks.forEach((track, idx) => {
+    order.set(track.id, getTrackVisualOrder(track, idx));
+    if (track.hidden) hidden.add(track.id);
+  });
+  const active = project.clips.filter(
+    (clip) =>
+      clip.kind !== 'audio' && clip.kind !== 'voiceover' && clip.kind !== 'sfx' &&
+      time >= clip.start && time <= clip.start + clip.duration && !hidden.has(clip.trackId),
+  ).map(effectiveClip);
+  if (active.length === 0) return { clip: null, drawW: 0, drawH: 0 };
+  active.sort((a, b) => {
+    const oa = order.get(a.trackId) ?? 0;
+    const ob = order.get(b.trackId) ?? 0;
+    if (oa !== ob) return oa - ob;
+    return getClipKindRank(a.kind) - getClipKindRank(b.kind);
+  });
+  // The last drawn clip is on top; anything below is hidden only when it covers the frame.
+  const top = active[active.length - 1];
+  if (!isPlainVideoAt(top, clamp(time - top.start, 0, top.duration))) return null;
+  const size = mediaSize(top);
+  if (!size || size.w < 2 || size.h < 2) return null;
+  const srcRatio = size.w / size.h;
+  const scale = Math.abs(top.transform.scale || 1);
+  let drawW = srcRatio > w / h ? w : h * srcRatio;
+  let drawH = srcRatio > w / h ? w / srcRatio : h;
+  drawW *= scale;
+  drawH *= scale;
+  const covers = drawW >= w - 1 && drawH >= h - 1;
+  if (!covers && active.length > 1) return null;
+  return { clip: top, drawW: Math.round(drawW), drawH: Math.round(drawH) };
+}
+
 /**
  * Renders a complete multi-layer frame of the timeline project onto `ctx` at `time` (seconds).
  */
@@ -4231,7 +4314,7 @@ export function renderFrame(
     trackMap.set(track.id, { track, order: getTrackVisualOrder(track, idx) });
   });
 
-  // Filter active visual clips at `time`
+  // Filter active visual clips at `time` (hidden effects left out)
   const activeClips = (options.candidateClips ?? project.clips).filter((clip) => {
     if (clip.kind === 'audio' || clip.kind === 'voiceover' || clip.kind === 'sfx') {
       return false;
@@ -4249,7 +4332,7 @@ export function renderFrame(
       return false;
     }
     return true;
-  });
+  }).map(effectiveClip);
 
   activeClips.sort((a, b) => {
     const oa = trackMap.get(a.trackId)?.order ?? 0;

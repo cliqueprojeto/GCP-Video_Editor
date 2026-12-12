@@ -25,6 +25,7 @@ import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore } from '../store/uiStore';
 import { useT } from '../i18n';
 import { announceSyncResult } from '../lib/syncFeedback';
+import { ClipEffectLayers } from './EffectLayersPanel';
 
 const LABEL_COLORS = [
   ['blue', '#174d86'], ['green', '#216246'], ['orange', '#884812'],
@@ -212,6 +213,19 @@ export const ClipContextMenu: React.FC<{ state: ClipMenuState; onClose: () => vo
       }),
     },
     {
+      icon: <Layers size={14} color="var(--accent)" />,
+      label: t('fx.manage'),
+      onClick: run(() => {
+        store.selectClip(clip.id);
+        const ui = useUiStore.getState();
+        ui.setInspectorTab('layers');
+        if (ui.isMobile) {
+          ui.setMobileDrawerMode('inspector');
+          ui.setMobileSheetOpen(true);
+        }
+      }),
+    },
+    {
       icon: <SlidersHorizontal size={14} />,
       label: t('ctx.properties'),
       onClick: run(() => {
@@ -271,6 +285,7 @@ export const ClipContextMenu: React.FC<{ state: ClipMenuState; onClose: () => vo
             </div>
           </div>
         )}
+        <ClipEffectLayers clip={clip} compact onDone={onClose} />
         {items.map((it, i) =>
           it === 'sep' ? (
             <div key={`s${i}`} className="ctx-sep" />

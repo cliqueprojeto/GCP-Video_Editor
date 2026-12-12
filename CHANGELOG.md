@@ -5,6 +5,17 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.14.0]
+
+- **Exportação até 4× mais rápida:** trechos sem efeitos vão do decodificador direto ao codificador (FFmpeg), sem passar pela prévia; só os quadros com textos, transições, máscaras, cor, animações ou efeitos usam o compositor. 20 s em 1080p: de 18,4 s para 4,6 s.
+- **Tempo estimado na exportação**, regressivo ou progressivo, com horário de término e velocidade em relação ao tempo real.
+- **FFmpeg embutido nos instaladores de Windows e macOS** (nativo para Apple Silicon e Intel), testado no CI no mesmo lugar em que o instalador o coloca. O instalador sob demanda do macOS passou a baixar a versão nativa.
+- **Transições nos dois lados:** mover para o outro lado (⇄), aplicar nos dois lados (⇔) ou arrastar até a outra borda, direto na timeline; troca de lado quando as duas bordas já têm transição.
+- **Camadas de efeitos:** aba **Camadas** no inspetor e bloco no botão direito (toque longo no Android) com transições, VFX, cor, máscara, chroma key, animações, pan & zoom, keyframes, fundo desfocado e efeitos de áudio; editar, ocultar sem perder os ajustes, remover, ocultar ou remover todos.
+- **Áudio separado sincronizado na prévia:** o som separado toca da cópia leve de áudio, preparada ao separar (antes, em AV1/4K/MKV, a busca no arquivo de vídeo podia deixar o som segundos atrasado ou mudo).
+- **Leitura de quadro exata em qualquer ponto:** a busca do FFmpeg mantém a cadência de uma leitura contínua (24 → 30, 25 → 30, 29,97 → 24…), na exportação e na prévia nativa.
+- Testes locais reproduzíveis: `tests/desktop/bench.mjs` (exportação, sincronia A/V da prévia e formatos misturados) e `tests/desktop/av-offsets.py` (flash e bipe no arquivo exportado).
+
 ## [1.13.3]
 
 - **Prévia WebView como padrão** (migração automática ao atualizar); motor nativo FFmpeg segue como opção experimental.

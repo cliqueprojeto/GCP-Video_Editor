@@ -12,3 +12,5 @@ Thumbs.db
 *.jks
 *.keystore
 !packaging/android/release.keystore.enc
+src-tauri/ffmpeg-embutido/
+__pycache__/

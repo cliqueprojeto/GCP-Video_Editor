@@ -134,11 +134,24 @@ jobs:
           npm run typecheck
           npm test
 
+      - name: FFmpeg embutido (Windows e macOS)
+        # Exportação e prévia nativas funcionam logo após instalar, sem baixar nada à parte.
+        if: runner.os != 'Linux'
+        run: |
+          case "${{ matrix.id }}" in
+            windows) alvo=windows-x64 ;;
+            macos-arm64) alvo=macos-arm64 ;;
+            macos-x86_64) alvo=macos-x86_64 ;;
+          esac
+          packaging/ffmpeg/baixar-ffmpeg.sh "$alvo" src-tauri/ffmpeg-embutido
+          echo 'TAURI_EXTRA_CONFIG={"bundle":{"resources":{"ffmpeg-embutido/*":"ffmpeg/"}}}' >> "$GITHUB_ENV"
+
       - name: Build do aplicativo e instaladores
         # Nova tentativa em falhas passageiras (ex.: hdiutil "Resource busy" no macOS)
         run: |
           for attempt in 1 2 3; do
-            npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} && break
+            npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} \
+              ${TAURI_EXTRA_CONFIG:+--config "$TAURI_EXTRA_CONFIG"} && break
             test "$attempt" -lt 3 || exit 1
             echo "::warning::Build falhou (tentativa $attempt); tentando novamente."
             if [ "$RUNNER_OS" = "macOS" ]; then
@@ -146,6 +159,31 @@ jobs:
             fi
             sleep $((attempt * 20))
           done
+
+      - name: Conferir o FFmpeg embutido
+        if: runner.os != 'Linux'
+        run: |
+          R="src-tauri/target/${{ matrix.target }}/release"
+          case "${{ matrix.id }}" in
+            windows)
+              "$R/ffmpeg/ffmpeg.exe" -hide_banner -version | head -1
+              "$R/ffmpeg/ffprobe.exe" -hide_banner -version | head -1
+              ;;
+            macos-x86_64)
+              "$R/ffmpeg/ffmpeg" -hide_banner -version | head -1
+              "$R/ffmpeg/ffprobe" -hide_banner -version | head -1
+              ;;
+            macos-arm64)
+              # O runner é Intel: confere a arquitetura e a assinatura em vez de executar.
+              lipo -archs "$R/ffmpeg/ffmpeg" | grep -qx arm64
+              codesign --verify "$R/ffmpeg/ffmpeg" "$R/ffmpeg/ffprobe"
+              ;;
+          esac
+          if [ "${{ matrix.id }}" != windows ]; then
+            APP="$(ls -d "$R"/bundle/macos/*.app | head -1)"
+            test -x "$APP/Contents/Resources/ffmpeg/ffmpeg"
+            test -x "$APP/Contents/Resources/ffmpeg/ffprobe"
+          fi
 
       - name: Nomear instaladores, montar .tar.gz universal Linux e gerar SHA-256
         run: |

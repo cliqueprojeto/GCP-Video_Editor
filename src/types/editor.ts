@@ -493,6 +493,8 @@ export interface TimelineClip {
   motion?: MotionConfig;
   /** Chroma key / background replacement for video and image clips. */
   key?: KeyConfig;
+  /** Effects kept in the project but left out of preview and export for now (see clipEffects.ts). */
+  fxHidden?: string[];
 }
 
 export interface TimelineTrack {

@@ -65,3 +65,14 @@ O `<audio>` deixou de ser o relógio no modo nativo. O som da timeline é mixado
 - **Achados ao testar:** o `alimiter` final atrasava 5 ms (agora `latency=1`), e no FFmpeg 6 o `adelay` solta o silêncio inicial sem PTS, o que deixava o `amix` sem fim. Na prévia, o atraso vem do carimbo de tempo, com `aresample` preenchendo o silêncio.
 - **Teste:** `preview_mix_starts_at_the_needle_with_the_beep_on_time` coloca o bipe de um MKV com vídeo 0,133 s atrasado e áudio com priming AAC (−0,021 s). Com trim 0,5 ele cai em 0,367 s e com início 0,25 em 0,917 s, ambos com erro abaixo de 1 ms.
 - **No app (Xvfb + PulseAudio):** latência medida estável em 76–81 ms. A agulha nunca volta, a pausa preserva a posição exata, e saltos e cortes C→D→E ficam corretos, salvo o quadro anterior mantido durante a pré-rolagem.
+
+## 8. Revisão 1.14.0 — áudio separado, formatos misturados e exportação direta
+
+Medido no app real (WebKitGTK, AMD/VA-API, PipeWire) com `tests/desktop/bench.mjs`:
+
+- **Prévia** (`GCP_BENCH_SCRIPT=av-sync.js`): MP4 H.264 30 fps, MKV AV1 24 fps, MP4 vertical 25 fps com áudio deslocado no contêiner, MKV HEVC 60 fps/Opus e MKV AV1 4K, com play contínuo, pausa e retomada, saltos para frente e para trás com play, arrasto leve da agulha e reprodução do início ao fim.
+  - **Defeito encontrado:** o clipe de áudio separado (*Separar áudio*) tocava o arquivo de vídeo num segundo `<video>`. Cada busca decodificava imagem; em AV1/4K/MKV a busca durava mais que o clipe, e o som ficava mudo ou até 2,9 s atrasado.
+  - **Correção:** o som separado toca da cópia só de áudio (`audioPath`, já alinhada ao primeiro quadro), preparada no momento em que o áudio é separado; até ela existir, um `<audio>` do próprio arquivo.
+  - **Depois:** A/V do áudio separado em 3 ms de média (p95 30 ms; atravessando corte 0 ms, após pausa 6 ms, após arrasto −9 ms).
+- **Exportação** (`GCP_BENCH_SCRIPT=export-formats.js` + `tests/desktop/av-offsets.py`): os mesmos formatos com flash e bipe simultâneos, exportados pelo caminho direto, sob um título (compositor) e com áudio separado. Som − imagem = 0 ms em todos os flashes, nos três modos; o deslocamento real de 80 ms do arquivo vertical é preservado.
+- **Busca exata do FFmpeg** (`exact_frame_args`): o tempo passa a ser contado a partir do instante pedido, e não do primeiro quadro depois da busca, mantendo a cadência de uma leitura contínua. Teste: `starting_mid_clip_matches_a_continuous_read`.
