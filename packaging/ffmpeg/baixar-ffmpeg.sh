@@ -29,6 +29,13 @@ baixar() { # url sha256 arquivo
   fi
 }
 
+extrair() { # zip pasta — o Git Bash dos runners de Windows não tem unzip
+  if command -v unzip >/dev/null 2>&1; then unzip -q -o "$1" -d "$2"
+  elif command -v 7z >/dev/null 2>&1; then 7z x -y -o"$2" "$1" >/dev/null
+  else python3 -m zipfile -e "$1" "$2" 2>/dev/null || python -m zipfile -e "$1" "$2"
+  fi
+}
+
 rm -rf "$destino"
 mkdir -p "$destino"
 case "$alvo" in
@@ -36,7 +43,7 @@ case "$alvo" in
     # Gyan.dev, compilação "full shared" da versão 9.1 (GPL). ffplay não é usado.
     baixar https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build-shared.zip \
       d010a19b78d5eae62dca8d4c7f195acd56dae8ed6fb85f72821edd9437da2898 ffmpeg.zip
-    unzip -q "$tmp/ffmpeg.zip" -d "$tmp/x"
+    extrair "$tmp/ffmpeg.zip" "$tmp/x"
     base="$(find "$tmp/x" -maxdepth 1 -mindepth 1 -type d | head -1)"
     cp "$base"/bin/ffmpeg.exe "$base"/bin/ffprobe.exe "$base"/bin/*.dll "$destino/"
     cp "$base/LICENSE" "$destino/LICENSE-FFmpeg.txt"
@@ -54,8 +61,8 @@ case "$alvo" in
       baixar https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffprobe.zip \
         41ca7b7cba7992e33f1da3f1bf54db8ec103a4d387b1bfac3162062e8b1074ad ffprobe.zip
     fi
-    unzip -q -o "$tmp/ffmpeg.zip" -d "$destino"
-    unzip -q -o "$tmp/ffprobe.zip" -d "$destino"
+    extrair "$tmp/ffmpeg.zip" "$destino"
+    extrair "$tmp/ffprobe.zip" "$destino"
     chmod 755 "$destino/ffmpeg" "$destino/ffprobe"
     # O macOS só executa binários arm64 assinados; a assinatura ad hoc basta dentro do app.
     if command -v codesign >/dev/null 2>&1; then

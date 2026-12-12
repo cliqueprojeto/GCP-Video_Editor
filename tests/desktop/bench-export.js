@@ -99,6 +99,15 @@ async function main() {
     state().addTextClip(undefined, 'Título de teste', 0);
     await exportScenario('titulo', end, cfg);
   }
+  if (run('composto')) {
+    // Same timeline with an invisible text over everything: every frame goes through the compositor,
+    // to compare its picture with the direct path.
+    useEditorStore.setState({ project: structuredClone(base) });
+    state().addTextClip(undefined, ' ', 0);
+    const text = state().project.clips.find((c) => c.kind === 'text');
+    state().updateClip(text.id, { duration: end, transform: { ...text.transform, opacity: 0 } });
+    await exportScenario('composto', end, cfg);
+  }
   await report('DONE');
 }
 
