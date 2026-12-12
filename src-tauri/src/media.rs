@@ -1768,11 +1768,19 @@ pub(crate) fn passthrough_args(run: &PassthroughRun, fps: f64) -> Vec<String> {
             if let Some(seek) = seek {
                 args.extend(["-ss".into(), seek]);
             }
-            let dw = (run.draw_w.clamp(2, 16384) + 1) / 2 * 2;
-            let dh = (run.draw_h.clamp(2, 16384) + 1) / 2 * 2;
+            // Same size and place as the compositor (contain fit × zoom, centered). In 4:2:0 the
+            // scale, crop and pad only take even values, so an odd size or offset (1906×970 on a
+            // 1080p frame: bars of 51 px) is laid out in RGB and converted once at the end.
+            let dw = run.draw_w.clamp(2, 16384);
+            let dh = run.draw_h.clamp(2, 16384);
+            let (cw, ch) = (dw.min(w), dh.min(h));
+            let (cx, cy) = ((dw - cw) / 2, (dh - ch) / 2);
+            let (px, py) = ((w - cw) / 2, (h - ch) / 2);
+            let even = [dw, dh, cw, ch, cx, cy, px, py].iter().all(|v| v % 2 == 0);
+            let rgb = if even { "" } else { "format=rgb24," };
             let vf = format!(
-                "{timing},scale={dw}:{dh}:flags=bicubic,crop='min(iw,{w})':'min(ih,{h})',\
-                 pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color={bg},setsar=1,format=yuvj420p"
+                "{timing},{rgb}scale={dw}:{dh}:flags=bicubic,crop={cw}:{ch}:{cx}:{cy},\
+                 pad={w}:{h}:{px}:{py}:color={bg},setsar=1,format=yuvj420p"
             );
             args.extend(["-i".into(), path.clone(), "-an".into(), "-sn".into(), "-dn".into(), "-vf".into(), vf]);
         }
@@ -1811,6 +1819,9 @@ pub async fn render_passthrough(
     fps: f64,
 ) -> R<u64> {
     let args = passthrough_args(&run, fps);
+    if std::env::var_os("GCP_DEBUG").is_some() {
+        eprintln!("[export] trecho direto: {}", args.join(" "));
+    }
     let total = run.frames.max(1);
     tauri::async_runtime::spawn_blocking(move || -> R<u64> {
         use tauri::Manager;
@@ -2186,6 +2197,27 @@ mod export_decoder_tests {
             .chunks(64 * 64)
             .map(|f| (((f[32 * 64 + 32] as f64 - 16.0) / 9.0).round() as i64).rem_euclid(24) as u8)
             .collect()
+    }
+
+    #[test]
+    fn passthrough_layout_matches_the_compositor() {
+        let run = |dw: u32, dh: u32| PassthroughRun {
+            path: Some("/x.mp4".into()), origin: 0.0, rate: 30.0, frames: 1,
+            draw_w: dw, draw_h: dh, out_w: 1920, out_h: 1080, background: "#000000".into(),
+        };
+        let vf = |r: &PassthroughRun| {
+            let a = passthrough_args(r, 30.0);
+            a[a.iter().position(|x| x == "-vf").unwrap() + 1].clone()
+        };
+        // 16:9 source: even layout, no RGB detour.
+        let v = vf(&run(1920, 1080));
+        assert!(!v.contains("rgb24") && v.contains("crop=1920:1080:0:0") && v.contains("pad=1920:1080:0:0"), "{v}");
+        // 1906×970 fitted to 1920×977: bars of 51 px above, laid out in RGB.
+        let v = vf(&run(1920, 977));
+        assert!(v.contains("format=rgb24") && v.contains("scale=1920:977") && v.contains("pad=1920:1080:0:51"), "{v}");
+        // Zoomed past the frame: centered crop.
+        let v = vf(&run(2304, 1296));
+        assert!(v.contains("crop=1920:1080:192:108"), "{v}");
     }
 
     #[test]
