@@ -179,11 +179,22 @@ jobs:
               codesign --verify "$R/ffmpeg/ffmpeg" "$R/ffmpeg/ffprobe"
               ;;
           esac
-          if [ "${{ matrix.id }}" != windows ]; then
-            APP="$(ls -d "$R"/bundle/macos/*.app | head -1)"
-            test -x "$APP/Contents/Resources/ffmpeg/ffmpeg"
-            test -x "$APP/Contents/Resources/ffmpeg/ffprobe"
+          # Dentro do instalador que o usuário baixa.
+          if [ "${{ matrix.id }}" = windows ]; then
+            SETUP="$(ls "$R"/bundle/nsis/*-setup.exe | head -1)"
+            7z l "$SETUP" > nsis.txt
+            grep -q "ffmpeg.exe" nsis.txt && grep -q "ffprobe.exe" nsis.txt && grep -q "avcodec" nsis.txt
+          else
+            DMG="$(ls "$R"/bundle/dmg/*.dmg | head -1)"
+            MNT="$(mktemp -d)"
+            hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG" >/dev/null
+            APP="$(ls -d "$MNT"/*.app | head -1)"
+            ok=0
+            test -x "$APP/Contents/Resources/ffmpeg/ffmpeg" && test -x "$APP/Contents/Resources/ffmpeg/ffprobe" && ok=1
+            hdiutil detach "$MNT" -force >/dev/null || true
+            test "$ok" = 1
           fi
+          echo "FFmpeg presente no instalador."
 
       - name: Nomear instaladores, montar .tar.gz universal Linux e gerar SHA-256
         run: |
