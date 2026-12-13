@@ -185,14 +185,11 @@ jobs:
             7z l "$SETUP" > nsis.txt
             grep -q "ffmpeg.exe" nsis.txt && grep -q "ffprobe.exe" nsis.txt && grep -q "avcodec" nsis.txt
           else
+            # Lido sem montar (o runner recusa anexar imagens: "attach canceled").
             DMG="$(ls "$R"/bundle/dmg/*.dmg | head -1)"
-            MNT="$(mktemp -d)"
-            hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG" >/dev/null
-            APP="$(ls -d "$MNT"/*.app | head -1)"
-            ok=0
-            test -x "$APP/Contents/Resources/ffmpeg/ffmpeg" && test -x "$APP/Contents/Resources/ffmpeg/ffprobe" && ok=1
-            hdiutil detach "$MNT" -force >/dev/null || true
-            test "$ok" = 1
+            command -v 7z >/dev/null 2>&1 || brew install p7zip >/dev/null
+            7z l "$DMG" > dmg.txt
+            grep -q "Contents/Resources/ffmpeg/ffmpeg" dmg.txt && grep -q "Contents/Resources/ffmpeg/ffprobe" dmg.txt
           fi
           echo "FFmpeg presente no instalador."
 
