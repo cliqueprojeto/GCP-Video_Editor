@@ -996,6 +996,7 @@ export const pt = {
   'perm.allow': "Permitir",
   'perm.openSettings': "Abrir Ajustes",
   'perm.hintAnswer': "Responda à pergunta do macOS que acabou de aparecer.",
+  'perm.hintBanner': "O pedido aparece no canto superior direito da tela por alguns segundos: passe o mouse sobre ele e escolha Permitir.",
   'perm.hintSettings': "Nos Ajustes do Sistema, ligue a chave ao lado de \"GCP-Video Editor\" e volte para esta janela.",
   'perm.done': "Concluir",
   'update.systemBody': "Abra o GCP-Video Editor e clique em Atualizar agora. Não é preciso desinstalar.",

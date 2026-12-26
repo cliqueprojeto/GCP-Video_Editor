@@ -131,7 +131,9 @@ Regras que fazem diferença:
 2. **Leia o estado do sistema**, nunca uma resposta guardada pelo app. Consulte a cada 1 a 2 segundos enquanto a janela estiver aberta.
 3. **Confira se o texto de uso existe antes de pedir.** Sem ele, o macOS encerra o processo.
 4. Peça no momento do uso (ao abrir a gravação) e também numa janela inicial.
-5. Gravação de tela costuma valer só depois de reabrir o app. Ofereça um botão para isso.
+5. O pedido de **notificações** é um aviso pequeno no canto da tela, que some em poucos segundos e conta como recusa. Diga à pessoa onde olhar antes de pedir.
+6. No Tauri, o microfone só chega à página com a janela em foco. Em segundo plano, o pedido fica pendente até a pessoa voltar ao app.
+7. Gravação de tela costuma valer só depois de reabrir o app. Ofereça um botão para isso.
 
 ### Rust / Tauri
 

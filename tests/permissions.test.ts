@@ -66,7 +66,7 @@ describe('permissões no macOS', () => {
   });
 
   it('textos novos existem nos três idiomas', () => {
-    for (const key of ['perm.macTitle', 'perm.macIntro', 'perm.allow', 'perm.openSettings', 'perm.hintAnswer', 'perm.hintSettings', 'perm.done', 'update.systemBody']) {
+    for (const key of ['perm.macTitle', 'perm.macIntro', 'perm.allow', 'perm.openSettings', 'perm.hintAnswer', 'perm.hintBanner', 'perm.hintSettings', 'perm.done', 'update.systemBody']) {
       for (const dict of [pt, en, es] as Record<string, string>[]) expect(dict[key], key).toBeTruthy();
     }
   });

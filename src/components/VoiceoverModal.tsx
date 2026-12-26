@@ -543,7 +543,7 @@ export const VoiceoverModal: React.FC = () => {
               }}
             >
               <MicOff size={14} color="var(--gold)" />
-              <span>{t('voiceover.noMic')}</span>
+              <span>{t(loadingDevices ? 'common.loading' : 'voiceover.noMic')}</span>
             </div>
           ) : (
             <select

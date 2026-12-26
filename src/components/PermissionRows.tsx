@@ -46,7 +46,9 @@ export const PermissionRows: React.FC = () => {
 
   const allow = async (kind: PermissionKind) => {
     setBusy(kind);
-    setHint(t(status?.[kind] === 'denied' ? 'perm.hintSettings' : 'perm.hintAnswer'));
+    // The notification question is a small banner that hides by itself, and hiding counts as a refusal.
+    const question = kind === 'notify' ? 'perm.hintBanner' : 'perm.hintAnswer';
+    setHint(t(status?.[kind] === 'denied' ? 'perm.hintSettings' : question));
     try {
       const result = await allowPermission(kind);
       setHint(result === 'granted' ? null : t('perm.hintSettings'));

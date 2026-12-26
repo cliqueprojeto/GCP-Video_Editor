@@ -998,6 +998,7 @@ export const en: TranslationDict = {
   'perm.allow': "Allow",
   'perm.openSettings': "Open Settings",
   'perm.hintAnswer': "Answer the macOS prompt that just appeared.",
+  'perm.hintBanner': "The request shows up in the top-right corner of the screen for a few seconds: point at it and choose Allow.",
   'perm.hintSettings': "In System Settings, turn on the switch next to \"GCP-Video Editor\" and come back to this window.",
   'perm.done': "Done",
   'update.systemBody': "Open GCP-Video Editor and click Update now. No need to uninstall.",
