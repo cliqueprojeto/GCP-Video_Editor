@@ -43,6 +43,7 @@ import {
   type PermissionStatusMap,
   type PermissionValue,
 } from '../lib/permissions';
+import { PermissionRows } from './PermissionRows';
 import {
   checkForUpdates,
   downloadAndInstallUpdate,
@@ -50,7 +51,7 @@ import {
   type UpdateCheckResult,
   type UpdateProgress,
 } from '../lib/updater';
-import { openUrl } from '../lib/platform';
+import { isMacDesktop, openUrl } from '../lib/platform';
 import { detectSystemLang, useT } from '../i18n';
 import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore } from '../store/uiStore';
@@ -1108,7 +1109,7 @@ export const SettingsModal: React.FC = () => {
                     {t('settings.permissionsDesc')}
                   </p>
 
-                  {[
+                  {isMacDesktop() ? <PermissionRows /> : [
                     {
                       key: 'mic' as const,
                       label: t('settings.permMic'),
@@ -1156,7 +1157,7 @@ export const SettingsModal: React.FC = () => {
                       disabled={permBusy}
                       onClick={() => void handleRequestAllPerms()}
                     >
-                      <ShieldCheck size={14} /> Permitir Tudo
+                      <ShieldCheck size={14} /> {t('perm.allowAll')}
                     </button>
                     <button
                       className="btn"
@@ -1164,13 +1165,13 @@ export const SettingsModal: React.FC = () => {
                         const opened = await openAppSettings();
                         if (!opened) {
                           toast(
-                            'Abra as configurações de permissões do navegador ou sistema operacional.',
+                            t('settings.openSettingsManually'),
                             'info',
                           );
                         }
                       }}
                     >
-                      <ExternalLink size={14} /> Abrir Configurações do Sistema
+                      <ExternalLink size={14} /> {t('settings.openSystemSettings')}
                     </button>
                   </div>
                 </div>

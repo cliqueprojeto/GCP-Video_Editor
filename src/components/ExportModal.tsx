@@ -51,6 +51,7 @@ import {
   shareAndroidExportedFile,
   writeBlobNative,
 } from '../lib/platform';
+import { notifySystem } from '../lib/notify';
 import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore } from '../store/uiStore';
 import { useT } from '../i18n';
@@ -429,6 +430,7 @@ export const ExportModal: React.FC = () => {
           sizeMb: estimatedSizeMb,
         });
         toast(t('toast.exported'), 'ok');
+        void notifySystem(t('toast.exported'), savedPath.split(/[\\/]/).pop() || safeBaseName);
       } else {
         // Seamless Canvas + Web Audio MediaRecorder export (Web / Android / pure canvas projects)
         usingFfmpegRef.current = false;

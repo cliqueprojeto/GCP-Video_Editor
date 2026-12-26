@@ -87,8 +87,8 @@ jobs:
         include:
           - { id: linux, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, bundles: 'deb,rpm' }
           - { id: windows, runner: windows-2022, target: x86_64-pc-windows-msvc, bundles: nsis }
-          - { id: macos-arm64, runner: macos-15-intel, target: aarch64-apple-darwin, bundles: dmg }
-          - { id: macos-x86_64, runner: macos-15-intel, target: x86_64-apple-darwin, bundles: dmg }
+          - { id: macos-arm64, runner: macos-15-intel, target: aarch64-apple-darwin, bundles: app }
+          - { id: macos-x86_64, runner: macos-15-intel, target: x86_64-apple-darwin, bundles: app }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     defaults:
@@ -159,6 +159,13 @@ jobs:
             fi
             sleep $((attempt * 20))
           done
+
+      - name: Assinatura estável, permissões e .dmg (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          B="src-tauri/target/${{ matrix.target }}/release/bundle"
+          packaging/macos/assinar-e-empacotar.sh "$B/macos/GCP-Video Editor.app" \
+            src-tauri/Entitlements.plist "$B/dmg/GCP-Video-Editor-${VERSION}.dmg"
 
       - name: Conferir o FFmpeg embutido
         if: runner.os != 'Linux'

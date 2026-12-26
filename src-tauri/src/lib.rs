@@ -1,6 +1,7 @@
 #[cfg(target_os = "linux")]
 mod linux_media;
 mod media;
+mod permissions;
 mod preview;
 #[cfg(not(mobile))]
 mod preview_audio;
@@ -124,6 +125,10 @@ pub fn run() {
             system::write_binary_raw,
             system::update_download,
             system::update_install,
+            permissions::permission_status,
+            permissions::permission_request,
+            permissions::permission_open_settings,
+            permissions::system_notify,
             media::detect_ffmpeg,
             media::probe_media,
             media::extract_waveform,

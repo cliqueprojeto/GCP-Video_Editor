@@ -5,6 +5,16 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e [V
 
 ---
 
+## [1.15.0]
+
+- **Permissões diretas no macOS (Intel e Apple Silicon):** janela na primeira abertura e em *Configurações → Permissões* com um botão **Permitir** para microfone, câmera e notificações. O primeiro clique mostra a pergunta do macOS; depois de uma recusa, o botão abre a tela certa dos Ajustes do Sistema. O estado é lido do sistema e se atualiza sozinho.
+- **Causa corrigida:** o app não declarava os textos de uso nem os *entitlements* de microfone e câmera, então o macOS negava o acesso sem perguntar.
+- **Permissões mantidas entre versões:** a assinatura do app para macOS passou a ter identidade estável, conferida em cada compilação por `packaging/macos/conferir-permissoes.sh`.
+- **Narração ao vivo no Mac:** pede o microfone ao abrir e, se ele estiver bloqueado, mostra o botão para liberar e continua sozinha depois.
+- **Avisos do sistema** (Linux, Windows e macOS) quando há versão nova e quando a exportação pelo FFmpeg termina.
+- **Windows:** o botão das permissões abre a página correspondente das Configurações.
+- Guia para reaproveitar a solução em outros aplicativos: `docs/PERMISSOES-MACOS.md`.
+
 ## [1.14.0]
 
 - **Exportação até 4× mais rápida:** trechos sem efeitos vão do decodificador direto ao codificador (FFmpeg), sem passar pela prévia; só os quadros com textos, transições, máscaras, cor, animações ou efeitos usam o compositor. 20 s em 1080p: de 18,4 s para 4,6 s.

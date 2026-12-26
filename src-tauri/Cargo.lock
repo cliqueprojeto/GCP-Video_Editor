@@ -1426,12 +1426,15 @@ dependencies = [
 
 [[package]]
 name = "gcp-video-editor"
-version = "1.14.0"
+version = "1.15.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "block2",
  "cpal",
  "hex",
+ "objc2",
+ "objc2-foundation",
  "serde",
  "serde_json",
  "sha2 0.10.9",

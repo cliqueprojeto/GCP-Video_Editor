@@ -82,6 +82,11 @@ export function isAndroid(): boolean {
   return false;
 }
 
+/** The installed macOS app (Intel or Apple Silicon), where the system itself grants each permission. */
+export function isMacDesktop(): boolean {
+  return isTauri() && !isAndroid() && typeof navigator !== 'undefined' && /Macintosh/.test(navigator.userAgent);
+}
+
 export async function openUrl(url: string): Promise<void> {
   const native = getGcpNative();
   if (native?.openUrl) {

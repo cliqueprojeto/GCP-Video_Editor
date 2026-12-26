@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Bell, Camera, FolderOpen, Mic, ShieldCheck } from 'lucide-react';
 import { useEditorStore } from '../store/editorStore';
-import { nativeAllGranted, requestAllPermissions } from '../lib/permissions';
-import { isAndroid } from '../lib/platform';
+import { checkPermissions, nativeAllGranted, requestAllPermissions } from '../lib/permissions';
+import { isAndroid, isMacDesktop } from '../lib/platform';
+import { PermissionRows } from './PermissionRows';
 import { toast } from '../store/uiStore';
 import { useT } from '../i18n';
 
@@ -14,6 +15,17 @@ export const PermissionsModal: React.FC = () => {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    if (isMacDesktop()) {
+      if (perms.macGuide) return;
+      const timer = setTimeout(() => {
+        checkPermissions()
+          .then((live) => {
+            if (live.mic === 'prompt' || live.camera === 'prompt') setOpen(true);
+          })
+          .catch(() => undefined);
+      }, 900);
+      return () => clearTimeout(timer);
+    }
     if (perms.asked) return;
     if (nativeAllGranted()) {
       updatePermissions({
@@ -31,9 +43,39 @@ export const PermissionsModal: React.FC = () => {
       if (isAndroid()) setOpen(true);
     }, delay);
     return () => clearTimeout(timer);
-  }, [perms.asked, updatePermissions]);
+  }, [perms.asked, perms.macGuide, updatePermissions]);
 
   if (!open) return null;
+
+  if (isMacDesktop()) {
+    const close = () => {
+      updatePermissions({ macGuide: true });
+      setOpen(false);
+    };
+    return (
+      <div className="modal-backdrop">
+        <div className="modal-card" role="dialog" aria-label={t('perm.macTitle')} style={{ maxWidth: 560 }}>
+          <div className="modal-header">
+            <h2>
+              <ShieldCheck size={18} color="var(--accent)" /> {t('perm.macTitle')}
+            </h2>
+          </div>
+          <div className="modal-content" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <p style={{ margin: 0, color: 'var(--text-muted)' }}>{t('perm.macIntro')}</p>
+            <PermissionRows />
+          </div>
+          <div className="modal-footer">
+            <button className="btn" onClick={close}>
+              {t('perm.later')}
+            </button>
+            <button className="btn primary" onClick={close}>
+              {t('perm.done')}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const handleAllowAll = async () => {
     setBusy(true);

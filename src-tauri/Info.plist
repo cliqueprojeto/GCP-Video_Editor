@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Mesclado pelo Tauri ao Info.plist do .app. Sem o texto de uso, o macOS nega o acesso sem perguntar. -->
+<plist version="1.0">
+<dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>O GCP-Video Editor usa o microfone para gravar a sua narração direto na linha do tempo.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>O GCP-Video Editor usa a câmera para capturar vídeos e fotos para o seu projeto.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>O GCP-Video Editor abre e salva vídeos, áudios e projetos na sua Mesa.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>O GCP-Video Editor abre e salva vídeos, áudios e projetos na pasta Documentos.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>O GCP-Video Editor abre e salva vídeos, áudios e projetos na pasta Downloads.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>O GCP-Video Editor abre e salva mídias em cartões, pendrives e discos externos.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>O GCP-Video Editor abre e salva mídias em pastas da rede.</string>
+</dict>
+</plist>

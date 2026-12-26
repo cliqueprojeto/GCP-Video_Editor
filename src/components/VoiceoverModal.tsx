@@ -22,6 +22,8 @@ import {
 import { useEditorStore } from '../store/editorStore';
 import { toast, useUiStore } from '../store/uiStore';
 import { useT } from '../i18n';
+import { allowPermission, checkPermissions } from '../lib/permissions';
+import { isMacDesktop } from '../lib/platform';
 
 function formatTimer(seconds: number): string {
   const safe = Math.max(0, seconds);
@@ -62,6 +64,16 @@ export const VoiceoverModal: React.FC = () => {
   const [vuDb, setVuDb] = useState(-60);
   const [peakHold, setPeakHold] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [micBlocked, setMicBlocked] = useState(false);
+
+  /** macOS: the app asks first, so the system question shows up before the countdown. */
+  const ensureMic = useCallback(async (): Promise<boolean> => {
+    if (!isMacDesktop()) return true;
+    let mic = (await checkPermissions()).mic;
+    if (mic === 'prompt') mic = await allowPermission('mic');
+    setMicBlocked(mic !== 'granted');
+    return mic === 'granted';
+  }, []);
 
   const getRecorder = useCallback((): VoiceoverRecorder => {
     if (!recorderRef.current) {
@@ -86,6 +98,10 @@ export const VoiceoverModal: React.FC = () => {
       setLoadingDevices(true);
       setErrorMsg(null);
       try {
+        if (!(await ensureMic())) {
+          setDevices([]);
+          return;
+        }
         const list = await getRecorder().listAudioInputs(requestLabels);
         setDevices(list);
         if (list.length > 0) {
@@ -103,7 +119,7 @@ export const VoiceoverModal: React.FC = () => {
         setLoadingDevices(false);
       }
     },
-    [getRecorder, t],
+    [ensureMic, getRecorder, t],
   );
 
   // Refresh device list when dock opens
@@ -126,6 +142,19 @@ export const VoiceoverModal: React.FC = () => {
       useEditorStore.getState().setPlaying(false);
     };
   }, [open, existingVoCount, loadDevices, clearTimers]);
+
+  // Turned on in System Settings: go on without asking the person to click again
+  useEffect(() => {
+    if (!open || !micBlocked) return;
+    const id = window.setInterval(() => {
+      void checkPermissions().then(({ mic }) => {
+        if (mic !== 'granted') return;
+        setMicBlocked(false);
+        void loadDevices(true);
+      });
+    }, 1200);
+    return () => window.clearInterval(id);
+  }, [open, micBlocked, loadDevices]);
 
   // Smooth peak hold decay
   useEffect(() => {
@@ -626,6 +655,32 @@ export const VoiceoverModal: React.FC = () => {
           </span>
         </div>
 
+        {micBlocked && (
+          <div
+            role="alert"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              padding: '10px 12px',
+              borderRadius: 8,
+              background: 'color-mix(in srgb, var(--gold) 14%, var(--bg))',
+              border: '1px solid color-mix(in srgb, var(--gold) 45%, transparent)',
+              fontSize: 12,
+            }}
+          >
+            <span>{t('voiceover.micBlocked')}</span>
+            <button
+              type="button"
+              className="btn sm primary"
+              style={{ alignSelf: 'flex-start' }}
+              onClick={() => void allowPermission('mic')}
+            >
+              <Mic size={13} /> {t('voiceover.allowMic')}
+            </button>
+          </div>
+        )}
+
         {errorMsg && (
           <div
             style={{
@@ -651,7 +706,7 @@ export const VoiceoverModal: React.FC = () => {
         </button>
         <button
           className="btn sm danger"
-          disabled={finalizing}
+          disabled={finalizing || micBlocked}
           onClick={handleStart}
           style={{
             background: 'linear-gradient(135deg, #e11d48 0%, #f43f5e 100%)',

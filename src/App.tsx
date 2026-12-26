@@ -21,6 +21,8 @@ import { matchShortcut } from './lib/shortcuts';
 import { getGcpNative, isAndroid, isTauri, takeLaunchFiles, type PickedMediaFile } from './lib/platform';
 import { setElementFullscreen } from './lib/previewSync';
 import { checkForUpdates } from './lib/updater';
+import { notifySystem } from './lib/notify';
+import { getCurrentLang, t as translate } from './i18n';
 import { useT } from './i18n';
 
 declare global {
@@ -301,6 +303,13 @@ export const App: React.FC = () => {
             rawResult: res,
           },
         });
+        if (previous?.version !== res.latestVersion) {
+          const lang = getCurrentLang();
+          void notifySystem(
+            `${translate(lang, 'update.available')} ${res.latestVersion}`,
+            translate(lang, 'update.systemBody'),
+          );
+        }
       } catch {
         // A temporary network failure will be retried on the next check.
       } finally {

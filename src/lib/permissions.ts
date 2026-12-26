@@ -1,4 +1,4 @@
-import { getGcpNative, isAndroid, isTauri } from './platform';
+import { getGcpNative, isAndroid, isMacDesktop, isTauri } from './platform';
 
 export type PermissionValue = 'granted' | 'denied' | 'prompt';
 
@@ -7,6 +7,27 @@ export interface PermissionStatusMap {
   camera: PermissionValue;
   media: PermissionValue;
   notify: PermissionValue;
+}
+
+export type PermissionKind = 'mic' | 'camera' | 'notify';
+
+async function invokeNative<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<T>(command, args);
+}
+
+/**
+ * macOS: asks the system the first time. The system never asks twice, so after a refusal this
+ * opens the matching page of System Settings instead.
+ */
+export async function allowPermission(kind: PermissionKind): Promise<PermissionValue> {
+  const before = (await checkPermissions())[kind];
+  if (before === 'granted') return before;
+  if (before === 'denied') {
+    await openAppSettings(kind);
+    return before;
+  }
+  return normalizePerm(await invokeNative('permission_request', { kind }));
 }
 
 function normalizePerm(val: unknown): PermissionValue {
@@ -90,6 +111,7 @@ export async function checkPermissions(): Promise<PermissionStatusMap> {
       // Fall through to browser checks
     }
   }
+  if (isMacDesktop()) return invokeNative<PermissionStatusMap>('permission_status');
 
   const [mic, camera] = await Promise.all([
     queryBrowserPermission('microphone'),
@@ -126,6 +148,13 @@ export async function requestAllPermissions(): Promise<PermissionStatusMap> {
     } catch {
       // Fall through to web permission requests
     }
+  }
+  if (isMacDesktop()) {
+    const before = await checkPermissions();
+    for (const kind of ['mic', 'camera', 'notify'] as const) {
+      if (before[kind] === 'prompt') await allowPermission(kind);
+    }
+    return checkPermissions();
   }
 
   let mic: PermissionValue = 'prompt';
@@ -179,11 +208,19 @@ export async function requestAllPermissions(): Promise<PermissionStatusMap> {
   };
 }
 
-export async function openAppSettings(): Promise<boolean> {
+export async function openAppSettings(kind: PermissionKind = 'mic'): Promise<boolean> {
   const native = getGcpNative();
   if (native && typeof native.openAppSettings === 'function') {
     try {
       native.openAppSettings();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (isTauri()) {
+    try {
+      await invokeNative('permission_open_settings', { kind });
       return true;
     } catch {
       return false;

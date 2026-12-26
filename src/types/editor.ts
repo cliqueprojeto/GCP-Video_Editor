@@ -643,6 +643,8 @@ export interface HardwareSettings {
 
 export interface PermissionSettings {
   asked: boolean;
+  /** The macOS permission guide was already shown on this computer. */
+  macGuide?: boolean;
   mic?: 'granted' | 'denied' | 'prompt';
   camera?: 'granted' | 'denied' | 'prompt';
   media?: 'granted' | 'denied' | 'prompt';

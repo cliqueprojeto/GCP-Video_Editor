@@ -1,5 +1,6 @@
 import { useEditorStore } from '../../src/store/editorStore';
 import { getPlatformInfo, readTextFileNative, writeTextFileNative } from '../../src/lib/platform';
+import { checkPermissions } from '../../src/lib/permissions';
 import { saveProjectToLibrary, loadProjectRecovery } from '../../src/lib/localDb';
 
 const log = message => fetch('/test-result?result=' + encodeURIComponent(message));
@@ -450,6 +451,16 @@ if (location.hash.startsWith('#preview')) {
   // The native frame server (FFmpeg per source) is checked in its own section further down.
   state().updateHardwareSettings({ previewEngine: 'webview' });
   const platform = await getPlatformInfo();
+  if (platform.os === 'macos') {
+    // Without the guide on top, the checks below see only the editor's own dialogs.
+    state().updatePermissions({ macGuide: true });
+    const permissions = await checkPermissions();
+    for (const kind of ['mic', 'camera', 'media', 'notify']) {
+      assert(['granted', 'denied', 'prompt'].includes(permissions[kind]), 'Permissão ' + kind + ': ' + permissions[kind]);
+    }
+    assert(navigator.mediaDevices?.getUserMedia, 'WebView sem acesso a microfone');
+    await log('Permissões nativas (' + platform.arch + '): ' + JSON.stringify(permissions));
+  }
   const path = await (await fetch('/test-media-path')).json();
   await until(() => document.querySelector('.stage-canvas-wrap canvas'), 'Editor não abriu');
   await until(() => document.querySelector('[aria-label="Projetos recentes"]'), 'Seletor de projetos ao iniciar');
